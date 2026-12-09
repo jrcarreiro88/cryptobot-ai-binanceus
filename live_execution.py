@@ -114,7 +114,9 @@ def validate_trade_permission(exchange):
     market = exchange.market(symbol)
     limits = market.get("limits") or {}
     min_cost = float(((limits.get("cost") or {}).get("min")) or 1.0)
-    test_notional = min(HARD_MAX_ORDER_USD, max(min_cost, 1.25))
+    # Test orders are never matched or executed; use the exchange's minimum
+    # notional if it exceeds the live per-order cap so auth can still be checked.
+    test_notional = max(min_cost, 1.25)
     amount = float(exchange.amount_to_precision(symbol, min(free_btc, test_notional / price)))
     limit_price = float(exchange.price_to_precision(symbol, price))
     if amount <= 0 or amount * limit_price + 1e-8 < min_cost:
