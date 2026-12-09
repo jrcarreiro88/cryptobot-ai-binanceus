@@ -1,21 +1,40 @@
-# CryptoBot AI — Binance.US paper worker
+# CryptoBot AI — Binance.US Spot
 
-This service continuously reads public Binance.US Spot candles and logs a multi-timeframe experimental signal. It is PAPER-ONLY: it does not contain exchange order-placement calls and cannot place live trades.
+The service reads public Binance.US Spot market data and computes experimental candle signals. It has a guarded live-execution path, but paper mode is the default and live trading must remain disabled until private API authentication and the safety review pass.
 
-## Safety defaults
-- `PAPER_TRADING=true`
-- `LIVE_TRADING=false` (the process exits if set to true)
-- Virtual starting balance: $25
-- Maximum simulated position: $5
-- Daily simulated loss stop: $1
-- Symbols: BTC/USD, ETH/USD
-- Timeframes: 1m, 5m, 15m, 1h, 4h
-- Scan interval: 60 seconds (minimum 30)
+## Safety configuration
 
-The signal is an experimental demonstration, not a validated strategy or financial advice. Candle patterns and indicators do not guarantee profits or prevent losses.
+- PAPER_TRADING=true by default.
+- LIVE_TRADING=false by default.
+- Live execution refuses to start if paper mode is also enabled.
+- Live entries are capped at 10% of the bot's estimated account equity per order.
+- A 2% daily equity-drawdown circuit breaker blocks new BUY entries. It does not guarantee a maximum loss, liquidate open positions, or protect against gaps, slippage, fees, outages, or exchange failures.
+- An order whose final status cannot be confirmed is retained as pending and blocks further orders until manually reconciled against Binance.US.
+- Withdrawals must remain disabled on the API key.
+
+## Binance.US API key requirements
+
+This CCXT integration expects a system-generated Exchange API key using HMAC, plus its matching secret. Binance.US documents system-generated and self-generated (RSA/Ed25519) key types; the current CCXT HMAC integration is configured for the system-generated key/secret pair. The system-generated API key is documented as 64 characters. Do not paste credentials into chat, source control, issue trackers, or logs.
+
+In Binance.US API Management:
+1. Create a new System generated Exchange API key.
+2. Enable Read access and Spot Trading.
+3. Keep withdrawals disabled.
+4. If IP restrictions are used, allow Railway egress IPs only if they are known and stable.
+5. Put the API key and secret directly into Railway service variables.
+
+The startup check trims accidental leading/trailing whitespace and reports only the key length, never the key itself. Binance.US error -2014 means BAD_API_KEY_FMT; a -2015 response instead points to an invalid key, IP restriction, or permissions issue.
 
 ## Railway
-Use the Dockerfile builder, mount a persistent volume at `/data`, and set the variables above. The worker persists its paper ledger at `/data/state.json`. Keep the Binance.US API key out of this paper-only deployment; public market data does not require credentials.
 
-## Environment variables
-`PAPER_TRADING`, `LIVE_TRADING`, `SYMBOLS`, `SCAN_INTERVAL_SECONDS`, `PAPER_BALANCE_USD`, `MAX_POSITION_USD`, `DAILY_LOSS_LIMIT_USD`, `STATE_PATH`.
+Use the Dockerfile builder and mount a persistent volume at /data. The live order state is stored at /data/live_state.json; the paper ledger is stored separately at /data/state.json.
+
+## Important limitations before live activation
+
+- The strategy is experimental and has not been demonstrated profitable.
+- The daily drawdown breaker is not a hard guaranteed loss cap.
+- There is no per-position exchange-native stop-loss attached to each entry.
+- Manual positions and balances not tracked by this bot are not fully reconciled into its equity calculation.
+- An ambiguous or partially filled order requires manual reconciliation; the bot intentionally does not retry it automatically.
+
+Do not enable LIVE_TRADING=true until the private API check succeeds and the remaining operational risks are reviewed.
