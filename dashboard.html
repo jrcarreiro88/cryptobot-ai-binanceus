@@ -21,12 +21,15 @@ main{max-width:1400px;margin:auto;padding:25px 20px 45px}.top{display:flex;justi
 <div class="card"><div class="market-head"><span class="ticker">ETH / USD</span><span id="ethSignal" class="signal">—</span></div><div class="price" id="ethPrice">$—</div><div class="toolbar"><span class="tag">VELAS 1m</span><span class="tag" id="ethMeta">PADRÃO DE CANDLE • AO VIVO</span><span class="tag">Volume real</span></div><div class="chart" id="ethChart"></div></div>
 </div></section>
 
+<section class="section card"><h2>Por que o robô decidiu?</h2><div id="signalDetails" class="markets"><div class="empty">Aguardando análise...</div></div></section>
+<section class="section card"><h2>Desempenho dos padrões — operações simuladas encerradas</h2><div id="patternStats" class="activity"><div class="empty">Ainda não há operações encerradas suficientes para avaliar padrões.</div></div></section>
 <section class="section card"><h2>Atividade recente</h2><div id="activity" class="activity"><div class="empty">Aguardando eventos...</div></div></section>
 <div id="workerStatus" hidden></div><div id="timeframeDetails" hidden></div>
 <div class="foot">Os candles, preços e volumes vêm dos dados públicos de mercado da Binance.US. O gráfico atualiza automaticamente. O robô permanece em PAPER-ONLY: nenhuma ordem real é enviada.</div>
 </main>
 <script>
 const fmt=n=>Number(n||0).toLocaleString('en-US',{style:'currency',currency:'USD',maximumFractionDigits:2});
+const esc=s=>String(s??'—').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 const chartRefs={};
 function makeChart(id){
  const el=document.getElementById(id);
@@ -108,6 +111,10 @@ function render(d){
    ref.candles.setMarkers([...uniqueMarkers.values()].sort((a,b)=>a.time-b.time));
   }
  }
+ const details=Object.entries(d.signals||{}).map(([sym,s])=>'<div class="tf"><b>'+esc(sym)+' • <span class="signal '+esc(s.signal)+'">'+esc(s.signal)+'</span></b><div class="eventmsg">'+esc(s.reason||'Sem explicação disponível')+'</div><div class="eventmeta">Padrões: '+esc((s.detected_patterns||[]).join(', ')||'nenhum')+'</div><div class="eventmeta">Estrutura: '+esc(s.market_structure?.trend||s.market_structure?.description||'em observação')+'</div><div class="eventmeta">Suporte: '+fmt(s.support_zone)+' • Resistência: '+fmt(s.resistance_zone)+'</div></div>').join('');
+ document.getElementById('signalDetails').innerHTML=details||'<div class="empty">Aguardando sinais...</div>';
+ const stats=d.pattern_performance||[];
+ document.getElementById('patternStats').innerHTML=stats.length?'<div class="event"><b>Padrão</b><b>Operações / acerto</b><b>Resultado</b></div>'+stats.map(x=>'<div class="event"><div class="eventmsg">'+esc(x.pattern)+'</div><div class="eventmeta">'+x.trades+' operações • '+x.win_rate+'% positivas ('+x.wins+' ganhos / '+x.losses+' perdas)</div><b style="color:'+(x.realized_pnl>=0?'#20d69a':'#ff647a')+'">'+fmt(x.realized_pnl)+'</b></div>').join(''):'<div class="empty">Ainda não há operações simuladas encerradas com atribuição de padrão. Os resultados aparecerão conforme o robô concluir compras e vendas simuladas.</div>';
  const w=d.worker||{};document.getElementById('workerStatus').textContent='Worker '+(w.running?'online':'offline')+' • símbolos '+(w.symbols||[]).join(', ')+' • análise multi-período '+(w.timeframes||[]).join(' / ');
  const events=(d.events||[]).slice().reverse();document.getElementById('activity').innerHTML=events.length?events.slice(0,18).map(e=>'<div class="event"><div class="eventtime">'+(e.time?new Date(e.time).toLocaleTimeString():'—')+'<br>'+e.symbol+'</div><div><div class="eventmsg">'+(e.message||'Análise do robô')+'</div><div class="eventmeta">Preço '+fmt(e.price)+' • score '+(e.score??'—')+'</div></div><span class="signal '+(e.signal||'WAIT')+'">'+(e.signal||e.type||'EVENTO')+'</span></div>').join(''):'<div class="empty">Nenhuma análise registrada ainda.</div>';
  const latest=events.find(e=>e.type==='analysis'&&e.timeframes),tf=latest?.timeframes||{};document.getElementById('timeframeDetails').innerHTML=Object.keys(tf).length?Object.entries(tf).map(([k,v])=>'<div class="tf"><b>'+k+' • score '+v.score+'</b><span class="muted">'+(v.pattern||'Leitura de candles')+'</span></div>').join(''):'<div class="empty">Aguardando análise por período.</div>';
