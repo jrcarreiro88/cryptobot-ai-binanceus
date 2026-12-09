@@ -28,25 +28,9 @@ def home():
 
 @app.get("/api/state")
 def state():
-    try:
-        paper = bot.load_state()
-    except Exception:
-        paper = {"balance": bot.START_BALANCE, "position": {}, "daily_pnl": 0}
     with LOCK:
         market = json.loads(json.dumps(DATA))
-    market["paper"] = {
-        "balance": paper.get("balance", bot.START_BALANCE),
-        "daily_pnl": paper.get("daily_pnl", 0),
-        "positions": paper.get("position", {}),
-        "starting_balance": bot.START_BALANCE,
-        "max_position_usd": bot.MAX_POSITION,
-        "max_total_exposure_usd": bot.MAX_TOTAL_EXPOSURE,
-        "current_exposure_usd": round(sum(float(pos.get("cost", 0)) for pos in paper.get("position", {}).values()), 2),
-        "daily_loss_limit_usd": bot.DAILY_LOSS_LIMIT,
-        "remaining_daily_loss_usd": round(max(0.0, bot.DAILY_LOSS_LIMIT + float(paper.get("daily_pnl", 0))), 2),
-    }
-    market["mode"] = "LIVE CONFIGURED" if bot.LIVE_TRADING else "PAPER ONLY"
-    market["exchange"] = "Binance.US"
+    market["mode"] = "LIVE MONEY ONLY" if bot.LIVE_TRADING else "LIVE MONEY ONLY - CONFIGURATION REQUIRED"
     try:
         live_state = json.loads(LIVE_STATE_PATH.read_text())
     except (OSError, json.JSONDecodeError):
@@ -56,13 +40,14 @@ def state():
         "pending_order": live_state.get("pending_order"),
         "day": live_state.get("day"),
         "day_start_equity": live_state.get("day_start_equity"),
+        "execution_enabled": bool(bot.LIVE_TRADING),
     }
     market["worker"] = {
         "running": bool(WORKER_THREAD and WORKER_THREAD.is_alive()),
         "market_running": bool(MARKET_THREAD and MARKET_THREAD.is_alive()),
         "error": WORKER_ERROR,
         "trading_authorized": bool(bot.LIVE_TRADE_PERMISSION_OK) if bot.LIVE_TRADING else False,
-        "trading_authorization_error": bot.LIVE_TRADE_PERMISSION_ERROR if bot.LIVE_TRADING else None,
+        "trading_authorization_error": bot.LIVE_TRADE_PERMISSION_ERROR if bot.LIVE_TRADING else "LIVE_TRADING is not enabled",
         "scan_seconds": bot.SCAN_SECONDS,
         "symbols": bot.SYMBOLS,
         "timeframes": bot.TIMEFRAMES,
@@ -72,46 +57,8 @@ def state():
         market["events"] = [json.loads(line) for line in lines if line.strip()]
     except (OSError, json.JSONDecodeError):
         market["events"] = []
-    # Keep a longer audit trail for pattern attribution and realized paper outcomes.
-    try:
-        audit_events = [json.loads(line) for line in EVENT_PATH.read_text().splitlines()[-1000:] if line.strip()]
-    except (OSError, json.JSONDecodeError):
-        audit_events = market["events"]
-    pattern_results = {}
-    for event in audit_events:
-        if event.get("type") != "paper_sell":
-            continue
-        pnl = float(event.get("pnl", 0) or 0)
-        patterns = event.get("entry_patterns") or ["sem_padrao_atribuido"]
-        for pattern_name in set(patterns):
-            row = pattern_results.setdefault(pattern_name, {"trades": 0, "wins": 0, "losses": 0, "realized_pnl": 0.0})
-            row["trades"] += 1
-            row["wins"] += int(pnl > 0)
-            row["losses"] += int(pnl <= 0)
-            row["realized_pnl"] += pnl
-    market["pattern_performance"] = [
-        {"pattern": name, **{**values, "win_rate": round(values["wins"] / values["trades"] * 100, 1),
-                             "realized_pnl": round(values["realized_pnl"], 4)}}
-        for name, values in sorted(pattern_results.items(), key=lambda item: item[1]["realized_pnl"], reverse=True)
-    ]
-    # Put actual simulated executions on the same timeline as the market candles.
+    market["pattern_performance"] = []
     market["trade_markers"] = []
-    for event in market["events"]:
-        if event.get("type") not in ("paper_buy", "paper_sell") or not event.get("time") or not event.get("price"):
-            continue
-        try:
-            stamp = datetime.fromisoformat(event["time"].replace("Z", "+00:00")).timestamp()
-            is_buy = event["type"] == "paper_buy"
-            market["trade_markers"].append({
-                "symbol": event.get("symbol"),
-                "time": int(stamp // 60 * 60),
-                "position": "belowBar" if is_buy else "aboveBar",
-                "color": "#20d69a" if is_buy else "#ff647a",
-                "shape": "arrowUp" if is_buy else "arrowDown",
-                "text": ("COMPRA" if is_buy else "VENDA") + " simulada"
-            })
-        except (TypeError, ValueError, OverflowError):
-            continue
     return jsonify(market)
 
 def market_loop():
