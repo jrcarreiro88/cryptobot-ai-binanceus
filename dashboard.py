@@ -91,7 +91,7 @@ def market_loop():
                     except Exception as exc:
                         log.warning("Dashboard %s %s: %s", symbol, tf, exc)
                 score = sum(x["score"] for x in results.values())
-                signal = "BUY" if score >= 4 else "SELL" if score <= -4 else "WAIT"
+                signal = analysis["candle_signal"]
                 price = float(analysis["close"])
                 with LOCK:
                     DATA["prices"][symbol] = price
