@@ -118,8 +118,8 @@ def process_signal(exchange, symbol, signal, reference_price):
             order = exchange.fetch_order(order_id, symbol)
         filled = float(order.get("filled") or 0)
         cost = float(order.get("cost") or (filled * float(order.get("average") or price)))
-        if filled <= 0:
-            raise RuntimeError("Buy order has no confirmed fill; pending order retained for manual reconciliation.")
+        if order.get("status") != "closed" or filled <= 0 or filled + 1e-12 < amount:
+            raise RuntimeError("Buy order is not fully closed; pending order retained for manual reconciliation.")
         state["positions"][symbol] = {"qty": filled, "cost": cost,
                                        "entry_price": float(order.get("average") or price),
                                        "order_id": order_id}
@@ -145,8 +145,8 @@ def process_signal(exchange, symbol, signal, reference_price):
             order = exchange.fetch_order(order_id, symbol)
         filled = float(order.get("filled") or 0)
         proceeds = float(order.get("cost") or (filled * float(order.get("average") or price)))
-        if filled <= 0:
-            raise RuntimeError("Sell order has no confirmed fill; pending order retained for manual reconciliation.")
+        if order.get("status") != "closed" or filled <= 0 or filled + 1e-12 < amount:
+            raise RuntimeError("Sell order is not fully closed; pending order retained for manual reconciliation.")
         entry_cost = float(position["cost"]) * (filled / float(position["qty"]))
         remaining = max(0.0, float(position["qty"]) - filled)
         if remaining > 0:
