@@ -103,7 +103,7 @@ def _equity_usd(exchange, balance, price):
 
 
 def validate_trade_permission(exchange):
-    """Validate TRADE permission with a non-executing test order sized from available BTC."""
+    """Validate TRADE permission with a non-executing test BUY sized from free USD."""
     symbol = "BTC/USD"
     balance = _balance(exchange)
     free_usd = float((balance.get("free") or {}).get("USD") or 0)
@@ -152,7 +152,7 @@ def validate_trade_permission(exchange):
         ) from exc
     log.info(
         "Binance.US TRADE permission test PASSED using /api/v3/order/test; "
-        "test only, no BTC was sold. qty=%.10f price=%.2f",
+        "test only, no order was executed. qty=%.10f price=%.2f",
         amount, limit_price
     )
     return True
