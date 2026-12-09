@@ -237,12 +237,25 @@ def analyze(candles):
     else:
         structure = "movimento misto ou lateral"
 
-    # Only completed candle patterns contribute. A lone doji is not a trade.
+    # Only completed candles contribute. Group pattern families to avoid duplicate votes.
+    detected_patterns = detect_candlestick_patterns(closed)
+    bullish_patterns = {
+        "bullish_engulfing", "bullish_harami", "piercing_line", "tweezer_bottom",
+        "morning_star", "three_white_soldiers", "three_inside_up",
+        "bullish_marubozu", "lower_wick_rejection", "dragonfly_doji"
+    }
+    bearish_patterns = {
+        "bearish_engulfing", "bearish_harami", "dark_cloud_cover", "tweezer_top",
+        "evening_star", "three_black_crows", "three_inside_down",
+        "bearish_marubozu", "upper_wick_rejection", "gravestone_doji"
+    }
+    bull_hits = sorted(set(detected_patterns) & bullish_patterns)
+    bear_hits = sorted(set(detected_patterns) & bearish_patterns)
     score = 0
     pattern = sequence["sequence_pattern"]
-    if pattern == "engolfo_de_alta":
+    if bull_hits and not bear_hits:
         score += 2
-    elif pattern == "engolfo_de_baixa":
+    elif bear_hits and not bull_hits:
         score -= 2
 
     if reading["pattern"] in ("hammer", "inverted_hammer"):
@@ -268,15 +281,22 @@ def analyze(candles):
     if bearish_follow_through:
         score -= 1
 
-    if score >= 3:
+    if score >= 3 and bullish_follow_through and not bear_hits:
         candle_signal = "BUY"
-        decision_reason = "Pressão compradora e confirmação por fechamento acima da máxima do candle anterior."
-    elif score <= -3:
+        decision_reason = "Padrões de alta (" + ", ".join(bull_hits) + "), sequência compradora e fechamento acima da máxima anterior."
+    elif score <= -3 and bearish_follow_through and not bull_hits:
         candle_signal = "SELL"
-        decision_reason = "Pressão vendedora e confirmação por fechamento abaixo da mínima do candle anterior."
+        decision_reason = "Padrões de baixa (" + ", ".join(bear_hits) + "), sequência vendedora e fechamento abaixo da mínima anterior."
     else:
         candle_signal = "WAIT"
-        decision_reason = "Os candles ainda não confirmam uma entrada; aguardar nova reação."
+        if bull_hits and bear_hits:
+            decision_reason = "Há padrões de compra e venda conflitantes; aguardar confirmação."
+        elif bull_hits:
+            decision_reason = "Padrão(ões) de alta detectado(s), mas falta confirmação suficiente pelo fechamento."
+        elif bear_hits:
+            decision_reason = "Padrão(ões) de baixa detectado(s), mas falta confirmação suficiente pelo fechamento."
+        else:
+            decision_reason = "Os candles ainda não confirmam uma entrada; aguardar nova reação."
 
     return {
         "close": last_close,
@@ -284,6 +304,9 @@ def analyze(candles):
         "ema21": None,
         "rsi": None,
         "pattern": reading["pattern"],
+        "detected_patterns": detected_patterns,
+        "bullish_patterns": bull_hits,
+        "bearish_patterns": bear_hits,
         "candle_color": reading["color"],
         "candle_meaning": reading["meaning"],
         "candle_shape": {
@@ -298,7 +321,9 @@ def analyze(candles):
         "volume_confirmed": None,
         "score": score,
         "candle_signal": candle_signal,
-        "decision_reason": decision_reason
+        "decision_reason": decision_reason,
+        "support_zone": round(min(float(c[3]) for c in closed[-20:]), 8),
+        "resistance_zone": round(max(float(c[2]) for c in closed[-20:]), 8)
     }
 
 def load_state():
@@ -355,15 +380,24 @@ def main():
             usable = [v for v in results.values() if v]
             if not usable:
                 continue
+            # At least two timeframes must agree, including 15m, 1h or 4h.
             total = sum(v["score"] for v in usable)
-            signal_name = "BUY" if total >= 4 else "SELL" if total <= -4 else "WAIT"
-            price = usable[0]["close"]
-            log.info("%s signal=%s multi_tf_score=%s price=%.8f analyses=%s",
-                     symbol, signal_name, total, price,
-                     json.dumps(results, separators=(",", ":")))
+            votes = {side: [tf for tf, v in results.items() if v and v["candle_signal"] == side]
+                     for side in ("BUY", "SELL")}
+            higher = ("15m", "1h", "4h")
+            buy_confirmed = len(votes["BUY"]) >= 2 and any(tf in votes["BUY"] for tf in higher)
+            sell_confirmed = len(votes["SELL"]) >= 2 and any(tf in votes["SELL"] for tf in higher)
+            signal_name = "BUY" if buy_confirmed and not sell_confirmed else "SELL" if sell_confirmed and not buy_confirmed else "WAIT"
+            price = results.get("1m", usable[0])["close"]
+            reasons = [tf + ": " + v["decision_reason"] for tf, v in results.items() if v]
+            decision_reason = ("Confirmação entre períodos: " + ", ".join(votes[signal_name]) if signal_name != "WAIT"
+                               else "Sem confirmação alinhada em pelo menos dois períodos, incluindo 15m, 1h ou 4h. " + " | ".join(reasons))
+            log.info("%s signal=%s multi_tf_score=%s price=%.8f votes=%s",
+                     symbol, signal_name, total, price, json.dumps(votes))
             record_event({"type": "analysis", "symbol": symbol, "signal": signal_name,
                           "score": total, "price": price, "timeframes": results,
-                          "message": "Análise concluída: " + signal_name + " score " + str(total)})
+                          "votes": votes, "decision_reason": decision_reason,
+                          "message": "Análise por candles: " + signal_name + " — " + decision_reason})
             # Paper-only bookkeeping. No live order functions are present.
             pos = state["position"].get(symbol)
             if state["daily_pnl"] <= -DAILY_LOSS_LIMIT:
