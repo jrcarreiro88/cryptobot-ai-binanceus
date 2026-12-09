@@ -43,8 +43,8 @@ function render(d){
   const s=d.signals?.[sym],el=document.getElementById(key.toLowerCase()+'Signal'),price=d.prices?.[sym];
   document.getElementById(key.toLowerCase()+'Price').textContent=price?fmt(price):'$—';el.textContent=s?.signal||'—';el.className='signal '+(s?.signal||'');
   document.getElementById(key.toLowerCase()+'Meta').textContent='RSI '+(s?.rsi==null?'—':Number(s.rsi).toFixed(1))+' • Score '+(s?.score??'—');
-  const rows=d.candles?.[sym]||[],ref=chartRefs[key];
-  if(rows.length){ref.candles.setData(rows.map(c=>({time:c.time,open:c.open,high:c.high,low:c.low,close:c.close})));ref.volume.setData(rows.map(c=>({time:c.time,value:c.volume,color:c.close>=c.open?'rgba(32,214,154,.45)':'rgba(255,100,122,.45)'})));ref.chart.timeScale().fitContent();}
+  const feed=d.candles?.[sym]||{},rows=Array.isArray(feed)?feed:(feed.candles||[]),vol=feed.volume||rows.map(c=>({time:c.time,value:c.volume||0,color:c.close>=c.open?'rgba(32,214,154,.45)':'rgba(255,100,122,.45)'})),ref=chartRefs[key];
+  if(rows.length){ref.candles.setData(rows.map(c=>({time:Number(c.time),open:Number(c.open),high:Number(c.high),low:Number(c.low),close:Number(c.close)})));ref.volume.setData(vol.map(v=>({time:Number(v.time),value:Number(v.value),color:v.color||'#20d69a'})));ref.chart.timeScale().fitContent();}
  }
  const w=d.worker||{};document.getElementById('workerStatus').textContent='Worker '+(w.running?'online':'offline')+' • símbolos '+(w.symbols||[]).join(', ')+' • análise multi-período '+(w.timeframes||[]).join(' / ');
  const events=(d.events||[]).slice().reverse();document.getElementById('activity').innerHTML=events.length?events.slice(0,18).map(e=>'<div class="event"><div class="eventtime">'+(e.time?new Date(e.time).toLocaleTimeString():'—')+'<br>'+e.symbol+'</div><div><div class="eventmsg">'+(e.message||'Análise do robô')+'</div><div class="eventmeta">Preço '+fmt(e.price)+' • score '+(e.score??'—')+'</div></div><span class="signal '+(e.signal||'WAIT')+'">'+(e.signal||e.type||'EVENTO')+'</span></div>').join(''):'<div class="empty">Nenhuma análise registrada ainda.</div>';
