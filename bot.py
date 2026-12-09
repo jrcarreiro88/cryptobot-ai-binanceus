@@ -300,18 +300,30 @@ def analyze(candles):
     bullish_follow_through = last_close > float(closed[-2][4])
     bearish_follow_through = last_close < float(closed[-2][4])
 
+    # Candle-price-action strategy: completed formations and market location decide signals.
+    bullish_context = ("compradores prevalecendo" in sequence["dominance"]
+                       or "vantagem recente dos compradores" in sequence["dominance"]
+                       or "suporte" in sequence["price_zone"])
+    bearish_context = ("vendedores prevalecendo" in sequence["dominance"]
+                       or "vantagem recente dos vendedores" in sequence["dominance"]
+                       or "resistência" in sequence["price_zone"])
     candle_signal = "WAIT"
-    if crossed_up and current_rsi > 50 and current_rsi < 75:
+    if bull_hits and not bear_hits and bullish_context:
         candle_signal = "BUY"
-        decision_reason = f"EMA 9 cruzou acima da EMA 21 no fechamento; RSI(7)={current_rsi:.2f}, entre 50 e 75."
-    elif crossed_down and current_rsi < 50 and current_rsi > 25:
+        decision_reason = "Padrão de alta confirmado no fechamento, sem padrão contrário e com contexto comprador/suporte: " + ", ".join(bull_hits)
+    elif bear_hits and not bull_hits and bearish_context:
         candle_signal = "SELL"
-        decision_reason = f"EMA 9 cruzou abaixo da EMA 21 no fechamento; RSI(7)={current_rsi:.2f}, entre 25 e 50."
+        decision_reason = "Padrão de baixa confirmado no fechamento, sem padrão contrário e com contexto vendedor/resistência: " + ", ".join(bear_hits)
+    elif bull_hits and bear_hits:
+        decision_reason = "WAIT: padrões de alta e baixa conflitantes no candle fechado."
+    elif bull_hits or bear_hits:
+        decision_reason = "WAIT: padrão detectado, mas sem confirmação suficiente pela estrutura/preço."
     else:
-        decision_reason = f"Sem cruzamento confirmado válido: EMA9={ema_fast_series[-1]:.8f}, EMA21={ema_slow_series[-1]:.8f}, RSI(7)={current_rsi:.2f}."
+        decision_reason = "WAIT: nenhum padrão direcional de candle confirmado."
 
     return {
         "close": last_close,
+        "candle_time": int(closed[-1][0] / 1000),
         "ema9": ema_fast_series[-1],
         "ema21": ema_slow_series[-1],
         "rsi": current_rsi,
@@ -406,6 +418,7 @@ def main():
             record_event({"type": "analysis", "symbol": symbol, "signal": signal_name,
                           "score": total, "price": price, "timeframes": results,
                           "votes": votes, "decision_reason": decision_reason,
+                          "signal_candle_time": one_minute.get("candle_time") if one_minute else None,
                           "message": "Análise por candles: " + signal_name + " — " + decision_reason})
             # Paper-only bookkeeping. No live order functions are present.
             pos = state["position"].get(symbol)
