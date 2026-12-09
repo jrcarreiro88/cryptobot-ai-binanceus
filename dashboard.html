@@ -96,7 +96,7 @@ function render(d){
    // Mostra BUY/SELL da análise por candles diretamente na vela de 1m correspondente.
    // O evento é associado à vela histórica mais próxima, sem inventar um preço de execução.
    const analysisMarkers=(d.events||[]).filter(e=>e.type==='analysis'&&e.symbol===sym&&['BUY','SELL'].includes(e.signal)).map(e=>{
-    const stamp=typeof e.time==='number'?Math.floor(e.time/1000):Math.floor(Date.parse(e.time)/1000);
+    const stamp=Number(e.signal_candle_time)||(typeof e.time==='number'?Math.floor(e.time/1000):Math.floor(Date.parse(e.time)/1000));
     if(!Number.isFinite(stamp))return null;
     let nearest=clean[0];
     for(const bar of clean){if(Math.abs(bar.time-stamp)<Math.abs(nearest.time-stamp))nearest=bar;}
