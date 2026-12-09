@@ -127,8 +127,19 @@ def validate_trade_permission(exchange):
         )
         return False
     try:
-        exchange.create_test_order(
-            symbol, "limit", "sell", amount, limit_price, {"timeInForce": "GTC"}
+        market_id = market.get("id") or symbol.replace("/", "")
+        exchange.request(
+            "order/test",
+            "private",
+            "POST",
+            {
+                "symbol": market_id,
+                "side": "SELL",
+                "type": "LIMIT",
+                "timeInForce": "GTC",
+                "quantity": amount,
+                "price": limit_price,
+            },
         )
     except Exception as exc:
         log.error("Binance.US TRADE permission test failed (no order was placed): %s", exc)
