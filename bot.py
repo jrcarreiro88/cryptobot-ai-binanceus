@@ -102,28 +102,14 @@ def save_state(state):
     tmp.replace(STATE_PATH)
 
 def main():
-    api_key = os.getenv("BINANCE_API_KEY", "").strip()
-    api_secret = os.getenv("BINANCE_API_SECRET", "").strip()
-    # Binance.US currency metadata endpoint is not needed for spot market scanning.
-    # Disabling it avoids an unrelated private SAPI call during load_markets().
-    exchange_config = {"enableRateLimit": True, "options": {"defaultType": "spot", "fetchCurrencies": False}}
-    if api_key and api_secret:
-        exchange_config.update({"apiKey": api_key, "secret": api_secret})
-    exchange = ccxt.binanceus(exchange_config)
+    # This worker is paper-only and needs public market data only.
+    # Do not load or test private API credentials; no account access or orders are used.
+    exchange = ccxt.binanceus({
+        "enableRateLimit": True,
+        "options": {"defaultType": "spot", "fetchCurrencies": False},
+    })
     exchange.load_markets()
-
-    # Validate private API access without placing, editing, or cancelling any order.
-    if api_key and api_secret:
-        try:
-            account = exchange.fetch_balance()
-            asset_count = sum(1 for asset, amount in account.get("total", {}).items()
-                              if amount and float(amount) > 0)
-            log.info("Binance.US private API authentication PASSED; nonzero asset count=%d (amounts hidden)",
-                     asset_count)
-        except Exception as exc:
-            log.error("Binance.US private API authentication FAILED: %s", type(exc).__name__)
-    else:
-        log.warning("Binance.US API credentials not configured; public market-data mode only.")
+    log.info("Binance.US public market-data connection ready; private API disabled (paper-only).")
 
     state = load_state()
     log.info("CryptoBot paper worker started | exchange=Binance.US | symbols=%s | timeframes=%s | virtual_balance=$%.2f | live_orders=DISABLED",
