@@ -125,7 +125,8 @@ def validate_trade_permission(exchange):
         )
         return False
     limit_price = float(exchange.price_to_precision(symbol, price))
-    amount = float(exchange.amount_to_precision(symbol, test_notional / limit_price))
+    amount_text = exchange.amount_to_precision(symbol, test_notional / limit_price)
+    amount = float(amount_text)
     if amount <= 0 or amount * limit_price + 1e-8 < min_cost:
         log.warning("TRADE permission test skipped: rounded BUY quantity is below exchange minimum.")
         return False
@@ -140,7 +141,9 @@ def validate_trade_permission(exchange):
                 "side": "BUY",
                 "type": "LIMIT",
                 "timeInForce": "GTC",
-                "quantity": amount,
+                # Keep CCXT's decimal string: float may stringify as scientific notation,
+                # which Binance rejects for the quantity parameter.
+                "quantity": amount_text,
                 "price": limit_price,
             },
         )
