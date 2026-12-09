@@ -69,10 +69,10 @@ def candle_reading(c):
     if body_ratio < 0.10:
         pattern = "doji"
         meaning = "Indecisão: abertura e fechamento ficaram muito próximos."
-    elif lower >= max(body * 2, span * 0.2):
+    elif lower > body * 2 and upper < body:
         pattern = "hammer" if close >= o else "hanging_man"
         meaning = "Pavio inferior longo: o preço caiu e foi recuperado antes do fechamento."
-    elif upper >= max(body * 2, span * 0.2):
+    elif upper > body * 2 and lower < body:
         pattern = "shooting_star" if close <= o else "inverted_hammer"
         meaning = "Pavio superior longo: o preço subiu e recuou antes do fechamento."
     elif close > o:
