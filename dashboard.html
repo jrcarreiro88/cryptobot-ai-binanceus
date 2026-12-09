@@ -94,7 +94,7 @@ function render(d){
 
    const executionMarkers=(d.trade_markers||[]).filter(m=>m.symbol===sym).map(m=>({time:Number(m.time),position:m.position,color:m.color,shape:m.shape,text:m.text?.toLowerCase().includes('compra')?'BUY':m.text?.toLowerCase().includes('venda')?'SELL':m.text}));
    // Não gera marcadores técnicos por EMA/RSI: análise é baseada em candles.
-   ref.candles.setMarkers([...executionMarkers,...signalMarkers].sort((a,b)=>a.time-b.time));
+   ref.candles.setMarkers(executionMarkers.sort((a,b)=>a.time-b.time));
   }
  }
  const w=d.worker||{};document.getElementById('workerStatus').textContent='Worker '+(w.running?'online':'offline')+' • símbolos '+(w.symbols||[]).join(', ')+' • análise multi-período '+(w.timeframes||[]).join(' / ');
