@@ -95,9 +95,7 @@ function render(d){
     ref.chart.timeScale().fitContent();
    }
 
-   const executionMarkers=(d.trade_markers||[]).filter(m=>m.symbol===sym).map(m=>({time:Number(m.time),position:m.position,color:m.color,shape:m.shape,text:m.text?.toLowerCase().includes('compra')?'BUY':m.text?.toLowerCase().includes('venda')?'SELL':m.text}));
-   // Mostra BUY/SELL da análise por candles diretamente na vela de 1m correspondente.
-   // O evento é associado à vela histórica mais próxima, sem inventar um preço de execução.
+   // O gráfico mostra somente os sinais BUY/SELL gerados pela estratégia do robô.
    const analysisMarkers=(d.events||[]).filter(e=>e.type==='analysis'&&e.symbol===sym&&['BUY','SELL'].includes(e.signal)).map(e=>{
     const stamp=Number(e.signal_candle_time)||(typeof e.time==='number'?Math.floor(e.time/1000):Math.floor(Date.parse(e.time)/1000));
     if(!Number.isFinite(stamp))return null;
@@ -107,7 +105,7 @@ function render(d){
     return {time:nearest.time,position:buy?'belowBar':'aboveBar',color:buy?'#20d69a':'#ff647a',shape:buy?'arrowUp':'arrowDown',text:buy?'BUY':'SELL'};
    }).filter(Boolean);
    const uniqueMarkers=new Map();
-   [...executionMarkers,...analysisMarkers].forEach(m=>uniqueMarkers.set(m.time+'-'+m.text,m));
+   analysisMarkers.forEach(m=>uniqueMarkers.set(m.time+'-'+m.text,m));
    ref.candles.setMarkers([...uniqueMarkers.values()].sort((a,b)=>a.time-b.time));
   }
  }
