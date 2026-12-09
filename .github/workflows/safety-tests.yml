@@ -3,7 +3,7 @@ on:
   pull_request:
     branches: [bot-ready]
   push:
-    branches: [fix/live-risk-guards]
+    branches: [bot-ready]
 jobs:
   tests:
     runs-on: ubuntu-latest
