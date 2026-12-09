@@ -35,6 +35,11 @@ def state():
         "daily_pnl": paper.get("daily_pnl", 0),
         "positions": paper.get("position", {}),
         "starting_balance": bot.START_BALANCE,
+        "max_position_usd": bot.MAX_POSITION,
+        "max_total_exposure_usd": bot.MAX_TOTAL_EXPOSURE,
+        "current_exposure_usd": round(sum(float(pos.get("cost", 0)) for pos in paper.get("position", {}).values()), 2),
+        "daily_loss_limit_usd": bot.DAILY_LOSS_LIMIT,
+        "remaining_daily_loss_usd": round(max(0.0, bot.DAILY_LOSS_LIMIT + float(paper.get("daily_pnl", 0))), 2),
     }
     market["mode"] = "PAPER ONLY"
     market["exchange"] = "Binance.US"
