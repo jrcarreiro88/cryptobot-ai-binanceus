@@ -43,6 +43,24 @@ def state():
         market["events"] = [json.loads(line) for line in lines if line.strip()]
     except (OSError, json.JSONDecodeError):
         market["events"] = []
+    # Put actual simulated executions on the same timeline as the market candles.
+    market["trade_markers"] = []
+    for event in market["events"]:
+        if event.get("type") not in ("paper_buy", "paper_sell") or not event.get("time") or not event.get("price"):
+            continue
+        try:
+            stamp = datetime.fromisoformat(event["time"].replace("Z", "+00:00")).timestamp()
+            is_buy = event["type"] == "paper_buy"
+            market["trade_markers"].append({
+                "symbol": event.get("symbol"),
+                "time": int(stamp // 60 * 60),
+                "position": "belowBar" if is_buy else "aboveBar",
+                "color": "#20d69a" if is_buy else "#ff647a",
+                "shape": "arrowUp" if is_buy else "arrowDown",
+                "text": ("COMPRA" if is_buy else "VENDA") + " simulada"
+            })
+        except (TypeError, ValueError, OverflowError):
+            continue
     market["worker"] = {"running": True, "scan_seconds": bot.SCAN_SECONDS,
                         "symbols": bot.SYMBOLS, "timeframes": bot.TIMEFRAMES}
     return jsonify(market)
