@@ -412,18 +412,26 @@ def main():
     LIVE_TRADE_PERMISSION_ERROR = None
     if LIVE_TRADING:
         live_execution.recover_known_auth_rejection()
+    if LIVE_TRADING or VALIDATE_PRIVATE_API:
         try:
-            LIVE_TRADE_PERMISSION_OK = bool(live_execution.validate_trade_permission(exchange))
-            if not LIVE_TRADE_PERMISSION_OK:
-                LIVE_TRADE_PERMISSION_ERROR = "Saldo BTC livre abaixo do mínimo da Binance.US para validar uma ordem."
+            permission_ok = bool(live_execution.validate_trade_permission(exchange))
+            if LIVE_TRADING:
+                LIVE_TRADE_PERMISSION_OK = permission_ok
+                if not permission_ok:
+                    LIVE_TRADE_PERMISSION_ERROR = "Binance.US não conseguiu validar a permissão Spot Trading."
+            elif permission_ok:
+                log.info("Binance.US Spot Trading permission validated with a NON-EXECUTING test order; PAPER mode remains active.")
         except Exception as exc:
-            LIVE_TRADE_PERMISSION_OK = False
-            LIVE_TRADE_PERMISSION_ERROR = "{}: {}".format(type(exc).__name__, exc)
-            log.error(
-                "LIVE TRADING BLOCKED by Binance.US authorization; analysis will continue, "
-                "but no real orders will be sent until permission check passes: %s",
-                LIVE_TRADE_PERMISSION_ERROR
-            )
+            if LIVE_TRADING:
+                LIVE_TRADE_PERMISSION_OK = False
+                LIVE_TRADE_PERMISSION_ERROR = "{}: {}".format(type(exc).__name__, exc)
+                log.error(
+                    "LIVE TRADING BLOCKED by Binance.US authorization; analysis will continue, "
+                    "but no real orders will be sent until permission check passes: %s",
+                    LIVE_TRADE_PERMISSION_ERROR
+                )
+            else:
+                log.error("Non-executing Spot Trading permission test failed in validation-only mode; PAPER remains active: %s", exc)
     next_trade_permission_check = time.monotonic() + 300
     log.info("Binance.US market connection ready; mode=%s",
              "LIVE TRADING" if LIVE_TRADING else ("PRIVATE API VALIDATED ONLY" if VALIDATE_PRIVATE_API else "PAPER ONLY"))
