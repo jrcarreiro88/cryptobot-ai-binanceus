@@ -490,7 +490,17 @@ def main():
                           "message": "Análise por candles: " + signal_name + " — " + decision_reason})
             if LIVE_TRADING:
                 if LIVE_TRADE_PERMISSION_OK:
-                    live_execution.process_signal(exchange, symbol, signal_name, price)
+                    try:
+                        live_execution.process_signal(exchange, symbol, signal_name, price)
+                    except Exception as exc:
+                        error_text = str(exc)
+                        if "-2015" in error_text and "Invalid API-key, IP, or permissions for action" in error_text:
+                            LIVE_TRADE_PERMISSION_OK = False
+                            LIVE_TRADE_PERMISSION_ERROR = "Binance.US recusou a permissão TRADE (-2015); confira Spot Trading e a lista de IPs."
+                            next_trade_permission_check = time.monotonic() + 300
+                            log.error("LIVE trading authorization revoked by Binance.US (-2015). Worker remains active; no further real orders until the non-executing permission test passes.")
+                        else:
+                            log.exception("LIVE order attempt failed; worker remains active. Any ambiguous pending order is retained for reconciliation.")
                 else:
                     log.warning(
                         "LIVE BLOCK: signal=%s for %s; Binance.US Spot Trading authorization is not valid. "
