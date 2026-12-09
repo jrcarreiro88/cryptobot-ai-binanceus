@@ -263,7 +263,7 @@ def process_signal(exchange, symbol, signal, reference_price):
 
     if signal == "SELL":
         free_btc = float((balance.get("free") or {}).get("BTC") or 0)
-        # The user authorized selling existing BTC in clips of no more than USD 5.
+        # The user authorized using the available BTC balance; each sell order remains limited by the configured per-order cap and exchange minimum.
         # A tracked bot position is reduced first; otherwise only a USD 5 slice
         # of the user's free BTC is sold on a SELL signal.
         sellable_btc = min(free_btc, max_order / price)
