@@ -13,6 +13,7 @@ import bot
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("cryptobot-dashboard")
 app = Flask(__name__)
+EVENT_PATH = Path(os.getenv("EVENT_PATH", "/data/events.jsonl"))
 DATA = {"updated_at": None, "prices": {}, "signals": {}, "history": []}
 LOCK = threading.Lock()
 SYMBOLS = bot.SYMBOLS
@@ -38,6 +39,13 @@ def state():
     }
     market["mode"] = "PAPER ONLY"
     market["exchange"] = "Binance.US"
+    try:
+        lines = EVENT_PATH.read_text().splitlines()[-120:]
+        market["events"] = [json.loads(line) for line in lines if line.strip()]
+    except (OSError, json.JSONDecodeError):
+        market["events"] = []
+    market["worker"] = {"running": True, "scan_seconds": bot.SCAN_SECONDS,
+                        "symbols": bot.SYMBOLS, "timeframes": bot.TIMEFRAMES}
     return jsonify(market)
 
 def market_loop():
