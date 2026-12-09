@@ -158,6 +158,65 @@ def interpret_sequence(closed):
         "possible_scenario": "continuação ou reversão ainda precisa de confirmação; aguardar novos candles fechados"
     }
 
+def detect_candlestick_patterns(closed):
+    """Detect common one-, two- and three-candle formations from completed OHLC bars."""
+    def parts(x):
+        o, h, low, cl = map(float, (x[1], x[2], x[3], x[4]))
+        span = max(h - low, 1e-12)
+        body = abs(cl - o)
+        return o, h, low, cl, body, span, h - max(o, cl), min(o, cl) - low
+    found = []
+    a = parts(closed[-1])
+    o, h, lo, cl, body, span, up, down = a
+    if body / span <= 0.10:
+        found.append("doji")
+        if down / span >= 0.60: found.append("dragonfly_doji")
+        if up / span >= 0.60: found.append("gravestone_doji")
+        if up / span >= 0.25 and down / span >= 0.25: found.append("long_legged_doji")
+    elif body / span <= 0.30 and up / span >= 0.20 and down / span >= 0.20:
+        found.append("spinning_top")
+    if body / span >= 0.90: found.append("bullish_marubozu" if cl > o else "bearish_marubozu")
+    if down >= 2 * max(body, 1e-12) and up <= body * 0.5:
+        found.append("lower_wick_rejection")
+    if up >= 2 * max(body, 1e-12) and down <= body * 0.5:
+        found.append("upper_wick_rejection")
+
+    if len(closed) >= 2:
+        p = parts(closed[-2])
+        po, ph, pl, pc, pb = p[:5]
+        # Engulfing and harami use real bodies, not candle shadows.
+        if pc < po and cl > o and o <= pc and cl >= po: found.append("bullish_engulfing")
+        if pc > po and cl < o and o >= pc and cl <= po: found.append("bearish_engulfing")
+        if pc < po and cl > o and min(o, cl) >= min(po, pc) and max(o, cl) <= max(po, pc): found.append("bullish_harami")
+        if pc > po and cl < o and min(o, cl) >= min(po, pc) and max(o, cl) <= max(po, pc): found.append("bearish_harami")
+        midpoint = (po + pc) / 2
+        if pc < po and cl > o and cl > midpoint and o <= pc: found.append("piercing_line")
+        if pc > po and cl < o and cl < midpoint and o >= pc: found.append("dark_cloud_cover")
+        tol = max((ph - pl) * 0.08, abs(pc) * 0.0005)
+        if abs(pl - lo) <= tol and pc < po and cl > o: found.append("tweezer_bottom")
+        if abs(ph - h) <= tol and pc > po and cl < o: found.append("tweezer_top")
+        if h < ph and lo > pl: found.append("inside_bar")
+        if h > ph and lo < pl: found.append("outside_bar")
+
+    if len(closed) >= 3:
+        x, y, z = [parts(q) for q in closed[-3:]]
+        xo, xh, xl, xc, xb = x[:5]
+        yo, yh, yl, yc, yb = y[:5]
+        zo, zh, zl, zc, zb = z[:5]
+        if xc < xo and yb < xb * 0.6 and zc > zo and zc > (xo + xc) / 2:
+            found.append("morning_star")
+        if xc > xo and yb < xb * 0.6 and zc < zo and zc < (xo + xc) / 2:
+            found.append("evening_star")
+        if all(q[3] > q[0] for q in (x, y, z)) and z[3] > y[3] > x[3]:
+            found.append("three_white_soldiers")
+        if all(q[3] < q[0] for q in (x, y, z)) and z[3] < y[3] < x[3]:
+            found.append("three_black_crows")
+        if x[3] < x[0] and y[4] < x[4] and z[3] > z[0] and z[3] > (x[0] + x[3]) / 2:
+            found.append("three_inside_up")
+        if x[3] > x[0] and y[4] < x[4] and z[3] < z[0] and z[3] < (x[0] + x[3]) / 2:
+            found.append("three_inside_down")
+    return found
+
 def analyze(candles):
     # Candle-only price action: ignore the currently forming candle.
     closed = candles[:-1]
