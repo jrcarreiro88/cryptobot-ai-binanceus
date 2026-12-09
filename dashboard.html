@@ -53,9 +53,11 @@ function render(d){
    const rsi=(values,period)=>{const out=Array(values.length).fill(null);if(values.length<=period)return out;let gains=0,losses=0;for(let i=1;i<=period;i++){const change=values[i]-values[i-1];gains+=Math.max(change,0);losses+=Math.max(-change,0);}let avgGain=gains/period,avgLoss=losses/period;const calc=()=>avgLoss===0?100:100-(100/(1+avgGain/avgLoss));out[period]=calc();for(let i=period+1;i<values.length;i++){const change=values[i]-values[i-1];avgGain=(avgGain*(period-1)+Math.max(change,0))/period;avgLoss=(avgLoss*(period-1)+Math.max(-change,0))/period;out[i]=calc();}return out;};
    const fast=ema(closes,9),slow=ema(closes,21),rsi7=rsi(closes,7);
    const executionMarkers=(d.trade_markers||[]).filter(m=>m.symbol===sym).map(m=>({time:Number(m.time),position:m.position,color:m.color,shape:m.shape,text:m.text?.toLowerCase().includes('compra')?'BUY':m.text?.toLowerCase().includes('venda')?'SELL':m.text}));
-   // Pine's barstate.isconfirmed: evaluate only the most recently CLOSED 1m candle, never the live candle.
-   const i=clean.length-2,prev=i-1,signalMarkers=[];
-   if(i>0&&fast[prev]!=null&&slow[prev]!=null&&fast[i]!=null&&slow[i]!=null&&rsi7[i]!=null){
+   // Sinais históricos em todas as velas fechadas que aparecem no gráfico.
+   const signalMarkers=[];
+   for(let i=1;i<clean.length-1;i++){
+    const prev=i-1;
+    if(fast[prev]==null||slow[prev]==null||fast[i]==null||slow[i]==null||rsi7[i]==null)continue;
     const buy=fast[prev]<=slow[prev]&&fast[i]>slow[i]&&rsi7[i]>50&&rsi7[i]<75;
     const sell=fast[prev]>=slow[prev]&&fast[i]<slow[i]&&rsi7[i]<50&&rsi7[i]>25;
     if(buy||sell)signalMarkers.push({time:clean[i].time,position:buy?'belowBar':'aboveBar',color:buy?'#16c784':'#ea3943',shape:buy?'arrowUp':'arrowDown',text:buy?'BUY':'SELL'});
