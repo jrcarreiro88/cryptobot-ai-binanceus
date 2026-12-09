@@ -50,7 +50,7 @@ try:
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
 except ValueError:
-    # The dashboard launches this paper worker in a background thread.
+    # The dashboard launches the live worker in a background thread.
     pass
 
 def ema(values, period):
@@ -420,8 +420,7 @@ def main():
                 LIVE_TRADE_PERMISSION_ERROR
             )
     next_trade_permission_check = time.monotonic() + 300
-    log.info("Binance.US market connection ready; mode=%s",
-             "LIVE TRADING" if LIVE_TRADING else ("PRIVATE API VALIDATED ONLY" if VALIDATE_PRIVATE_API else "PAPER ONLY"))
+    log.info("Binance.US market connection ready; mode=LIVE MONEY ONLY")
 
     log.info("CryptoBot worker started | exchange=Binance.US | mode=LIVE MONEY ONLY | symbols=%s | timeframes=%s",
              SYMBOLS, TIMEFRAMES)
@@ -439,9 +438,6 @@ def main():
                 LIVE_TRADE_PERMISSION_OK = False
                 LIVE_TRADE_PERMISSION_ERROR = "{}: {}".format(type(exc).__name__, exc)
                 log.error("LIVE trading authorization still blocked: %s", LIVE_TRADE_PERMISSION_ERROR)
-        today = datetime.now(timezone.utc).date().isoformat()
-        if state.get("day") != today:
-            state["day"], state["daily_pnl"] = today, 0.0
         for symbol in SYMBOLS:
             if symbol not in exchange.markets:
                 log.warning("Skipping unsupported market: %s", symbol)
