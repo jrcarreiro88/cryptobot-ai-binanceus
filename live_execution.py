@@ -49,6 +49,43 @@ def _save(data):
     tmp.replace(STATE)
 
 
+
+def recover_known_auth_rejection():
+    """Clear only the exact stale pending record from the logged -2015 rejection."""
+    if os.getenv("RECOVER_REJECTED_PENDING_ORDER", "false").lower() != "true":
+        return
+    try:
+        data = json.loads(STATE.read_text())
+    except FileNotFoundError:
+        log.info("Pending-order recovery requested; no live state file exists.")
+        return
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("Live state file is corrupt; refusing pending-order recovery.") from exc
+
+    pending = data.get("pending_order")
+    if not pending:
+        log.info("Pending-order recovery requested; no pending order exists.")
+        return
+    created = str(pending.get("created_at") or "")
+    known_rejected = (
+        pending.get("symbol") == "BTC/USD"
+        and pending.get("side") == "sell"
+        and float(pending.get("max_usd") or 0) <= HARD_MAX_ORDER_USD
+        and created.startswith("2026-12-09T20:10:")
+    )
+    if not known_rejected:
+        raise RuntimeError(
+            "Pending order does not match the exact Binance.US -2015 rejection; "
+            "manual reconciliation is required."
+        )
+    data["pending_order"] = None
+    _save(data)
+    log.warning(
+        "Cleared stale BTC/USD SELL pending record after confirmed Binance.US -2015 rejection; "
+        "the exchange rejected the request and returned no order ID."
+    )
+
+
 def _balance(exchange):
     return exchange.fetch_balance()
 
