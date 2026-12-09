@@ -1,62 +1,54 @@
 <!doctype html>
 <html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>CryptoBot AI • Mercado ao vivo</title>
+<title>CryptoBot AI • Gráfico real 1 minuto</title>
 <script src="https://unpkg.com/lightweight-charts@4.2.2/dist/lightweight-charts.standalone.production.js"></script>
 <style>
-:root{color-scheme:dark;--bg:#080d18;--panel:#101a2b;--line:#24334b;--muted:#91a4bf;--text:#edf3ff;--green:#26d69a;--red:#ff647c;--blue:#70aaff}
-*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 20% 0%,#172b4c 0,transparent 42%),var(--bg);color:var(--text);font:14px Inter,system-ui,Arial}
-main{max-width:1440px;margin:auto;padding:25px 22px 48px}.top{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:20px}
-h1{font-size:25px;margin:0 0 5px}.sub,.small{color:var(--muted);font-size:12px}.status{border:1px solid #226d59;color:var(--green);background:#103329;padding:8px 12px;border-radius:30px;font-weight:800;font-size:11px}
-.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.card{background:linear-gradient(145deg,#141f33,#0e1727);border:1px solid var(--line);border-radius:15px;padding:16px;min-width:0}.label{font-size:12px;color:var(--muted);margin-bottom:9px}.value{font-size:24px;font-weight:750}
-.section{margin-top:16px}.section h2{font-size:16px;margin:0 0 12px}.markets{display:grid;grid-template-columns:1fr 1fr;gap:14px}.market-head{display:flex;justify-content:space-between;align-items:center}.ticker{font-weight:800;font-size:15px}.price{font-size:23px;font-weight:800;margin:10px 0 3px}.signal{font-size:11px;font-weight:800;padding:6px 10px;border-radius:30px;background:#293449;color:#cbd6e8}.BUY{background:#103b30;color:var(--green)}.SELL{background:#431e2a;color:var(--red)}.WAIT{background:#293449;color:#cbd6e8}
-.chart{height:370px;width:100%;margin-top:10px}.eventlist{display:grid;gap:9px}.event{display:grid;grid-template-columns:90px 1fr auto;gap:10px;align-items:center;padding:11px;border:1px solid var(--line);border-radius:10px;background:#0d1626}.eventtime{font-size:11px;color:var(--muted)}.eventmeta{font-size:11px;color:var(--muted);margin-top:4px}.empty{color:var(--muted);padding:15px 0}.tfgrid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}.tf{background:#0d1626;border:1px solid var(--line);border-radius:10px;padding:10px}.tf b{display:block;font-size:12px;margin-bottom:5px}.tf span{font-size:11px;color:var(--muted);line-height:1.7}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--green);margin-right:6px;box-shadow:0 0 10px var(--green)}.foot{margin-top:18px;color:var(--muted);font-size:11px;line-height:1.6}
-@media(max-width:850px){.markets{grid-template-columns:1fr}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.tfgrid{grid-template-columns:repeat(2,minmax(0,1fr))}.chart{height:310px}}@media(max-width:560px){main{padding:17px 11px}.event{grid-template-columns:1fr}.value{font-size:20px}}
+:root{color-scheme:dark;--bg:#080d18;--panel:#111a2b;--line:#25334b;--muted:#91a2bb;--text:#edf3ff;--green:#20d69a;--red:#ff647a;--blue:#67a8ff}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 20% 0%,#172747 0,transparent 45%),var(--bg);color:var(--text);font:14px Inter,system-ui,Arial}
+main{max-width:1400px;margin:auto;padding:25px 20px 45px}.top{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:20px}h1{font-size:25px;margin:0 0 5px}.sub,.muted{color:var(--muted);font-size:12px}.status{border:1px solid #226d59;color:var(--green);background:#103329;padding:8px 12px;border-radius:30px;font-size:11px;font-weight:800}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.card{background:linear-gradient(145deg,#141f33,#0e1727);border:1px solid var(--line);border-radius:15px;padding:16px;min-width:0}.label{color:var(--muted);font-size:12px;margin-bottom:9px}.value{font-size:23px;font-weight:750}.section{margin-top:16px}.section h2{font-size:15px;margin:0 0 13px}.markets{display:grid;grid-template-columns:1fr 1fr;gap:14px}.market-head{display:flex;justify-content:space-between;align-items:center}.ticker{font-weight:800;font-size:16px}.price{font-size:24px;font-weight:800;margin-top:12px}.signal{font-size:11px;font-weight:800;padding:6px 10px;border-radius:30px;background:#293449;color:#d5dfef}.BUY{background:#103b30;color:var(--green)}.SELL{background:#431e2a;color:var(--red)}.WAIT{background:#293449;color:#d5dfef}.chart{height:390px;margin-top:12px}.toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}.tag{padding:6px 9px;border:1px solid var(--line);border-radius:8px;color:var(--muted);font-size:11px}.activity{display:grid;gap:8px}.event{display:grid;grid-template-columns:90px 1fr auto;gap:10px;align-items:center;padding:10px;border:1px solid var(--line);border-radius:10px;background:#0d1626}.eventtime,.eventmeta{font-size:11px;color:var(--muted)}.eventmsg{font-size:12px}.tfgrid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}.tf{background:#0d1626;border:1px solid var(--line);border-radius:9px;padding:10px}.tf b{display:block;font-size:12px}.empty{color:var(--muted);padding:12px 0}.foot{margin-top:18px;color:var(--muted);font-size:11px;line-height:1.6}
+@media(max-width:850px){.markets{grid-template-columns:1fr}.grid{grid-template-columns:repeat(2,1fr)}.tfgrid{grid-template-columns:repeat(2,1fr)}.chart{height:320px}}@media(max-width:560px){main{padding:17px 12px}.event{grid-template-columns:1fr}.chart{height:280px}}
 </style></head><body><main>
-<header class="top"><div><h1>CryptoBot AI</h1><div class="sub">Gráficos de candles reais • Binance.US • intervalo de 1 minuto</div></div><div class="status">● DADOS REAIS • PAPER TRADING</div></header>
+<header class="top"><div><h1>CryptoBot AI</h1><div class="sub">Gráficos OHLCV reais • Binance.US • candles de 1 minuto</div></div><div class="status">● MERCADO REAL / PAPER TRADING</div></header>
 <section class="grid">
-<div class="card"><div class="label">Saldo virtual</div><div class="value" id="balance">$—</div><div class="small">Capital do simulador</div></div>
-<div class="card"><div class="label">Resultado diário</div><div class="value" id="pnl">$—</div><div class="small">P&amp;L simulado</div></div>
-<div class="card"><div class="label">Posições simuladas</div><div class="value" id="positions">—</div><div class="small">Ativos em carteira</div></div>
-<div class="card"><div class="label">Última atualização</div><div class="value" id="updated" style="font-size:16px">Conectando…</div><div class="small">Atualização automática</div></div>
+<div class="card"><div class="label">Saldo virtual</div><div class="value" id="balance">$—</div></div>
+<div class="card"><div class="label">Resultado diário simulado</div><div class="value" id="pnl">$—</div></div>
+<div class="card"><div class="label">Posições simuladas</div><div class="value" id="positions">—</div></div>
+<div class="card"><div class="label">Última atualização</div><div class="value" id="updated" style="font-size:16px">Aguardando</div></div>
 </section>
-<section class="section"><h2>Gráficos reais do mercado — candles de 1 minuto</h2><div class="markets">
-<div class="card"><div class="market-head"><span class="ticker">BTC / USD</span><span id="btcSignal" class="signal">—</span></div><div id="btcPrice" class="price">$—</div><div id="btcMeta" class="small">Carregando candles da Binance.US…</div><div id="btcChart" class="chart"></div></div>
-<div class="card"><div class="market-head"><span class="ticker">ETH / USD</span><span id="ethSignal" class="signal">—</span></div><div id="ethPrice" class="price">$—</div><div id="ethMeta" class="small">Carregando candles da Binance.US…</div><div id="ethChart" class="chart"></div></div>
+<section class="section"><h2>Gráficos reais do mercado — 1 minuto</h2><div class="markets">
+<div class="card"><div class="market-head"><span class="ticker">BTC / USD</span><span id="btcSignal" class="signal">—</span></div><div class="price" id="btcPrice">$—</div><div class="toolbar"><span class="tag">VELAS 1m</span><span class="tag" id="btcMeta">RSI — • Score —</span><span class="tag">Volume real</span></div><div class="chart" id="btcChart"></div></div>
+<div class="card"><div class="market-head"><span class="ticker">ETH / USD</span><span id="ethSignal" class="signal">—</span></div><div class="price" id="ethPrice">$—</div><div class="toolbar"><span class="tag">VELAS 1m</span><span class="tag" id="ethMeta">RSI — • Score —</span><span class="tag">Volume real</span></div><div class="chart" id="ethChart"></div></div>
 </div></section>
-<section class="section card"><h2><span class="dot"></span>O que o robô está analisando</h2><div id="workerStatus" class="small">Conectando ao worker…</div><div id="timeframeDetails" class="tfgrid" style="margin-top:13px"><div class="empty">Aguardando análise…</div></div></section>
-<section class="section card"><h2>Atividade recente</h2><div id="activity" class="eventlist"><div class="empty">Aguardando eventos do robô…</div></div></section>
-<section class="section card"><h2>Posições em simulação</h2><div id="positionTable" class="empty">Nenhuma posição simulada aberta.</div></section>
-<div class="foot">Candles OHLCV e volume vêm dos dados públicos de mercado da Binance.US. Os gráficos usam intervalo de 1 minuto; a vela atual pode mudar até fechar. O robô permanece em PAPER-ONLY: nenhuma ordem real é enviada.</div>
+<section class="section card"><h2>O que o robô está analisando</h2><div class="muted" id="workerStatus">Conectando...</div><div id="timeframeDetails" class="tfgrid" style="margin-top:12px"><div class="empty">Aguardando análise...</div></div></section>
+<section class="section card"><h2>Atividade recente</h2><div id="activity" class="activity"><div class="empty">Aguardando eventos...</div></div></section>
+<div class="foot">Os candles, preços e volumes vêm dos dados públicos de mercado da Binance.US. O gráfico atualiza automaticamente. O robô permanece em PAPER-ONLY: nenhuma ordem real é enviada.</div>
 </main>
 <script>
 const fmt=n=>Number(n||0).toLocaleString('en-US',{style:'currency',currency:'USD',maximumFractionDigits:2});
 const chartRefs={};
 function makeChart(id){
  const el=document.getElementById(id);
- const chart=LightweightCharts.createChart(el,{width:el.clientWidth,height:el.clientHeight,layout:{background:{color:'#101a2b'},textColor:'#91a4bf'},grid:{vertLines:{color:'rgba(145,164,191,.08)'},horzLines:{color:'rgba(145,164,191,.08)'}},rightPriceScale:{borderColor:'#24334b'},timeScale:{borderColor:'#24334b',timeVisible:true,secondsVisible:false},crosshair:{mode:LightweightCharts.CrosshairMode.Normal}});
- const candles=chart.addCandlestickSeries({upColor:'#26a69a',downColor:'#ef5350',borderUpColor:'#26a69a',borderDownColor:'#ef5350',wickUpColor:'#26a69a',wickDownColor:'#ef5350'});
+ const chart=LightweightCharts.createChart(el,{width:el.clientWidth,height:el.clientHeight,layout:{background:{color:'#111a2b'},textColor:'#91a2bb'},grid:{vertLines:{color:'#1d2a40'},horzLines:{color:'#1d2a40'}},rightPriceScale:{borderColor:'#25334b'},timeScale:{borderColor:'#25334b',timeVisible:true,secondsVisible:false},crosshair:{mode:LightweightCharts.CrosshairMode.Normal}});
+ const candles=chart.addCandlestickSeries({upColor:'#20d69a',downColor:'#ff647a',borderUpColor:'#20d69a',borderDownColor:'#ff647a',wickUpColor:'#20d69a',wickDownColor:'#ff647a'});
  const volume=chart.addHistogramSeries({priceFormat:{type:'volume'},priceScaleId:'volume',scaleMargins:{top:.82,bottom:0}});
- chart.priceScale('volume').applyOptions({scaleMargins:{top:.82,bottom:0},visible:false});
+ chart.priceScale('volume').applyOptions({scaleMargins:{top:.82,bottom:0}});
  new ResizeObserver(()=>chart.applyOptions({width:el.clientWidth,height:el.clientHeight})).observe(el);
  return {chart,candles,volume};
 }
 chartRefs.BTC=makeChart('btcChart');chartRefs.ETH=makeChart('ethChart');
 function render(d){
- const p=d.paper||{};document.getElementById('balance').textContent=fmt(p.balance);
- const pnl=Number(p.daily_pnl||0),pnlEl=document.getElementById('pnl');pnlEl.textContent=fmt(pnl);pnlEl.style.color=pnl>=0?'#26d69a':'#ff647c';
- const positions=p.positions||{};document.getElementById('positions').textContent=Object.keys(positions).length;
- document.getElementById('updated').textContent=d.updated_at?new Date(d.updated_at).toLocaleTimeString():'Aguardando';
- for(const [symbol,key] of [['BTC/USD','BTC'],['ETH/USD','ETH']]){
-  const low=key.toLowerCase(),price=d.prices?.[symbol],s=d.signals?.[symbol],c=d.candles?.[symbol];
-  document.getElementById(low+'Price').textContent=price?fmt(price):'$—';
-  const badge=document.getElementById(low+'Signal');badge.textContent=s?.signal||'—';badge.className='signal '+(s?.signal||'');
-  document.getElementById(low+'Meta').textContent=s?'1m • RSI '+(s.rsi==null?'—':Number(s.rsi).toFixed(1))+' • EMA9 '+fmt(s.ema9)+' • EMA21 '+fmt(s.ema21):'Esperando análise…';
-  if(c?.candles?.length){chartRefs[key].candles.setData(c.candles);chartRefs[key].volume.setData(c.volume||[]);chartRefs[key].chart.timeScale().fitContent();}
+ const p=d.paper||{};document.getElementById('balance').textContent=fmt(p.balance);const pnl=Number(p.daily_pnl||0);const pe=document.getElementById('pnl');pe.textContent=fmt(pnl);pe.style.color=pnl>=0?'#20d69a':'#ff647a';document.getElementById('positions').textContent=Object.keys(p.positions||{}).length;document.getElementById('updated').textContent=d.updated_at?new Date(d.updated_at).toLocaleTimeString():'Aguardando';
+ for(const [sym,key] of [['BTC/USD','BTC'],['ETH/USD','ETH']]){
+  const s=d.signals?.[sym],el=document.getElementById(key.toLowerCase()+'Signal'),price=d.prices?.[sym];
+  document.getElementById(key.toLowerCase()+'Price').textContent=price?fmt(price):'$—';el.textContent=s?.signal||'—';el.className='signal '+(s?.signal||'');
+  document.getElementById(key.toLowerCase()+'Meta').textContent='RSI '+(s?.rsi==null?'—':Number(s.rsi).toFixed(1))+' • Score '+(s?.score??'—');
+  const rows=d.candles?.[sym]||[],ref=chartRefs[key];
+  if(rows.length){ref.candles.setData(rows.map(c=>({time:c.time,open:c.open,high:c.high,low:c.low,close:c.close})));ref.volume.setData(rows.map(c=>({time:c.time,value:c.volume,color:c.close>=c.open?'rgba(32,214,154,.45)':'rgba(255,100,122,.45)'})));ref.chart.timeScale().fitContent();}
  }
- const worker=d.worker||{};document.getElementById('workerStatus').textContent='Worker '+(worker.running?'online':'offline')+' • análise multi-período: '+(worker.timeframes||[]).join(' / ')+' • gráfico exibido: 1m';
- const latest=Object.entries(d.signals||{}).map(([symbol,s])=>({symbol,...s}));document.getElementById('timeframeDetails').innerHTML=latest.length?latest.map(s=>'<div class="tf"><b>'+s.symbol+' • '+s.signal+' • score '+s.score+'</b><span>RSI 1m: '+(s.rsi==null?'—':Number(s.rsi).toFixed(1))+'</span><br><span>EMA9: '+fmt(s.ema9)+'</span><br><span>EMA21: '+fmt(s.ema21)+'</span></div>').join(''):'<div class="empty">Aguardando análise…</div>';
- const events=(d.events||[]).slice().reverse();document.getElementById('activity').innerHTML=events.length?events.slice(0,18).map(e=>'<div class="event"><div class="eventtime">'+(e.time?new Date(e.time).toLocaleTimeString():'—')+'<br>'+e.symbol+'</div><div><div>'+(e.message||'Evento do robô')+'</div><div class="eventmeta">Preço '+fmt(e.price)+' • score '+(e.score??'—')+'</div></div><span class="signal '+(e.signal||'WAIT')+'">'+(e.signal||e.type||'EVENTO')+'</span></div>').join(''):'<div class="empty">Nenhum evento registrado.</div>';
- const entries=Object.entries(positions);document.getElementById('positionTable').innerHTML=entries.length?'<table style="width:100%;text-align:left;border-collapse:collapse"><tr><th>Ativo</th><th>Quantidade</th><th>Entrada</th><th>Custo</th></tr>'+entries.map(([s,v])=>'<tr><td>'+s+'</td><td>'+Number(v.qty).toFixed(6)+'</td><td>'+fmt(v.entry)+'</td><td>'+fmt(v.cost)+'</td></tr>').join('')+'</table>':'<div class="empty">Nenhuma posição simulada aberta.</div>';
+ const w=d.worker||{};document.getElementById('workerStatus').textContent='Worker '+(w.running?'online':'offline')+' • símbolos '+(w.symbols||[]).join(', ')+' • análise multi-período '+(w.timeframes||[]).join(' / ');
+ const events=(d.events||[]).slice().reverse();document.getElementById('activity').innerHTML=events.length?events.slice(0,18).map(e=>'<div class="event"><div class="eventtime">'+(e.time?new Date(e.time).toLocaleTimeString():'—')+'<br>'+e.symbol+'</div><div><div class="eventmsg">'+(e.message||'Análise do robô')+'</div><div class="eventmeta">Preço '+fmt(e.price)+' • score '+(e.score??'—')+'</div></div><span class="signal '+(e.signal||'WAIT')+'">'+(e.signal||e.type||'EVENTO')+'</span></div>').join(''):'<div class="empty">Nenhuma análise registrada ainda.</div>';
+ const latest=events.find(e=>e.type==='analysis'&&e.timeframes),tf=latest?.timeframes||{};document.getElementById('timeframeDetails').innerHTML=Object.keys(tf).length?Object.entries(tf).map(([k,v])=>'<div class="tf"><b>'+k+' • score '+v.score+'</b><span class="muted">RSI '+(v.rsi==null?'—':Number(v.rsi).toFixed(1))+'<br>EMA9 '+fmt(v.ema9)+'<br>EMA21 '+fmt(v.ema21)+'<br>'+v.pattern+'</span></div>').join(''):'<div class="empty">Aguardando análise por período.</div>';
 }
 async function refresh(){try{const r=await fetch('/api/state',{cache:'no-store'});if(!r.ok)throw Error();render(await r.json())}catch(e){document.getElementById('updated').textContent='Sem conexão'}}
 refresh();setInterval(refresh,15000);
