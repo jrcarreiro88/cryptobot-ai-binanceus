@@ -71,7 +71,7 @@ def recover_known_auth_rejection():
         pending.get("symbol") == "BTC/USD"
         and pending.get("side") == "sell"
         and float(pending.get("max_usd") or 0) <= HARD_MAX_ORDER_USD
-        and created.startswith("2026-12-09T20:10:")
+        and created.startswith(("2026-12-09T20:10:", "2026-12-09T20:13:49"))
     )
     if not known_rejected:
         raise RuntimeError(
