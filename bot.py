@@ -31,6 +31,8 @@ DAILY_LOSS_LIMIT = max(0.0, float(os.getenv("DAILY_LOSS_LIMIT_USD", "10")))
 
 STATE_PATH = Path(os.getenv("STATE_PATH", "/data/state.json"))
 EVENT_PATH = Path(os.getenv("EVENT_PATH", "/data/events.jsonl"))
+LIVE_TRADE_PERMISSION_OK = False
+LIVE_TRADE_PERMISSION_ERROR = None
 running = True
 
 def stop(*_):
@@ -405,9 +407,24 @@ def main():
     exchange.load_markets()
     if LIVE_TRADING or VALIDATE_PRIVATE_API:
         live_execution.validate_private_connection(exchange)
+    global LIVE_TRADE_PERMISSION_OK, LIVE_TRADE_PERMISSION_ERROR
+    LIVE_TRADE_PERMISSION_OK = not LIVE_TRADING
+    LIVE_TRADE_PERMISSION_ERROR = None
     if LIVE_TRADING:
         live_execution.recover_known_auth_rejection()
-        live_execution.validate_trade_permission(exchange)
+        try:
+            LIVE_TRADE_PERMISSION_OK = bool(live_execution.validate_trade_permission(exchange))
+            if not LIVE_TRADE_PERMISSION_OK:
+                LIVE_TRADE_PERMISSION_ERROR = "Saldo BTC livre abaixo do mínimo da Binance.US para validar uma ordem."
+        except Exception as exc:
+            LIVE_TRADE_PERMISSION_OK = False
+            LIVE_TRADE_PERMISSION_ERROR = "{}: {}".format(type(exc).__name__, exc)
+            log.error(
+                "LIVE TRADING BLOCKED by Binance.US authorization; analysis will continue, "
+                "but no real orders will be sent until permission check passes: %s",
+                LIVE_TRADE_PERMISSION_ERROR
+            )
+    next_trade_permission_check = time.monotonic() + 300
     log.info("Binance.US market connection ready; mode=%s",
              "LIVE TRADING" if LIVE_TRADING else ("PRIVATE API VALIDATED ONLY" if VALIDATE_PRIVATE_API else "PAPER ONLY"))
 
@@ -415,6 +432,19 @@ def main():
     log.info("CryptoBot worker started | exchange=Binance.US | mode=%s | symbols=%s | timeframes=%s",
              "LIVE" if LIVE_TRADING else "PAPER", SYMBOLS, TIMEFRAMES)
     while running:
+        if LIVE_TRADING and not LIVE_TRADE_PERMISSION_OK and time.monotonic() >= next_trade_permission_check:
+            next_trade_permission_check = time.monotonic() + 300
+            try:
+                LIVE_TRADE_PERMISSION_OK = bool(live_execution.validate_trade_permission(exchange))
+                LIVE_TRADE_PERMISSION_ERROR = None if LIVE_TRADE_PERMISSION_OK else (
+                    "Saldo BTC livre abaixo do mínimo da Binance.US para validar uma ordem."
+                )
+                if LIVE_TRADE_PERMISSION_OK:
+                    log.info("LIVE trading authorization is now valid; real-order path is unlocked.")
+            except Exception as exc:
+                LIVE_TRADE_PERMISSION_OK = False
+                LIVE_TRADE_PERMISSION_ERROR = "{}: {}".format(type(exc).__name__, exc)
+                log.error("LIVE trading authorization still blocked: %s", LIVE_TRADE_PERMISSION_ERROR)
         today = datetime.now(timezone.utc).date().isoformat()
         if state.get("day") != today:
             state["day"], state["daily_pnl"] = today, 0.0
@@ -459,7 +489,14 @@ def main():
                           "resistance_zone": one_minute.get("resistance_zone") if one_minute else None,
                           "message": "Análise por candles: " + signal_name + " — " + decision_reason})
             if LIVE_TRADING:
-                live_execution.process_signal(exchange, symbol, signal_name, price)
+                if LIVE_TRADE_PERMISSION_OK:
+                    live_execution.process_signal(exchange, symbol, signal_name, price)
+                else:
+                    log.warning(
+                        "LIVE BLOCK: signal=%s for %s; Binance.US Spot Trading authorization is not valid. "
+                        "No order sent. Worker remains active and will recheck authorization.",
+                        signal_name, symbol
+                    )
                 continue
             # Paper-only bookkeeping.
             pos = state["position"].get(symbol)
