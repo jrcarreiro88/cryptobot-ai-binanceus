@@ -101,6 +101,41 @@ def _equity_usd(exchange, balance, price):
     return max(0.0, usd) + max(0.0, btc) * price
 
 
+
+def validate_trade_permission(exchange):
+    """Use Binance.US test-order endpoint: validates TRADE auth without placing an order."""
+    symbol = "BTC/USD"
+    balance = _balance(exchange)
+    free_btc = float((balance.get("free") or {}).get("BTC") or 0)
+    ticker = exchange.fetch_ticker(symbol)
+    price = float(ticker.get("last") or 0)
+    if price <= 0 or free_btc <= 0:
+        raise RuntimeError("Cannot validate TRADE permission: BTC balance or market price unavailable.")
+    market = exchange.market(symbol)
+    limits = market.get("limits") or {}
+    min_cost = float(((limits.get("cost") or {}).get("min")) or 1.0)
+    test_notional = min(HARD_MAX_ORDER_USD, max(min_cost, 1.25))
+    amount = float(exchange.amount_to_precision(symbol, min(free_btc, test_notional / price)))
+    limit_price = float(exchange.price_to_precision(symbol, price))
+    if amount <= 0 or amount * limit_price + 1e-8 < min_cost:
+        raise RuntimeError("Cannot validate TRADE permission: available BTC is below the exchange minimum.")
+    try:
+        exchange.create_test_order(
+            symbol, "limit", "sell", amount, limit_price, {"timeInForce": "GTC"}
+        )
+    except Exception as exc:
+        log.error("Binance.US TRADE permission test failed (no order was placed): %s", exc)
+        raise RuntimeError(
+            "Binance.US rejected the non-executing test order. No real order was submitted; "
+            "check the API key's Spot Trading permission and the Railway egress IP allowlist."
+        ) from exc
+    log.info(
+        "Binance.US TRADE permission test PASSED using /api/v3/order/test; "
+        "test only, no BTC was sold. qty=%.10f price=%.2f",
+        amount, limit_price
+    )
+
+
 def validate_private_connection(exchange):
     balance = _balance(exchange)
     usd = float((balance.get("free") or {}).get("USD") or 0)
