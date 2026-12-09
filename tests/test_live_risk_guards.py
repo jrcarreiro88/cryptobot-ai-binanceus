@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
+import bot
 import live_execution
 
 
@@ -87,6 +88,48 @@ class LiveRiskGuardTests(unittest.TestCase):
             ):
                 live_execution.process_signal(exchange, "BTC/USD", "BUY", 50000.0)
             self.assertEqual(exchange.order_calls, 0)
+
+
+    def test_real_money_build_refuses_paper_or_disabled_live_mode(self):
+        with self.assertRaises(RuntimeError):
+            bot.assert_live_money_config(False, False, ["BTC/USD"], "binanceus")
+        with self.assertRaises(RuntimeError):
+            bot.assert_live_money_config(True, True, ["BTC/USD"], "binanceus")
+
+    def test_real_money_build_is_restricted_to_binanceus_btc_usd(self):
+        bot.assert_live_money_config(True, False, ["BTC/USD"], "binanceus")
+        with self.assertRaises(RuntimeError):
+            bot.assert_live_money_config(True, False, ["ETH/USD"], "binanceus")
+        with self.assertRaises(RuntimeError):
+            bot.assert_live_money_config(True, False, ["BTC/USD"], "binance")
+
+    def test_trade_permission_check_uses_non_executing_test_endpoint_without_btc_balance(self):
+        class PermissionExchange:
+            def __init__(self):
+                self.request_args = None
+                self.real_order_calls = 0
+            def fetch_ticker(self, symbol):
+                return {"ask": 50000.0, "last": 49999.0}
+            def market(self, symbol):
+                return {"id": "BTCUSD", "limits": {"cost": {"min": 1.0}}}
+            def price_to_precision(self, symbol, price):
+                return f"{price:.2f}"
+            def amount_to_precision(self, symbol, amount):
+                return f"{amount:.6f}"
+            def request(self, path, api, method, params):
+                self.request_args = (path, api, method, params)
+                return {}
+            def create_order(self, *args, **kwargs):
+                self.real_order_calls += 1
+                raise AssertionError("Permission validation must never create a real order.")
+        exchange = PermissionExchange()
+        self.assertTrue(live_execution.validate_trade_permission(exchange))
+        path, api, method, params = exchange.request_args
+        self.assertEqual((path, api, method), ("order/test", "private", "POST"))
+        self.assertEqual(params["side"], "BUY")
+        self.assertEqual(params["type"], "LIMIT")
+        self.assertLessEqual(float(params["quantity"]) * float(params["price"]), 5.0)
+        self.assertEqual(exchange.real_order_calls, 0)
 
 
 if __name__ == "__main__":
