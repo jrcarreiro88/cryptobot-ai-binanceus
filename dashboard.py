@@ -14,6 +14,10 @@ logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("cryptobot-dashboard")
 app = Flask(__name__)
 EVENT_PATH = Path(os.getenv("EVENT_PATH", "/data/events.jsonl"))
+LIVE_STATE_PATH = Path(os.getenv("LIVE_STATE_PATH", "/data/live_state.json"))
+WORKER_THREAD = None
+MARKET_THREAD = None
+WORKER_ERROR = None
 DATA = {"updated_at": None, "prices": {}, "signals": {}, "history": [], "candles": {}}
 LOCK = threading.Lock()
 SYMBOLS = bot.SYMBOLS
@@ -41,8 +45,26 @@ def state():
         "daily_loss_limit_usd": bot.DAILY_LOSS_LIMIT,
         "remaining_daily_loss_usd": round(max(0.0, bot.DAILY_LOSS_LIMIT + float(paper.get("daily_pnl", 0))), 2),
     }
-    market["mode"] = "LIVE TRADING" if bot.LIVE_TRADING else "PAPER ONLY"
+    market["mode"] = "LIVE CONFIGURED" if bot.LIVE_TRADING else "PAPER ONLY"
     market["exchange"] = "Binance.US"
+    try:
+        live_state = json.loads(LIVE_STATE_PATH.read_text())
+    except (OSError, json.JSONDecodeError):
+        live_state = {}
+    market["live"] = {
+        "positions": live_state.get("positions", {}),
+        "pending_order": live_state.get("pending_order"),
+        "day": live_state.get("day"),
+        "day_start_equity": live_state.get("day_start_equity"),
+    }
+    market["worker"] = {
+        "running": bool(WORKER_THREAD and WORKER_THREAD.is_alive()),
+        "market_running": bool(MARKET_THREAD and MARKET_THREAD.is_alive()),
+        "error": WORKER_ERROR,
+        "scan_seconds": bot.SCAN_SECONDS,
+        "symbols": bot.SYMBOLS,
+        "timeframes": bot.TIMEFRAMES,
+    }
     try:
         lines = EVENT_PATH.read_text().splitlines()[-120:]
         market["events"] = [json.loads(line) for line in lines if line.strip()]
@@ -88,8 +110,6 @@ def state():
             })
         except (TypeError, ValueError, OverflowError):
             continue
-    market["worker"] = {"running": True, "scan_seconds": bot.SCAN_SECONDS,
-                        "symbols": bot.SYMBOLS, "timeframes": bot.TIMEFRAMES}
     return jsonify(market)
 
 def market_loop():
@@ -144,8 +164,19 @@ def market_loop():
                 log.warning("Dashboard market update %s: %s", symbol, exc)
         time.sleep(max(15, min(30, bot.SCAN_SECONDS)))
 
+def run_worker():
+    global WORKER_ERROR
+    try:
+        bot.main()
+    except Exception as exc:
+        WORKER_ERROR = "{}: {}".format(type(exc).__name__, exc)
+        log.exception("Trading worker stopped; no further orders will be submitted.")
+
 def start_background():
-    threading.Thread(target=bot.main, name="paper-worker", daemon=True).start()
-    threading.Thread(target=market_loop, name="dashboard-market", daemon=True).start()
+    global WORKER_THREAD, MARKET_THREAD
+    WORKER_THREAD = threading.Thread(target=run_worker, name="trading-worker", daemon=True)
+    MARKET_THREAD = threading.Thread(target=market_loop, name="dashboard-market", daemon=True)
+    WORKER_THREAD.start()
+    MARKET_THREAD.start()
 
 start_background()
