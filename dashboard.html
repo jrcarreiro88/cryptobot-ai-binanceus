@@ -18,7 +18,7 @@ main{max-width:1400px;margin:auto;padding:25px 20px 45px}.top{display:flex;justi
 </section>
 <section class="section"><h2>Gráficos reais do mercado — 1 minuto</h2><div class="markets">
 <div class="card"><div class="market-head"><span class="ticker">BTC / USD</span><span id="btcSignal" class="signal">—</span></div><div class="price" id="btcPrice">$—</div><div class="toolbar"><span class="tag">VELAS 1m</span><span class="tag">SINAIS BUY / SELL</span></div><div class="chart" id="btcChart"></div></div>
-<div class="card"><div class="market-head"><span class="ticker">ETH / USD</span><span id="ethSignal" class="signal">—</span></div><div class="price" id="ethPrice">$—</div><div class="toolbar"><span class="tag">VELAS 1m</span><span class="tag" id="ethMeta">RSI — • Score —</span><span class="tag">Volume real</span></div><div class="chart" id="ethChart"></div></div>
+<div class="card"><div class="market-head"><span class="ticker">ETH / USD</span><span id="ethSignal" class="signal">—</span></div><div class="price" id="ethPrice">$—</div><div class="toolbar"><span class="tag">VELAS 1m</span><span class="tag" id="ethMeta">PADRÃO DE CANDLE • AO VIVO</span><span class="tag">Volume real</span></div><div class="chart" id="ethChart"></div></div>
 </div></section>
 
 <section class="section card"><h2>Atividade recente</h2><div id="activity" class="activity"><div class="empty">Aguardando eventos...</div></div></section>
@@ -37,7 +37,7 @@ function makeChart(id){
  chart.priceScale('volume').applyOptions({scaleMargins:{top:.82,bottom:0}});
  new ResizeObserver(()=>chart.applyOptions({width:el.clientWidth,height:el.clientHeight})).observe(el);
  const markers=[];
- return {chart,candles,volume,markers};
+ return {chart,candles,volume,markers,loaded:false};
 }
 
 chartRefs.BTC=makeChart('btcChart');chartRefs.ETH=makeChart('ethChart');
@@ -59,8 +59,11 @@ function connectMarketStream(){
     const key=k.s==='BTCUSD'?'BTC':k.s==='ETHUSD'?'ETH':null;
     if(!key)return;
     const ref=chartRefs[key],t=Math.floor(Number(k.t)/1000);
-    ref.candles.update({time:t,open:Number(k.o),high:Number(k.h),low:Number(k.l),close:Number(k.c)});
-    ref.volume.update({time:t,value:Number(k.v),color:Number(k.c)>=Number(k.o)?'rgba(32,214,154,.45)':'rgba(255,100,122,.45)'});
+    const candle={time:t,open:Number(k.o),high:Number(k.h),low:Number(k.l),close:Number(k.c)};
+    const volumeBar={time:t,value:Number(k.v),color:Number(k.c)>=Number(k.o)?'rgba(32,214,154,.45)':'rgba(255,100,122,.45)'};
+    // Guarda o último candle recebido; se o histórico ainda não carregou, aplica depois.
+    ref.liveCandle=candle;ref.liveVolume=volumeBar;
+    if(ref.loaded){ref.candles.update(candle);ref.volume.update(volumeBar);}
     const priceEl=document.getElementById(key.toLowerCase()+'Price');
     if(priceEl)priceEl.textContent=fmt(k.c);
     const stamp=document.getElementById('updated');
@@ -81,26 +84,22 @@ function render(d){
   const feed=d.candles?.[sym]||{},rows=Array.isArray(feed)?feed:(feed.candles||[]),vol=feed.volume||rows.map(c=>({time:c.time,value:c.volume||0,color:c.close>=c.open?'rgba(32,214,154,.45)':'rgba(255,100,122,.45)'})),ref=chartRefs[key];
   if(rows.length){
    const clean=rows.map(c=>({time:Number(c.time),open:Number(c.open),high:Number(c.high),low:Number(c.low),close:Number(c.close)}));
-   ref.candles.setData(clean);ref.volume.setData(vol.map(v=>({time:Number(v.time),value:Number(v.value),color:v.color||'#20d69a'})));
-   const closes=clean.map(c=>c.close),ema=(values,period)=>{if(values.length<period)return values.map(()=>null);const out=Array(values.length).fill(null),k=2/(period+1);let prev=values.slice(0,period).reduce((a,b)=>a+b,0)/period;out[period-1]=prev;for(let i=period;i<values.length;i++){prev=values[i]*k+prev*(1-k);out[i]=prev;}return out;};
-   const rsi=(values,period)=>{const out=Array(values.length).fill(null);if(values.length<=period)return out;let gains=0,losses=0;for(let i=1;i<=period;i++){const change=values[i]-values[i-1];gains+=Math.max(change,0);losses+=Math.max(-change,0);}let avgGain=gains/period,avgLoss=losses/period;const calc=()=>avgLoss===0?100:100-(100/(1+avgGain/avgLoss));out[period]=calc();for(let i=period+1;i<values.length;i++){const change=values[i]-values[i-1];avgGain=(avgGain*(period-1)+Math.max(change,0))/period;avgLoss=(avgLoss*(period-1)+Math.max(-change,0))/period;out[i]=calc();}return out;};
-   const fast=ema(closes,9),slow=ema(closes,21),rsi7=rsi(closes,7);
-   const executionMarkers=(d.trade_markers||[]).filter(m=>m.symbol===sym).map(m=>({time:Number(m.time),position:m.position,color:m.color,shape:m.shape,text:m.text?.toLowerCase().includes('compra')?'BUY':m.text?.toLowerCase().includes('venda')?'SELL':m.text}));
-   // Sinais históricos em todas as velas fechadas que aparecem no gráfico.
-   const signalMarkers=[];
-   for(let i=1;i<clean.length-1;i++){
-    const prev=i-1;
-    if(fast[prev]==null||slow[prev]==null||fast[i]==null||slow[i]==null||rsi7[i]==null)continue;
-    const buy=fast[prev]<=slow[prev]&&fast[i]>slow[i]&&rsi7[i]>50&&rsi7[i]<75;
-    const sell=fast[prev]>=slow[prev]&&fast[i]<slow[i]&&rsi7[i]<50&&rsi7[i]>25;
-    if(buy||sell)signalMarkers.push({time:clean[i].time,position:buy?'belowBar':'aboveBar',color:buy?'#16c784':'#ea3943',shape:buy?'arrowUp':'arrowDown',text:buy?'BUY':'SELL'});
+   if(!ref.loaded){
+    ref.candles.setData(clean);ref.volume.setData(vol.map(v=>({time:Number(v.time),value:Number(v.value),color:v.color||'#20d69a'})));
+    ref.loaded=true;
+    // Aplica o candle mais recente recebido durante o carregamento do histórico.
+    if(ref.liveCandle && ref.liveCandle.time>=clean[clean.length-1].time){ref.candles.update(ref.liveCandle);ref.volume.update(ref.liveVolume);}
+    ref.chart.timeScale().fitContent();
    }
-   ref.candles.setMarkers([...executionMarkers,...signalMarkers].sort((a,b)=>a.time-b.time));ref.chart.timeScale().fitContent();
+
+   const executionMarkers=(d.trade_markers||[]).filter(m=>m.symbol===sym).map(m=>({time:Number(m.time),position:m.position,color:m.color,shape:m.shape,text:m.text?.toLowerCase().includes('compra')?'BUY':m.text?.toLowerCase().includes('venda')?'SELL':m.text}));
+   // Não gera marcadores técnicos por EMA/RSI: análise é baseada em candles.
+   ref.candles.setMarkers([...executionMarkers,...signalMarkers].sort((a,b)=>a.time-b.time));
   }
  }
  const w=d.worker||{};document.getElementById('workerStatus').textContent='Worker '+(w.running?'online':'offline')+' • símbolos '+(w.symbols||[]).join(', ')+' • análise multi-período '+(w.timeframes||[]).join(' / ');
  const events=(d.events||[]).slice().reverse();document.getElementById('activity').innerHTML=events.length?events.slice(0,18).map(e=>'<div class="event"><div class="eventtime">'+(e.time?new Date(e.time).toLocaleTimeString():'—')+'<br>'+e.symbol+'</div><div><div class="eventmsg">'+(e.message||'Análise do robô')+'</div><div class="eventmeta">Preço '+fmt(e.price)+' • score '+(e.score??'—')+'</div></div><span class="signal '+(e.signal||'WAIT')+'">'+(e.signal||e.type||'EVENTO')+'</span></div>').join(''):'<div class="empty">Nenhuma análise registrada ainda.</div>';
- const latest=events.find(e=>e.type==='analysis'&&e.timeframes),tf=latest?.timeframes||{};document.getElementById('timeframeDetails').innerHTML=Object.keys(tf).length?Object.entries(tf).map(([k,v])=>'<div class="tf"><b>'+k+' • score '+v.score+'</b><span class="muted">RSI '+(v.rsi==null?'—':Number(v.rsi).toFixed(1))+'<br>EMA9 '+fmt(v.ema9)+'<br>EMA21 '+fmt(v.ema21)+'<br>'+v.pattern+'</span></div>').join(''):'<div class="empty">Aguardando análise por período.</div>';
+ const latest=events.find(e=>e.type==='analysis'&&e.timeframes),tf=latest?.timeframes||{};document.getElementById('timeframeDetails').innerHTML=Object.keys(tf).length?Object.entries(tf).map(([k,v])=>'<div class="tf"><b>'+k+' • score '+v.score+'</b><span class="muted">'+(v.pattern||'Leitura de candles')+'</span></div>').join(''):'<div class="empty">Aguardando análise por período.</div>';
 }
 async function refresh(){try{const r=await fetch('/api/state',{cache:'no-store'});if(!r.ok)throw Error();render(await r.json())}catch(e){document.getElementById('updated').textContent='Sem conexão'}}
 refresh();setInterval(refresh,15000);
