@@ -41,7 +41,7 @@ def state():
         "daily_loss_limit_usd": bot.DAILY_LOSS_LIMIT,
         "remaining_daily_loss_usd": round(max(0.0, bot.DAILY_LOSS_LIMIT + float(paper.get("daily_pnl", 0))), 2),
     }
-    market["mode"] = "PAPER ONLY"
+    market["mode"] = "LIVE TRADING" if bot.LIVE_TRADING else "PAPER ONLY"
     market["exchange"] = "Binance.US"
     try:
         lines = EVENT_PATH.read_text().splitlines()[-120:]
