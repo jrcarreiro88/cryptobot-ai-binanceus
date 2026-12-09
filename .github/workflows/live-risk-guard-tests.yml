@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [bot-ready]
   push:
-    branches: [fix-live-risk-guards-20261209]
+    branches: [fix-live-risk-guards-20261209, real-money-only-20261209]
 
 jobs:
   risk-guard-tests:
