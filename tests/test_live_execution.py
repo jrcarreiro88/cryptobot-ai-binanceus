@@ -122,6 +122,25 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertEqual(len(exchange.orders), 1)
         self.assertLessEqual(exchange.orders[0][3] * 50000.0, 5.0 + 1e-8)
 
+    def test_bootstrap_sells_at_most_five_dollars_once(self):
+        exchange = FakeExchange(free_usd=0.0, free_btc=0.0002, total_usd=0.0, total_btc=0.0002)
+        self.assertTrue(live_execution.ensure_bootstrap_funds(exchange))
+        self.assertEqual(len(exchange.orders), 1)
+        symbol, order_type, side, amount = exchange.orders[0]
+        self.assertEqual((symbol, order_type, side), ("BTC/USD", "market", "sell"))
+        self.assertLessEqual(amount * 50000.0, 5.0 + 1e-8)
+        self.assertTrue(self.read_state()["bootstrap"]["complete"])
+        self.assertFalse(live_execution.ensure_bootstrap_funds(exchange))
+        self.assertEqual(len(exchange.orders), 1)
+
+    def test_manual_btc_is_not_counted_as_bot_exposure_or_sold(self):
+        self.write_state({"day": "", "day_start_equity": None, "positions": {}, "pending_order": None})
+        exchange = FakeExchange(free_usd=5.0, free_btc=0.01, total_usd=5.0, total_btc=0.01)
+        live_execution.process_signal(exchange, "BTC/USD", "BUY", 50000.0)
+        self.assertEqual(len(exchange.orders), 1)
+        self.assertEqual(exchange.orders[0][2], "buy")
+        self.assertLessEqual(exchange.orders[0][3] * 50000.0, 5.0 + 1e-8)
+
     def test_daily_loss_limit_blocks_new_buys(self):
         today = datetime.now(timezone.utc).date().isoformat()
         self.write_state({
