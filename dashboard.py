@@ -43,6 +43,28 @@ def state():
         market["events"] = [json.loads(line) for line in lines if line.strip()]
     except (OSError, json.JSONDecodeError):
         market["events"] = []
+    # Keep a longer audit trail for pattern attribution and realized paper outcomes.
+    try:
+        audit_events = [json.loads(line) for line in EVENT_PATH.read_text().splitlines()[-1000:] if line.strip()]
+    except (OSError, json.JSONDecodeError):
+        audit_events = market["events"]
+    pattern_results = {}
+    for event in audit_events:
+        if event.get("type") != "paper_sell":
+            continue
+        pnl = float(event.get("pnl", 0) or 0)
+        patterns = event.get("entry_patterns") or ["sem_padrao_atribuido"]
+        for pattern_name in set(patterns):
+            row = pattern_results.setdefault(pattern_name, {"trades": 0, "wins": 0, "losses": 0, "realized_pnl": 0.0})
+            row["trades"] += 1
+            row["wins"] += int(pnl > 0)
+            row["losses"] += int(pnl <= 0)
+            row["realized_pnl"] += pnl
+    market["pattern_performance"] = [
+        {"pattern": name, **{**values, "win_rate": round(values["wins"] / values["trades"] * 100, 1),
+                             "realized_pnl": round(values["realized_pnl"], 4)}}
+        for name, values in sorted(pattern_results.items(), key=lambda item: item[1]["realized_pnl"], reverse=True)
+    ]
     # Put actual simulated executions on the same timeline as the market candles.
     market["trade_markers"] = []
     for event in market["events"]:
@@ -96,8 +118,18 @@ def market_loop():
                 with LOCK:
                     DATA["prices"][symbol] = price
                     DATA["signals"][symbol] = {"signal": signal, "score": score,
-                        "rsi": analysis.get("rsi"), "ema9": analysis.get("ema9"),
-                        "ema21": analysis.get("ema21"), "timeframes": results}
+                        "reason": analysis.get("decision_reason"),
+                        "pattern": analysis.get("pattern"),
+                        "detected_patterns": analysis.get("detected_patterns", []),
+                        "bullish_patterns": analysis.get("bullish_patterns", []),
+                        "bearish_patterns": analysis.get("bearish_patterns", []),
+                        "candle_shape": analysis.get("candle_shape", {}),
+                        "sequence": analysis.get("sequence", {}),
+                        "market_structure": analysis.get("market_structure", {}),
+                        "support_zone": analysis.get("support_zone"),
+                        "resistance_zone": analysis.get("resistance_zone"),
+                        "signal_candle_time": analysis.get("candle_time"),
+                        "timeframes": results}
                     DATA["candles"][symbol] = {"interval": "1m", "candles": candles, "volume": volumes}
                     DATA["history"].append({"time": datetime.now(timezone.utc).isoformat(),
                                             "symbol": symbol, "price": price})
