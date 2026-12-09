@@ -405,6 +405,16 @@ def main():
                           "score": total, "price": price, "timeframes": results,
                           "votes": votes, "decision_reason": decision_reason,
                           "signal_candle_time": one_minute.get("candle_time") if one_minute else None,
+                          "pattern": one_minute.get("pattern") if one_minute else None,
+                          "detected_patterns": one_minute.get("detected_patterns", []) if one_minute else [],
+                          "bullish_patterns": one_minute.get("bullish_patterns", []) if one_minute else [],
+                          "bearish_patterns": one_minute.get("bearish_patterns", []) if one_minute else [],
+                          "candle_color": one_minute.get("candle_color") if one_minute else None,
+                          "candle_shape": one_minute.get("candle_shape") if one_minute else {},
+                          "sequence": one_minute.get("sequence") if one_minute else {},
+                          "market_structure": one_minute.get("market_structure") if one_minute else {},
+                          "support_zone": one_minute.get("support_zone") if one_minute else None,
+                          "resistance_zone": one_minute.get("resistance_zone") if one_minute else None,
                           "message": "Análise por candles: " + signal_name + " — " + decision_reason})
             # Paper-only bookkeeping. No live order functions are present.
             pos = state["position"].get(symbol)
@@ -414,10 +424,15 @@ def main():
             if signal_name == "BUY" and not pos and state["balance"] >= MAX_POSITION:
                 qty = MAX_POSITION / price
                 state["balance"] -= MAX_POSITION
-                state["position"][symbol] = {"qty": qty, "entry": price, "cost": MAX_POSITION}
+                state["position"][symbol] = {"qty": qty, "entry": price, "cost": MAX_POSITION,
+                                                   "entry_patterns": one_minute.get("detected_patterns", []) if one_minute else [],
+                                                   "entry_reason": decision_reason}
                 log.info("PAPER BUY %s qty=%.8f entry=%.8f cost=$%.2f", symbol, qty, price, MAX_POSITION)
                 record_event({"type": "paper_buy", "symbol": symbol, "price": price,
                               "qty": qty, "amount": MAX_POSITION,
+                              "entry_patterns": one_minute.get("detected_patterns", []) if one_minute else [],
+                              "entry_reason": decision_reason,
+                              "signal_candle_time": one_minute.get("candle_time") if one_minute else None,
                               "message": "Compra simulada de " + symbol})
             elif signal_name == "SELL" and pos:
                 proceeds = pos["qty"] * price
@@ -428,6 +443,9 @@ def main():
                 log.info("PAPER SELL %s proceeds=$%.2f pnl=$%.2f", symbol, proceeds, pnl)
                 record_event({"type": "paper_sell", "symbol": symbol, "price": price,
                               "qty": pos["qty"], "amount": proceeds, "pnl": pnl,
+                              "exit_patterns": one_minute.get("detected_patterns", []) if one_minute else [],
+                              "entry_patterns": pos.get("entry_patterns", []),
+                              "entry_reason": pos.get("entry_reason", ""),
                               "message": "Venda simulada de " + symbol})
         save_state(state)
         time.sleep(SCAN_SECONDS)
