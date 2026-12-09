@@ -1,7 +1,10 @@
-"""Guarded live execution for Binance.US Spot.
+"""Guarded live execution for Binance.US Spot BTC/USD.
 
-Live orders are impossible unless LIVE_TRADING=true. A pending order is never
-resent automatically: the operator must reconcile it with the exchange first.
+Hard limits are enforced in this module, not just in configuration:
+- no order may exceed USD 5;
+- aggregate BTC exposure may not exceed USD 25;
+- sells are limited to USD 5 per order and only BTC/USD is supported.
+Pending or ambiguous orders block subsequent orders pending manual reconciliation.
 """
 import json
 import logging
@@ -11,8 +14,19 @@ from pathlib import Path
 
 log = logging.getLogger("cryptobot.live")
 STATE = Path(os.getenv("LIVE_STATE_PATH", "/data/live_state.json"))
-MAX_FRACTION = 0.10
+HARD_MAX_ORDER_USD = 5.00
+HARD_MAX_EXPOSURE_USD = 25.00
 DAILY_LOSS_FRACTION = 0.02
+
+
+def _configured_cap(name, hard_cap):
+    try:
+        configured = float(os.getenv(name, str(hard_cap)))
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError(f"Invalid {name}; refusing live trading.") from exc
+    if configured <= 0:
+        raise RuntimeError(f"{name} must be positive; refusing live trading.")
+    return min(configured, hard_cap)
 
 
 def _read():
@@ -20,6 +34,7 @@ def _read():
         data = json.loads(STATE.read_text())
         if data.get("pending_order"):
             raise RuntimeError("Unreconciled live order exists; refusing further orders.")
+        data.setdefault("positions", {})
         return data
     except FileNotFoundError:
         return {"day": "", "day_start_equity": None, "positions": {}, "pending_order": None}
@@ -35,47 +50,61 @@ def _save(data):
 
 
 def _balance(exchange):
-    # Private endpoint. Never log or return credentials.
     return exchange.fetch_balance()
 
 
-def _equity_usd(exchange, balance, tracked_positions):
-    total = float((balance.get("total") or {}).get("USD") or 0)
-    # Value only assets owned/tracked by this bot; untracked assets are excluded,
-    # which is conservative for position sizing.
-    for symbol, pos in tracked_positions.items():
-        base = symbol.split("/")[0]
-        amount = float((balance.get("total") or {}).get(base) or 0)
-        if amount > 0:
-            ticker = exchange.fetch_ticker(symbol)
-            total += amount * float(ticker["last"])
-    return total
+def _btc_exposure_usd(exchange, balance, price):
+    total_btc = float((balance.get("total") or {}).get("BTC") or 0)
+    return max(0.0, total_btc) * price
+
+
+def _equity_usd(exchange, balance, price):
+    usd = float((balance.get("total") or {}).get("USD") or 0)
+    btc = float((balance.get("total") or {}).get("BTC") or 0)
+    return max(0.0, usd) + max(0.0, btc) * price
 
 
 def validate_private_connection(exchange):
     balance = _balance(exchange)
     usd = float((balance.get("free") or {}).get("USD") or 0)
-    log.info("Binance.US private API authenticated; free USD balance=%.2f. No order was placed.", usd)
+    btc = float((balance.get("free") or {}).get("BTC") or 0)
+    log.info("Binance.US private API authenticated; free USD=%.2f, free BTC=%.8f. No order was placed.", usd, btc)
     return usd
+
+
+def _submit_and_confirm(exchange, symbol, side, amount, price):
+    order = exchange.create_order(symbol, "market", side, amount)
+    order_id = order.get("id")
+    if order_id:
+        order = exchange.fetch_order(order_id, symbol)
+    filled = float(order.get("filled") or 0)
+    cost = float(order.get("cost") or (filled * float(order.get("average") or price)))
+    if order.get("status") != "closed" or filled <= 0 or filled + 1e-12 < amount:
+        raise RuntimeError(
+            f"{side.title()} order is not fully closed; pending order retained for manual reconciliation."
+        )
+    return order, order_id, filled, cost
 
 
 def process_signal(exchange, symbol, signal, reference_price):
     if os.getenv("LIVE_TRADING", "false").lower() != "true":
         raise RuntimeError("Live execution called while LIVE_TRADING is not true.")
-    if not symbol.endswith("/USD"):
-        log.warning("LIVE BLOCK: unsupported quote currency for %s", symbol)
+    if symbol != "BTC/USD":
+        log.warning("LIVE BLOCK: only BTC/USD is authorized; received %s", symbol)
         return
 
+    max_order = _configured_cap("MAX_POSITION_USD", HARD_MAX_ORDER_USD)
+    max_exposure = _configured_cap("MAX_TOTAL_EXPOSURE_USD", HARD_MAX_EXPOSURE_USD)
     state = _read()
     balance = _balance(exchange)
     market = exchange.market(symbol)
     ticker = exchange.fetch_ticker(symbol)
-    price = float(ticker["last"] or reference_price)
+    price = float(ticker.get("last") or reference_price or 0)
     if price <= 0:
-        raise RuntimeError("Invalid market price; refusing order.")
+        raise RuntimeError("Invalid BTC/USD market price; refusing order.")
 
     today = datetime.now(timezone.utc).date().isoformat()
-    equity = _equity_usd(exchange, balance, state["positions"])
+    equity = _equity_usd(exchange, balance, price)
     if state.get("day") != today:
         state["day"] = today
         state["day_start_equity"] = equity
@@ -86,75 +115,104 @@ def process_signal(exchange, symbol, signal, reference_price):
     daily_pnl = equity - baseline
     daily_loss_limit = baseline * DAILY_LOSS_FRACTION
     loss_stop = daily_pnl <= -daily_loss_limit
-    log.info("LIVE risk check %s equity=%.2f daily_pnl=%.2f daily_stop=%.2f",
-             symbol, equity, daily_pnl, daily_loss_limit)
+    exposure = _btc_exposure_usd(exchange, balance, price)
+    log.info(
+        "LIVE risk check BTC/USD equity=%.2f BTC_exposure=%.2f daily_pnl=%.2f "
+        "order_cap=%.2f exposure_cap=%.2f daily_stop=%.2f",
+        equity, exposure, daily_pnl, max_order, max_exposure, daily_loss_limit
+    )
 
     position = state["positions"].get(symbol)
+    limits = market.get("limits") or {}
+    min_cost = float(((limits.get("cost") or {}).get("min")) or 1.0)
+
     if signal == "BUY":
         if loss_stop:
-            log.warning("LIVE BLOCK BUY: daily loss limit reached.")
+            log.warning("LIVE BLOCK BUY: daily loss circuit breaker reached.")
             return
         if position:
+            log.info("LIVE HOLD: BTC/USD position already tracked.")
             return
         free_usd = float((balance.get("free") or {}).get("USD") or 0)
-        spend = min(equity * MAX_FRACTION, free_usd)
-        limits = market.get("limits") or {}
-        min_cost = ((limits.get("cost") or {}).get("min")) or 1.0
-        if spend < float(min_cost):
-            log.warning("LIVE BLOCK BUY: available USD %.2f below market minimum %.2f", spend, min_cost)
+        remaining_exposure = max(0.0, max_exposure - exposure)
+        spend = min(max_order, free_usd, remaining_exposure)
+        if spend + 1e-9 < min_cost:
+            log.info(
+                "LIVE BLOCK BUY: spendable USD %.2f below market minimum %.2f "
+                "(free USD=%.2f, BTC exposure=%.2f/%.2f).",
+                spend, min_cost, free_usd, exposure, max_exposure
+            )
             return
         amount = float(exchange.amount_to_precision(symbol, spend / price))
-        if amount <= 0 or amount * price > spend * 1.001:
-            log.warning("LIVE BLOCK BUY: rounded quantity invalid or exceeds risk cap.")
+        estimated_cost = amount * price
+        if amount <= 0 or estimated_cost > max_order + 1e-8 or exposure + estimated_cost > max_exposure + 1e-8:
+            log.warning("LIVE BLOCK BUY: rounded order would exceed a hard risk cap.")
             return
-        # Persist intent before submitting. If the process crashes, it will not
-        # submit a duplicate; manual exchange reconciliation is required.
-        state["pending_order"] = {"symbol": symbol, "side": "buy", "amount": amount,
-                                  "created_at": datetime.now(timezone.utc).isoformat()}
+        if estimated_cost + 1e-8 < min_cost:
+            log.info("LIVE BLOCK BUY: rounded quantity is below exchange minimum.")
+            return
+
+        state["pending_order"] = {
+            "symbol": symbol, "side": "buy", "amount": amount,
+            "max_usd": max_order, "created_at": datetime.now(timezone.utc).isoformat()
+        }
         _save(state)
-        order = exchange.create_order(symbol, "market", "buy", amount)
-        order_id = order.get("id")
-        if order_id:
-            order = exchange.fetch_order(order_id, symbol)
-        filled = float(order.get("filled") or 0)
-        cost = float(order.get("cost") or (filled * float(order.get("average") or price)))
-        if order.get("status") != "closed" or filled <= 0 or filled + 1e-12 < amount:
-            raise RuntimeError("Buy order is not fully closed; pending order retained for manual reconciliation.")
-        state["positions"][symbol] = {"qty": filled, "cost": cost,
-                                       "entry_price": float(order.get("average") or price),
-                                       "order_id": order_id}
+        order, order_id, filled, cost = _submit_and_confirm(exchange, symbol, "buy", amount, price)
+        if cost > max_order + 0.02:
+            raise RuntimeError("Confirmed BUY cost exceeded the USD 5 hard cap; pending order retained.")
+        state["positions"][symbol] = {
+            "qty": filled, "cost": cost,
+            "entry_price": float(order.get("average") or price),
+            "order_id": order_id
+        }
         state["pending_order"] = None
         _save(state)
-        log.info("LIVE BUY confirmed %s filled=%.10f cost=%.2f order_id=%s", symbol, filled, cost, order_id)
+        log.info("LIVE BUY confirmed BTC/USD filled=%.10f cost=%.2f order_id=%s", filled, cost, order_id)
         return
 
-    if signal == "SELL" and position:
-        base = symbol.split("/")[0]
-        free_base = float((balance.get("free") or {}).get(base) or 0)
-        amount = min(float(position["qty"]), free_base)
-        amount = float(exchange.amount_to_precision(symbol, amount))
-        if amount <= 0:
-            log.warning("LIVE BLOCK SELL: no free %s balance to close tracked position.", base)
+    if signal == "SELL":
+        free_btc = float((balance.get("free") or {}).get("BTC") or 0)
+        # The user authorized selling existing BTC in clips of no more than USD 5.
+        # A tracked bot position is reduced first; otherwise only a USD 5 slice
+        # of the user's free BTC is sold on a SELL signal.
+        sellable_btc = min(free_btc, max_order / price)
+        if position:
+            sellable_btc = min(sellable_btc, float(position.get("qty") or 0))
+        amount = float(exchange.amount_to_precision(symbol, sellable_btc))
+        estimated_proceeds = amount * price
+        if amount <= 0 or estimated_proceeds > max_order + 1e-8:
+            log.info("LIVE BLOCK SELL: no valid BTC quantity within the USD %.2f per-order cap.", max_order)
             return
-        state["pending_order"] = {"symbol": symbol, "side": "sell", "amount": amount,
-                                  "created_at": datetime.now(timezone.utc).isoformat()}
+        if estimated_proceeds + 1e-8 < min_cost:
+            log.info("LIVE BLOCK SELL: quantity below Binance.US market minimum.")
+            return
+
+        state["pending_order"] = {
+            "symbol": symbol, "side": "sell", "amount": amount,
+            "max_usd": max_order, "created_at": datetime.now(timezone.utc).isoformat()
+        }
         _save(state)
-        order = exchange.create_order(symbol, "market", "sell", amount)
-        order_id = order.get("id")
-        if order_id:
-            order = exchange.fetch_order(order_id, symbol)
-        filled = float(order.get("filled") or 0)
-        proceeds = float(order.get("cost") or (filled * float(order.get("average") or price)))
-        if order.get("status") != "closed" or filled <= 0 or filled + 1e-12 < amount:
-            raise RuntimeError("Sell order is not fully closed; pending order retained for manual reconciliation.")
-        entry_cost = float(position["cost"]) * (filled / float(position["qty"]))
-        remaining = max(0.0, float(position["qty"]) - filled)
-        if remaining > 0:
-            position["qty"] = remaining
-            position["cost"] = max(0.0, float(position["cost"]) - entry_cost)
+        order, order_id, filled, proceeds = _submit_and_confirm(exchange, symbol, "sell", amount, price)
+        if proceeds > max_order + 0.02:
+            raise RuntimeError("Confirmed SELL proceeds exceeded the USD 5 hard cap; pending order retained.")
+        if position:
+            ratio = min(1.0, filled / max(float(position["qty"]), 1e-12))
+            entry_cost = float(position.get("cost") or 0) * ratio
+            remaining = max(0.0, float(position["qty"]) - filled)
+            if remaining > 1e-12:
+                position["qty"] = remaining
+                position["cost"] = max(0.0, float(position.get("cost") or 0) - entry_cost)
+            else:
+                state["positions"].pop(symbol, None)
+            realized_pnl = proceeds - entry_cost
         else:
-            state["positions"].pop(symbol, None)
+            realized_pnl = None
         state["pending_order"] = None
         _save(state)
-        log.info("LIVE SELL confirmed %s filled=%.10f proceeds=%.2f realized_pnl=%.2f order_id=%s",
-                 symbol, filled, proceeds, proceeds - entry_cost, order_id)
+        log.info(
+            "LIVE SELL confirmed BTC/USD filled=%.10f proceeds=%.2f realized_pnl=%s order_id=%s",
+            filled, proceeds, "n/a (pre-existing BTC)" if realized_pnl is None else f"{realized_pnl:.2f}", order_id
+        )
+        return
+
+    log.info("LIVE HOLD BTC/USD: no order for signal %s.", signal)
