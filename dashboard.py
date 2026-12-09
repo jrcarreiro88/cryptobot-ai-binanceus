@@ -30,11 +30,10 @@ def state():
         paper = {"balance": bot.START_BALANCE, "position": {}, "daily_pnl": 0}
     with LOCK:
         market = json.loads(json.dumps(DATA))
-    positions = paper.get("position", {})
     market["paper"] = {
         "balance": paper.get("balance", bot.START_BALANCE),
         "daily_pnl": paper.get("daily_pnl", 0),
-        "positions": positions,
+        "positions": paper.get("position", {}),
         "starting_balance": bot.START_BALANCE,
     }
     market["mode"] = "PAPER ONLY"
@@ -56,40 +55,39 @@ def market_loop():
             try:
                 if symbol not in exchange.markets:
                     continue
-                # Real exchange OHLCV candles: one-minute interval, latest 120 bars.
-                candles = exchange.fetch_ohlcv(symbol, timeframe="1m", limit=120)
-                analysis = bot.analyze(candles)
+                raw = exchange.fetch_ohlcv(symbol, timeframe="1m", limit=120)
+                # Exact OHLCV values from Binance.US, converted to Lightweight Charts format.
+                candles = [{"time": int(c[0] / 1000), "open": float(c[1]), "high": float(c[2]),
+                            "low": float(c[3]), "close": float(c[4])} for c in raw]
+                volumes = [{"time": int(c[0] / 1000), "value": float(c[5]),
+                            "color": "#26a69a" if float(c[4]) >= float(c[1]) else "#ef5350"} for c in raw]
+                analysis = bot.analyze(raw)
                 if not analysis:
                     continue
-                results = []
+                results = {}
                 for tf in bot.TIMEFRAMES:
                     try:
-                        a = bot.analyze(exchange.fetch_ohlcv(symbol, timeframe=tf, limit=100))
+                        a = analysis if tf == "1m" else bot.analyze(exchange.fetch_ohlcv(symbol, timeframe=tf, limit=100))
                         if a:
-                            results.append(a)
+                            results[tf] = a
                     except Exception as exc:
                         log.warning("Dashboard %s %s: %s", symbol, tf, exc)
-                score = sum(x["score"] for x in results)
+                score = sum(x["score"] for x in results.values())
                 signal = "BUY" if score >= 4 else "SELL" if score <= -4 else "WAIT"
-                price = float(candles[-1][4])
-                candle_data = [
-                    {"time": int(c[0] // 1000), "open": float(c[1]), "high": float(c[2]),
-                     "low": float(c[3]), "close": float(c[4]), "volume": float(c[5])}
-                    for c in candles
-                ]
+                price = float(analysis["close"])
                 with LOCK:
                     DATA["prices"][symbol] = price
                     DATA["signals"][symbol] = {"signal": signal, "score": score,
                         "rsi": analysis.get("rsi"), "ema9": analysis.get("ema9"),
-                        "ema21": analysis.get("ema21")}
-                    DATA["candles"][symbol] = candle_data
+                        "ema21": analysis.get("ema21"), "timeframes": results}
+                    DATA["candles"][symbol] = {"interval": "1m", "candles": candles, "volume": volumes}
                     DATA["history"].append({"time": datetime.now(timezone.utc).isoformat(),
                                             "symbol": symbol, "price": price})
                     DATA["history"] = DATA["history"][-240:]
                     DATA["updated_at"] = datetime.now(timezone.utc).isoformat()
             except Exception as exc:
                 log.warning("Dashboard market update %s: %s", symbol, exc)
-        time.sleep(15)
+        time.sleep(max(15, min(30, bot.SCAN_SECONDS)))
 
 def start_background():
     threading.Thread(target=bot.main, name="paper-worker", daemon=True).start()
