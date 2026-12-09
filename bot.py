@@ -15,22 +15,29 @@ log = logging.getLogger("cryptobot")
 import live_execution
 
 LIVE_TRADING = os.getenv("LIVE_TRADING", "false").lower() == "true"
-VALIDATE_PRIVATE_API = os.getenv("VALIDATE_PRIVATE_API", "false").lower() == "true"
-if LIVE_TRADING and os.getenv("PAPER_TRADING", "false").lower() == "true":
-    raise RuntimeError("Set PAPER_TRADING=false when LIVE_TRADING=true.")
-if not LIVE_TRADING and os.getenv("PAPER_TRADING", "true").lower() != "true":
-    raise RuntimeError("Paper mode requires PAPER_TRADING=true.")
+VALIDATE_PRIVATE_API = True
 
-SYMBOLS = [s.strip() for s in os.getenv("SYMBOLS", "BTC/USD,ETH/USD").split(",") if s.strip()]
+# This deployment is intentionally real-money-only. It fails closed and has
+# no paper/simulated execution path.
+SYMBOLS = [s.strip() for s in os.getenv("SYMBOLS", "BTC/USD").split(",") if s.strip()]
 TIMEFRAMES = ("1m", "5m", "15m", "1h", "4h")
 SCAN_SECONDS = max(30, int(os.getenv("SCAN_INTERVAL_SECONDS", "60")))
-MAX_POSITION = max(1.0, float(os.getenv("MAX_POSITION_USD", "5")))
-MAX_TOTAL_EXPOSURE = max(MAX_POSITION, float(os.getenv("MAX_TOTAL_EXPOSURE_USD", "25")))
-START_BALANCE = max(1.0, float(os.getenv("PAPER_BALANCE_USD", "25")))
-DAILY_LOSS_LIMIT = max(0.0, float(os.getenv("DAILY_LOSS_LIMIT_USD", "10")))
-
-STATE_PATH = Path(os.getenv("STATE_PATH", "/data/state.json"))
 EVENT_PATH = Path(os.getenv("EVENT_PATH", "/data/events.jsonl"))
+
+
+def assert_live_money_config(live_trading=None, paper_trading=None, symbols=None, exchange_id=None):
+    live = (os.getenv("LIVE_TRADING", "false").lower() == "true") if live_trading is None else bool(live_trading)
+    paper = (os.getenv("PAPER_TRADING", "false").lower() == "true") if paper_trading is None else bool(paper_trading)
+    configured_symbols = SYMBOLS if symbols is None else list(symbols)
+    configured_exchange = os.getenv("EXCHANGE_ID", "binanceus").lower() if exchange_id is None else str(exchange_id).lower()
+    if not live:
+        raise RuntimeError("REAL-MONEY-ONLY build: set LIVE_TRADING=true. Paper execution has been removed.")
+    if paper:
+        raise RuntimeError("REAL-MONEY-ONLY build: PAPER_TRADING must be false.")
+    if configured_exchange not in ("binanceus", "binance.us", "binance_us"):
+        raise RuntimeError("REAL-MONEY-ONLY build is configured exclusively for Binance.US.")
+    if configured_symbols != ["BTC/USD"]:
+        raise RuntimeError("REAL-MONEY-ONLY build is restricted to the BTC/USD market.")
 LIVE_TRADE_PERMISSION_OK = False
 LIVE_TRADE_PERMISSION_ERROR = None
 running = True
@@ -344,12 +351,6 @@ def analyze(candles):
         "resistance_zone": round(max(float(c[2]) for c in closed[-20:]), 8)
     }
 
-def load_state():
-    try:
-        return json.loads(STATE_PATH.read_text())
-    except (OSError, json.JSONDecodeError):
-        return {"balance": START_BALANCE, "position": {}, "day": "", "daily_pnl": 0.0}
-
 def record_event(event):
     EVENT_PATH.parent.mkdir(parents=True, exist_ok=True)
     event["time"] = datetime.now(timezone.utc).isoformat()
@@ -360,13 +361,6 @@ def record_event(event):
         EVENT_PATH.write_text("\n".join(lines) + "\n")
     except OSError:
         pass
-
-def save_state(state):
-    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = STATE_PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, indent=2))
-    tmp.replace(STATE_PATH)
-
 
 def log_public_egress_ip():
     """Log the public IPv4 seen by external services, without exposing credentials."""
@@ -382,6 +376,7 @@ def log_public_egress_ip():
 
 
 def main():
+    assert_live_money_config()
     exchange_config = {
         "enableRateLimit": True,
         "options": {"defaultType": "spot", "fetchCurrencies": False},
@@ -428,11 +423,10 @@ def main():
     log.info("Binance.US market connection ready; mode=%s",
              "LIVE TRADING" if LIVE_TRADING else ("PRIVATE API VALIDATED ONLY" if VALIDATE_PRIVATE_API else "PAPER ONLY"))
 
-    state = load_state()
-    log.info("CryptoBot worker started | exchange=Binance.US | mode=%s | symbols=%s | timeframes=%s",
-             "LIVE" if LIVE_TRADING else "PAPER", SYMBOLS, TIMEFRAMES)
+    log.info("CryptoBot worker started | exchange=Binance.US | mode=LIVE MONEY ONLY | symbols=%s | timeframes=%s",
+             SYMBOLS, TIMEFRAMES)
     while running:
-        if LIVE_TRADING and not LIVE_TRADE_PERMISSION_OK and time.monotonic() >= next_trade_permission_check:
+        if not LIVE_TRADE_PERMISSION_OK and time.monotonic() >= next_trade_permission_check:
             next_trade_permission_check = time.monotonic() + 300
             try:
                 LIVE_TRADE_PERMISSION_OK = bool(live_execution.validate_trade_permission(exchange))
@@ -508,40 +502,6 @@ def main():
                         signal_name, symbol
                     )
                 continue
-            # Paper-only bookkeeping.
-            pos = state["position"].get(symbol)
-            if state["daily_pnl"] <= -DAILY_LOSS_LIMIT:
-                log.warning("Daily paper loss limit reached; no simulated entries today.")
-                continue
-            current_exposure = sum(float(p.get("cost", 0)) for p in state.get("position", {}).values())
-            if (signal_name == "BUY" and not pos and state["balance"] >= MAX_POSITION
-                    and current_exposure + MAX_POSITION <= MAX_TOTAL_EXPOSURE):
-                qty = MAX_POSITION / price
-                state["balance"] -= MAX_POSITION
-                state["position"][symbol] = {"qty": qty, "entry": price, "cost": MAX_POSITION,
-                                                   "entry_patterns": one_minute.get("detected_patterns", []) if one_minute else [],
-                                                   "entry_reason": decision_reason}
-                log.info("PAPER BUY %s qty=%.8f entry=%.8f cost=$%.2f", symbol, qty, price, MAX_POSITION)
-                record_event({"type": "paper_buy", "symbol": symbol, "price": price,
-                              "qty": qty, "amount": MAX_POSITION,
-                              "entry_patterns": one_minute.get("detected_patterns", []) if one_minute else [],
-                              "entry_reason": decision_reason,
-                              "signal_candle_time": one_minute.get("candle_time") if one_minute else None,
-                              "message": "Compra simulada de " + symbol})
-            elif signal_name == "SELL" and pos:
-                proceeds = pos["qty"] * price
-                pnl = proceeds - pos["cost"]
-                state["balance"] += proceeds
-                state["daily_pnl"] += pnl
-                del state["position"][symbol]
-                log.info("PAPER SELL %s proceeds=$%.2f pnl=$%.2f", symbol, proceeds, pnl)
-                record_event({"type": "paper_sell", "symbol": symbol, "price": price,
-                              "qty": pos["qty"], "amount": proceeds, "pnl": pnl,
-                              "exit_patterns": one_minute.get("detected_patterns", []) if one_minute else [],
-                              "entry_patterns": pos.get("entry_patterns", []),
-                              "entry_reason": pos.get("entry_reason", ""),
-                              "message": "Venda simulada de " + symbol})
-        save_state(state)
         time.sleep(SCAN_SECONDS)
 
 if __name__ == "__main__":
