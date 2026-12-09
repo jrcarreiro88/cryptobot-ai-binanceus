@@ -9,7 +9,7 @@ main{max-width:1400px;margin:auto;padding:25px 20px 45px}.top{display:flex;justi
 .grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.card{background:linear-gradient(145deg,#141f33,#0e1727);border:1px solid var(--line);border-radius:15px;padding:16px;min-width:0}.label{color:var(--muted);font-size:12px;margin-bottom:9px}.value{font-size:23px;font-weight:750}.section{margin-top:16px}.section h2{font-size:15px;margin:0 0 13px}.markets{display:grid;grid-template-columns:1fr 1fr;gap:14px}.market-head{display:flex;justify-content:space-between;align-items:center}.ticker{font-weight:800;font-size:16px}.price{font-size:24px;font-weight:800;margin-top:12px}.signal{font-size:11px;font-weight:800;padding:6px 10px;border-radius:30px;background:#293449;color:#d5dfef}.BUY{background:#103b30;color:var(--green)}.SELL{background:#431e2a;color:var(--red)}.WAIT{background:#293449;color:#d5dfef}.chart{height:390px;margin-top:12px}.toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}.tag{padding:6px 9px;border:1px solid var(--line);border-radius:8px;color:var(--muted);font-size:11px}.activity{display:grid;gap:8px}.event{display:grid;grid-template-columns:90px 1fr auto;gap:10px;align-items:center;padding:10px;border:1px solid var(--line);border-radius:10px;background:#0d1626}.eventtime,.eventmeta{font-size:11px;color:var(--muted)}.eventmsg{font-size:12px}.tfgrid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}.tf{background:#0d1626;border:1px solid var(--line);border-radius:9px;padding:10px}.tf b{display:block;font-size:12px}.empty{color:var(--muted);padding:12px 0}.foot{margin-top:18px;color:var(--muted);font-size:11px;line-height:1.6}
 @media(max-width:850px){.markets{grid-template-columns:1fr}.grid{grid-template-columns:repeat(2,1fr)}.tfgrid{grid-template-columns:repeat(2,1fr)}.chart{height:320px}}@media(max-width:560px){main{padding:17px 12px}.event{grid-template-columns:1fr}.chart{height:280px}}
 </style></head><body><main>
-<header class="top"><div><h1>CryptoBot AI</h1><div class="sub">Gráficos OHLCV reais • Binance.US • candles de 1 minuto</div></div><div class="status">● MERCADO REAL / PAPER TRADING</div></header>
+<header class="top"><div><h1>CryptoBot AI</h1><div class="sub">Gráficos OHLCV reais • Binance.US • candles de 1 minuto</div></div><div class="status" id="marketConnection">● CONECTANDO AO MERCADO…</div></header>
 <section class="grid">
 <div class="card"><div class="label">Saldo virtual</div><div class="value" id="balance">$—</div></div>
 <div class="card"><div class="label">Resultado diário simulado</div><div class="value" id="pnl">$—</div></div>
@@ -39,7 +39,39 @@ function makeChart(id){
  const markers=[];
  return {chart,candles,volume,markers};
 }
+
 chartRefs.BTC=makeChart('btcChart');chartRefs.ETH=makeChart('ethChart');
+// Atualização em tempo real: Binance.US publica a vela ainda aberta via WebSocket.
+let marketSocket, reconnectDelay=1000, marketConnected=false;
+function marketStatus(connected){
+ marketConnected=connected;
+ const el=document.getElementById('marketConnection');
+ if(el){el.textContent=connected?'● CANDLES AO VIVO':'● RECONECTANDO…';el.style.color=connected?'#20d69a':'#ffd166';}
+}
+function connectMarketStream(){
+ try{
+  marketSocket=new WebSocket('wss://stream.binance.us:9443/stream?streams=btcusd@kline_1m/ethusd@kline_1m');
+  marketSocket.onopen=()=>{reconnectDelay=1000;marketStatus(true);};
+  marketSocket.onmessage=(event)=>{
+   try{
+    const msg=JSON.parse(event.data), k=msg.data?.k;
+    if(msg.data?.e!=='kline'||!k)return;
+    const key=k.s==='BTCUSD'?'BTC':k.s==='ETHUSD'?'ETH':null;
+    if(!key)return;
+    const ref=chartRefs[key],t=Math.floor(Number(k.t)/1000);
+    ref.candles.update({time:t,open:Number(k.o),high:Number(k.h),low:Number(k.l),close:Number(k.c)});
+    ref.volume.update({time:t,value:Number(k.v),color:Number(k.c)>=Number(k.o)?'rgba(32,214,154,.45)':'rgba(255,100,122,.45)'});
+    const priceEl=document.getElementById(key.toLowerCase()+'Price');
+    if(priceEl)priceEl.textContent=fmt(k.c);
+    const stamp=document.getElementById('updated');
+    if(stamp)stamp.textContent=new Date(Number(msg.data.E)).toLocaleTimeString();
+   }catch(err){console.warn('Erro ao processar candle ao vivo',err);}
+  };
+  marketSocket.onerror=()=>marketSocket.close();
+  marketSocket.onclose=()=>{marketStatus(false);setTimeout(connectMarketStream,reconnectDelay);reconnectDelay=Math.min(reconnectDelay*2,30000);};
+ }catch(err){marketStatus(false);setTimeout(connectMarketStream,reconnectDelay);reconnectDelay=Math.min(reconnectDelay*2,30000);}
+}
+connectMarketStream();
 function render(d){
  const p=d.paper||{};document.getElementById('balance').textContent=fmt(p.balance);const pnl=Number(p.daily_pnl||0);const pe=document.getElementById('pnl');pe.textContent=fmt(pnl);pe.style.color=pnl>=0?'#20d69a':'#ff647a';document.getElementById('positions').textContent=Object.keys(p.positions||{}).length;document.getElementById('updated').textContent=d.updated_at?new Date(d.updated_at).toLocaleTimeString():'Aguardando';
  for(const [sym,key] of [['BTC/USD','BTC'],['ETH/USD','ETH']]){
