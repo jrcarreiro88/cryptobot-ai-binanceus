@@ -61,6 +61,8 @@ def state():
         "running": bool(WORKER_THREAD and WORKER_THREAD.is_alive()),
         "market_running": bool(MARKET_THREAD and MARKET_THREAD.is_alive()),
         "error": WORKER_ERROR,
+        "trading_authorized": bool(bot.LIVE_TRADE_PERMISSION_OK) if bot.LIVE_TRADING else False,
+        "trading_authorization_error": bot.LIVE_TRADE_PERMISSION_ERROR if bot.LIVE_TRADING else None,
         "scan_seconds": bot.SCAN_SECONDS,
         "symbols": bot.SYMBOLS,
         "timeframes": bot.TIMEFRAMES,
