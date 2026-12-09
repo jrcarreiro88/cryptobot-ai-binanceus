@@ -21,8 +21,10 @@ SYMBOLS = [s.strip() for s in os.getenv("SYMBOLS", "BTC/USD,ETH/USD").split(",")
 TIMEFRAMES = ("1m", "5m", "15m", "1h", "4h")
 SCAN_SECONDS = max(30, int(os.getenv("SCAN_INTERVAL_SECONDS", "60")))
 MAX_POSITION = max(1.0, float(os.getenv("MAX_POSITION_USD", "5")))
+MAX_TOTAL_EXPOSURE = max(MAX_POSITION, float(os.getenv("MAX_TOTAL_EXPOSURE_USD", "25")))
 START_BALANCE = max(1.0, float(os.getenv("PAPER_BALANCE_USD", "25")))
-DAILY_LOSS_LIMIT = max(0.0, float(os.getenv("DAILY_LOSS_LIMIT_USD", "1")))
+DAILY_LOSS_LIMIT = max(0.0, float(os.getenv("DAILY_LOSS_LIMIT_USD", "10")))
+
 STATE_PATH = Path(os.getenv("STATE_PATH", "/data/state.json"))
 EVENT_PATH = Path(os.getenv("EVENT_PATH", "/data/events.jsonl"))
 running = True
@@ -421,7 +423,9 @@ def main():
             if state["daily_pnl"] <= -DAILY_LOSS_LIMIT:
                 log.warning("Daily paper loss limit reached; no simulated entries today.")
                 continue
-            if signal_name == "BUY" and not pos and state["balance"] >= MAX_POSITION:
+            current_exposure = sum(float(p.get("cost", 0)) for p in state.get("position", {}).values())
+            if (signal_name == "BUY" and not pos and state["balance"] >= MAX_POSITION
+                    and current_exposure + MAX_POSITION <= MAX_TOTAL_EXPOSURE):
                 qty = MAX_POSITION / price
                 state["balance"] -= MAX_POSITION
                 state["position"][symbol] = {"qty": qty, "entry": price, "cost": MAX_POSITION,
