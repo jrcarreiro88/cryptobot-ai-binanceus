@@ -90,9 +90,10 @@ def _balance(exchange):
     return exchange.fetch_balance()
 
 
-def _btc_exposure_usd(exchange, balance, price):
-    total_btc = float((balance.get("total") or {}).get("BTC") or 0)
-    return max(0.0, total_btc) * price
+def _btc_exposure_usd(state, price):
+    """Count only BTC purchased and recorded by this bot, never manual holdings."""
+    positions = state.get("positions") or {}
+    return sum(max(0.0, float(p.get("qty") or 0)) for p in positions.values()) * price
 
 
 def _equity_usd(exchange, balance, price):
@@ -100,6 +101,80 @@ def _equity_usd(exchange, balance, price):
     btc = float((balance.get("total") or {}).get("BTC") or 0)
     return max(0.0, usd) + max(0.0, btc) * price
 
+
+
+def ensure_bootstrap_funds(exchange):
+    """One-time, explicitly authorized conversion of at most USD 5 of existing BTC.
+
+    A durable pending intent is saved before submission. If execution becomes
+    ambiguous, the pending record blocks retries until manual reconciliation.
+    """
+    state = _read()
+    bootstrap = state.setdefault("bootstrap", {})
+    if bootstrap.get("complete"):
+        log.info("Initial BTC-to-USD bootstrap already completed; no existing BTC will be sold again.")
+        return False
+
+    symbol = "BTC/USD"
+    balance = _balance(exchange)
+    free_usd = float((balance.get("free") or {}).get("USD") or 0)
+    market = exchange.market(symbol)
+    limits = market.get("limits") or {}
+    min_cost = float(((limits.get("cost") or {}).get("min")) or 1.0)
+    if free_usd + 1e-8 >= min_cost:
+        bootstrap.update({"complete": True, "reason": "sufficient_existing_usd",
+                          "completed_at": datetime.now(timezone.utc).isoformat()})
+        _save(state)
+        log.info("Initial funding skipped: free USD already meets exchange minimum; no BTC sold.")
+        return False
+
+    ticker = exchange.fetch_ticker(symbol)
+    price = float(ticker.get("last") or 0)
+    free_btc = float((balance.get("free") or {}).get("BTC") or 0)
+    if price <= 0 or free_btc <= 0:
+        log.warning("Initial funding not possible: no valid BTC/USD price or free BTC; no order sent.")
+        return False
+
+    amount_limits = (limits.get("amount") or {})
+    min_amount = float(amount_limits.get("min") or 0.00001)
+    authorized_notional = min(HARD_MAX_ORDER_USD, free_btc * price)
+    if authorized_notional + 1e-8 < min_cost:
+        log.warning("Initial funding not possible: free BTC value %.2f is below exchange minimum %.2f; no order sent.",
+                    authorized_notional, min_cost)
+        return False
+
+    raw_amount = min(free_btc, HARD_MAX_ORDER_USD / price)
+    try:
+        amount_text = exchange.amount_to_precision(symbol, raw_amount)
+        amount = float(amount_text)
+    except Exception as exc:
+        log.warning("Initial funding blocked by BTC quantity precision (%s); no order sent.", type(exc).__name__)
+        return False
+    estimated_value = amount * price
+    if (amount < min_amount or amount <= 0 or estimated_value + 1e-8 < min_cost
+            or estimated_value > HARD_MAX_ORDER_USD + 1e-8):
+        log.warning("Initial funding blocked by exchange quantity/minimum or USD 5 cap; no order sent.")
+        return False
+
+    state["pending_order"] = {
+        "symbol": symbol, "side": "sell", "amount": amount,
+        "max_usd": HARD_MAX_ORDER_USD, "purpose": "one_time_bootstrap",
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    _save(state)
+    order, order_id, filled, proceeds = _submit_and_confirm(exchange, symbol, "sell", amount, price)
+    if proceeds > HARD_MAX_ORDER_USD + 1e-8:
+        raise RuntimeError("Bootstrap SELL proceeds exceeded the USD 5 authorization; pending order retained.")
+    bootstrap.update({
+        "complete": True, "reason": "btc_converted_to_usd",
+        "sold_btc": filled, "proceeds_usd": proceeds, "order_id": order_id,
+        "completed_at": datetime.now(timezone.utc).isoformat()
+    })
+    state["pending_order"] = None
+    _save(state)
+    log.warning("One-time authorized bootstrap SELL confirmed: BTC %.10f converted to USD %.2f; no further manual BTC will be sold.",
+                filled, proceeds)
+    return True
 
 
 def validate_trade_permission(exchange):
@@ -239,7 +314,7 @@ def process_signal(exchange, symbol, signal, reference_price):
         raise RuntimeError("DAILY_LOSS_LIMIT_USD must be positive; refusing live trading.")
     daily_loss_limit = min(configured_daily_loss, HARD_DAILY_LOSS_LIMIT_USD)
     loss_stop = daily_pnl <= -daily_loss_limit
-    exposure = _btc_exposure_usd(exchange, balance, price)
+    exposure = _btc_exposure_usd(state, price)
     log.info(
         "LIVE risk check BTC/USD equity=%.2f BTC_exposure=%.2f daily_pnl=%.2f "
         "order_cap=%.2f exposure_cap=%.2f daily_stop=%.2f",
