@@ -104,7 +104,9 @@ def save_state(state):
 def main():
     api_key = os.getenv("BINANCE_API_KEY", "").strip()
     api_secret = os.getenv("BINANCE_API_SECRET", "").strip()
-    exchange_config = {"enableRateLimit": True, "options": {"defaultType": "spot"}}
+    # Binance.US currency metadata endpoint is not needed for spot market scanning.
+    # Disabling it avoids an unrelated private SAPI call during load_markets().
+    exchange_config = {"enableRateLimit": True, "options": {"defaultType": "spot", "fetchCurrencies": False}}
     if api_key and api_secret:
         exchange_config.update({"apiKey": api_key, "secret": api_secret})
     exchange = ccxt.binanceus(exchange_config)
