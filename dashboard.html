@@ -9,11 +9,11 @@ main{max-width:1400px;margin:auto;padding:25px 20px 45px}.top{display:flex;justi
 .grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.card{background:linear-gradient(145deg,#141f33,#0e1727);border:1px solid var(--line);border-radius:15px;padding:16px;min-width:0}.label{color:var(--muted);font-size:12px;margin-bottom:9px}.value{font-size:23px;font-weight:750}.section{margin-top:16px}.section h2{font-size:15px;margin:0 0 13px}.markets{display:grid;grid-template-columns:1fr 1fr;gap:14px}.market-head{display:flex;justify-content:space-between;align-items:center}.ticker{font-weight:800;font-size:16px}.price{font-size:24px;font-weight:800;margin-top:12px}.signal{font-size:11px;font-weight:800;padding:6px 10px;border-radius:30px;background:#293449;color:#d5dfef}.BUY{background:#103b30;color:var(--green)}.SELL{background:#431e2a;color:var(--red)}.WAIT{background:#293449;color:#d5dfef}.chart{height:390px;margin-top:12px}.toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}.tag{padding:6px 9px;border:1px solid var(--line);border-radius:8px;color:var(--muted);font-size:11px}.activity{display:grid;gap:8px}.event{display:grid;grid-template-columns:90px 1fr auto;gap:10px;align-items:center;padding:10px;border:1px solid var(--line);border-radius:10px;background:#0d1626}.eventtime,.eventmeta{font-size:11px;color:var(--muted)}.eventmsg{font-size:12px}.tfgrid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}.tf{background:#0d1626;border:1px solid var(--line);border-radius:9px;padding:10px}.tf b{display:block;font-size:12px}.empty{color:var(--muted);padding:12px 0}.foot{margin-top:18px;color:var(--muted);font-size:11px;line-height:1.6}
 @media(max-width:850px){.markets{grid-template-columns:1fr}.grid{grid-template-columns:repeat(2,1fr)}.tfgrid{grid-template-columns:repeat(2,1fr)}.chart{height:320px}}@media(max-width:560px){main{padding:17px 12px}.event{grid-template-columns:1fr}.chart{height:280px}}
 </style></head><body><main>
-<header class="top"><div><h1>CryptoBot AI</h1><div class="sub">Gráficos OHLCV reais • Binance.US • candles de 1 minuto</div></div><div class="status" id="marketConnection">● CONECTANDO AO MERCADO…</div></header>
+<header class="top"><div><h1>CryptoBot AI</h1><div class="sub">Gráficos OHLCV reais • Binance.US • candles de 1 minuto</div></div><div style="display:flex;gap:8px;flex-wrap:wrap"><div class="status" id="tradingMode">MODO: PAPER</div><div class="status" id="marketConnection">● CONECTANDO AO MERCADO…</div></div></header>
 <section class="grid">
-<div class="card"><div class="label">Saldo virtual</div><div class="value" id="balance">$—</div></div>
-<div class="card"><div class="label">Resultado diário simulado</div><div class="value" id="pnl">$—</div></div>
-<div class="card"><div class="label">Posições simuladas</div><div class="value" id="positions">—</div></div>
+<div class="card"><div class="label" id="balanceLabel">Saldo virtual</div><div class="value" id="balance">$—</div></div>
+<div class="card"><div class="label" id="pnlLabel">Resultado diário simulado</div><div class="value" id="pnl">$—</div></div>
+<div class="card"><div class="label" id="positionsLabel">Posições simuladas</div><div class="value" id="positions">—</div></div>
 <div class="card"><div class="label">Última atualização</div><div class="value" id="updated" style="font-size:16px">Aguardando</div></div>
 </section>
 <section class="section"><h2>Gráficos reais do mercado — 1 minuto</h2><div class="markets">
@@ -25,7 +25,7 @@ main{max-width:1400px;margin:auto;padding:25px 20px 45px}.top{display:flex;justi
 <section class="section card"><h2>Desempenho dos padrões — operações simuladas encerradas</h2><div id="patternStats" class="activity"><div class="empty">Ainda não há operações encerradas suficientes para avaliar padrões.</div></div></section>
 <section class="section card"><h2>Atividade recente</h2><div id="activity" class="activity"><div class="empty">Aguardando eventos...</div></div></section>
 <div id="workerStatus" hidden></div><div id="timeframeDetails" hidden></div>
-<div class="foot">Os candles, preços e volumes vêm dos dados públicos de mercado da Binance.US. O gráfico atualiza automaticamente. O robô permanece em PAPER-ONLY: nenhuma ordem real é enviada.</div>
+<div class="foot" id="modeFoot">Os candles, preços e volumes vêm dos dados públicos da Binance.US. Nenhuma ordem real é enviada enquanto o modo estiver PAPER.</div>
 </main>
 <script>
 const fmt=n=>Number(n||0).toLocaleString('en-US',{style:'currency',currency:'USD',maximumFractionDigits:2});
@@ -79,7 +79,20 @@ function connectMarketStream(){
 }
 connectMarketStream();
 function render(d){
- const p=d.paper||{};document.getElementById('balance').textContent=fmt(p.balance);const pnl=Number(p.daily_pnl||0);const pe=document.getElementById('pnl');pe.textContent=fmt(pnl);pe.style.color=pnl>=0?'#20d69a':'#ff647a';document.getElementById('positions').textContent=Object.keys(p.positions||{}).length;document.getElementById('updated').textContent=d.updated_at?new Date(d.updated_at).toLocaleTimeString():'Aguardando';
+ const p=d.paper||{},live=d.live||{},worker=d.worker||{},isLive=d.mode==='LIVE CONFIGURED';
+ document.getElementById('tradingMode').textContent=isLive?'MODO: LIVE CONFIGURADO':'MODO: PAPER';
+ document.getElementById('balanceLabel').textContent=isLive?'Saldo real: consulte Binance.US':'Saldo virtual';
+ document.getElementById('pnlLabel').textContent=isLive?'Resultado real: não calculado aqui':'Resultado diário simulado';
+ document.getElementById('positionsLabel').textContent=isLive?'Posições reais rastreadas':'Posições simuladas';
+ document.getElementById('balance').textContent=isLive?'—':fmt(p.balance);
+ const pnl=Number(p.daily_pnl||0),pe=document.getElementById('pnl');
+ pe.textContent=isLive?'—':fmt(pnl);pe.style.color=isLive?'#edf3ff':(pnl>=0?'#20d69a':'#ff647a');
+ document.getElementById('positions').textContent=Object.keys(isLive?(live.positions||{}):(p.positions||{})).length;
+ document.getElementById('updated').textContent=d.updated_at?new Date(d.updated_at).toLocaleTimeString():'Aguardando';
+ document.getElementById('workerStatus').textContent='Worker '+(worker.running?'online':'offline')+(worker.error?' • '+worker.error:'');
+ document.getElementById('modeFoot').textContent=isLive
+  ? (worker.running?'Modo LIVE configurado e worker ativo. Confirme o saldo e as ordens diretamente na Binance.US.':'Modo LIVE configurado, mas o worker está parado. Nenhuma ordem está sendo executada.')
+  : 'Modo PAPER: o robô usa saldo virtual e não envia ordens reais. Os candles e preços vêm dos dados públicos da Binance.US.';
  for(const [sym,key] of [['BTC/USD','BTC'],['ETH/USD','ETH']]){
   const s=d.signals?.[sym],el=document.getElementById(key.toLowerCase()+'Signal'),price=d.prices?.[sym];
   document.getElementById(key.toLowerCase()+'Price').textContent=price?fmt(price):'$—';el.textContent=s?.signal||'—';el.className='signal '+(s?.signal||'');
