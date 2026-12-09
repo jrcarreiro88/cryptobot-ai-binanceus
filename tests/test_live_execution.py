@@ -1,0 +1,139 @@
+import json
+import os
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+import live_execution
+
+
+class FakeExchange:
+    def __init__(self, free_usd=25.0, free_btc=0.0, total_usd=None, total_btc=None):
+        self.free_usd = free_usd
+        self.free_btc = free_btc
+        self.total_usd = free_usd if total_usd is None else total_usd
+        self.total_btc = free_btc if total_btc is None else total_btc
+        self.requests = []
+        self.orders = []
+
+    def fetch_balance(self):
+        return {
+            "free": {"USD": self.free_usd, "BTC": self.free_btc},
+            "total": {"USD": self.total_usd, "BTC": self.total_btc},
+        }
+
+    def fetch_ticker(self, symbol):
+        return {"last": 50000.0}
+
+    def market(self, symbol):
+        return {
+            "id": "BTCUSD",
+            "limits": {"cost": {"min": 1.0}, "amount": {"min": 0.00001}},
+        }
+
+    def price_to_precision(self, symbol, price):
+        return f"{float(price):.2f}"
+
+    def amount_to_precision(self, symbol, amount):
+        return f"{float(amount):.8f}"
+
+    def request(self, *args):
+        self.requests.append(args)
+        return {}
+
+    def create_order(self, symbol, order_type, side, amount):
+        self.orders.append((symbol, order_type, side, amount))
+        return {"id": "test-order-1"}
+
+    def fetch_order(self, order_id, symbol):
+        _, _, side, amount = self.orders[-1]
+        amount = float(amount)
+        return {
+            "id": order_id,
+            "status": "closed",
+            "filled": amount,
+            "cost": amount * 50000.0,
+            "average": 50000.0,
+        }
+
+
+class LiveExecutionTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.state_path = Path(self.temp.name) / "live_state.json"
+        self.env = patch.dict(os.environ, {
+            "LIVE_TRADING": "true",
+            "MAX_POSITION_USD": "5",
+            "MAX_TOTAL_EXPOSURE_USD": "25",
+            "DAILY_LOSS_LIMIT_USD": "10",
+            "LIVE_STATE_PATH": str(self.state_path),
+        })
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.addCleanup(self.temp.cleanup)
+        live_execution.STATE = self.state_path
+
+    def write_state(self, data):
+        self.state_path.write_text(json.dumps(data))
+
+    def read_state(self):
+        return json.loads(self.state_path.read_text())
+
+    def test_configured_order_cap_never_exceeds_hard_cap(self):
+        with patch.dict(os.environ, {"MAX_POSITION_USD": "500"}):
+            self.assertEqual(live_execution._configured_cap("MAX_POSITION_USD", 5.0), 5.0)
+
+    def test_permission_test_uses_non_executing_buy_from_usd(self):
+        exchange = FakeExchange(free_usd=25.0, free_btc=0.0)
+        self.assertTrue(live_execution.validate_trade_permission(exchange))
+        self.assertEqual(len(exchange.requests), 1)
+        params = exchange.requests[0][3]
+        self.assertEqual(params["side"], "BUY")
+        self.assertEqual(params["symbol"], "BTCUSD")
+        self.assertEqual(exchange.orders, [])
+
+    def test_sell_is_blocked_without_bot_owned_inventory(self):
+        self.write_state({"day": "", "day_start_equity": None, "positions": {}, "pending_order": None})
+        exchange = FakeExchange(free_usd=25.0, free_btc=0.0005, total_usd=25.0, total_btc=0.0005)
+        live_execution.process_signal(exchange, "BTC/USD", "SELL", 50000.0)
+        self.assertEqual(exchange.orders, [])
+        self.assertIsNone(self.read_state()["pending_order"])
+
+    def test_sell_is_limited_to_recorded_bot_inventory(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        self.write_state({
+            "day": today,
+            "day_start_equity": 30.0,
+            "positions": {"BTC/USD": {"qty": 0.0001, "cost": 5.0, "entry_price": 50000.0}},
+            "pending_order": None,
+        })
+        exchange = FakeExchange(free_usd=25.0, free_btc=0.0005, total_usd=25.0, total_btc=0.0005)
+        live_execution.process_signal(exchange, "BTC/USD", "SELL", 50000.0)
+        self.assertEqual(len(exchange.orders), 1)
+        self.assertLessEqual(exchange.orders[0][3] * 50000.0, 5.0 + 1e-8)
+        self.assertNotIn("BTC/USD", self.read_state()["positions"])
+
+    def test_buy_respects_five_dollar_order_cap(self):
+        self.write_state({"day": "", "day_start_equity": None, "positions": {}, "pending_order": None})
+        exchange = FakeExchange(free_usd=100.0, free_btc=0.0, total_usd=100.0, total_btc=0.0)
+        live_execution.process_signal(exchange, "BTC/USD", "BUY", 50000.0)
+        self.assertEqual(len(exchange.orders), 1)
+        self.assertLessEqual(exchange.orders[0][3] * 50000.0, 5.0 + 1e-8)
+
+    def test_daily_loss_limit_blocks_new_buys(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        self.write_state({
+            "day": today,
+            "day_start_equity": 100.0,
+            "positions": {},
+            "pending_order": None,
+        })
+        exchange = FakeExchange(free_usd=80.0, free_btc=0.0, total_usd=80.0, total_btc=0.0)
+        live_execution.process_signal(exchange, "BTC/USD", "BUY", 50000.0)
+        self.assertEqual(exchange.orders, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
