@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>CryptoBot AI • Gráfico real 1 minuto</title>
+<title>CryptoBot AI • Dinheiro real • BTC/USD</title>
 <script src="https://unpkg.com/lightweight-charts@4.2.2/dist/lightweight-charts.standalone.production.js"></script>
 <style>
 :root{color-scheme:dark;--bg:#080d18;--panel:#111a2b;--line:#25334b;--muted:#91a2bb;--text:#edf3ff;--green:#20d69a;--red:#ff647a;--blue:#67a8ff}
@@ -9,11 +9,11 @@ main{max-width:1400px;margin:auto;padding:25px 20px 45px}.top{display:flex;justi
 .grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.card{background:linear-gradient(145deg,#141f33,#0e1727);border:1px solid var(--line);border-radius:15px;padding:16px;min-width:0}.label{color:var(--muted);font-size:12px;margin-bottom:9px}.value{font-size:23px;font-weight:750}.section{margin-top:16px}.section h2{font-size:15px;margin:0 0 13px}.markets{display:grid;grid-template-columns:1fr 1fr;gap:14px}.market-head{display:flex;justify-content:space-between;align-items:center}.ticker{font-weight:800;font-size:16px}.price{font-size:24px;font-weight:800;margin-top:12px}.signal{font-size:11px;font-weight:800;padding:6px 10px;border-radius:30px;background:#293449;color:#d5dfef}.BUY{background:#103b30;color:var(--green)}.SELL{background:#431e2a;color:var(--red)}.WAIT{background:#293449;color:#d5dfef}.chart{height:390px;margin-top:12px}.toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}.tag{padding:6px 9px;border:1px solid var(--line);border-radius:8px;color:var(--muted);font-size:11px}.activity{display:grid;gap:8px}.event{display:grid;grid-template-columns:90px 1fr auto;gap:10px;align-items:center;padding:10px;border:1px solid var(--line);border-radius:10px;background:#0d1626}.eventtime,.eventmeta{font-size:11px;color:var(--muted)}.eventmsg{font-size:12px}.tfgrid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}.tf{background:#0d1626;border:1px solid var(--line);border-radius:9px;padding:10px}.tf b{display:block;font-size:12px}.empty{color:var(--muted);padding:12px 0}.foot{margin-top:18px;color:var(--muted);font-size:11px;line-height:1.6}
 @media(max-width:850px){.markets{grid-template-columns:1fr}.grid{grid-template-columns:repeat(2,1fr)}.tfgrid{grid-template-columns:repeat(2,1fr)}.chart{height:320px}}@media(max-width:560px){main{padding:17px 12px}.event{grid-template-columns:1fr}.chart{height:280px}}
 </style></head><body><main>
-<header class="top"><div><h1>CryptoBot AI</h1><div class="sub">Gráficos OHLCV reais • Binance.US • candles de 1 minuto</div></div><div style="display:flex;gap:8px;flex-wrap:wrap"><div class="status" id="tradingMode">MODO: PAPER</div><div class="status" id="tradeAuthorization">TRADING: —</div><div class="status" id="marketConnection">● CONECTANDO AO MERCADO…</div></div></header>
+ document.getElementById('tradingMode').textContent='MODO: DINHEIRO REAL';
 <section class="grid">
-<div class="card"><div class="label" id="balanceLabel">Saldo virtual</div><div class="value" id="balance">$—</div></div>
-<div class="card"><div class="label" id="pnlLabel">Resultado diário simulado</div><div class="value" id="pnl">$—</div></div>
-<div class="card"><div class="label" id="positionsLabel">Posições simuladas</div><div class="value" id="positions">—</div></div>
+ document.getElementById('balanceLabel').textContent='Saldo real: consulte Binance.US';
+<div class="card"><div class="label" id="pnlLabel">Resultado diário real</div><div class="value" id="pnl">$—</div></div>
+<div class="card"><div class="label" id="positionsLabel">Posições reais do robô</div><div class="value" id="positions">—</div></div>
 <div class="card"><div class="label">Última atualização</div><div class="value" id="updated" style="font-size:16px">Aguardando</div></div>
 </section>
 <section class="section"><h2>Gráficos reais do mercado — 1 minuto</h2><div class="markets">
@@ -22,10 +22,10 @@ main{max-width:1400px;margin:auto;padding:25px 20px 45px}.top{display:flex;justi
 </div></section>
 
 <section class="section card"><h2>Por que o robô decidiu?</h2><div id="signalDetails" class="markets"><div class="empty">Aguardando análise...</div></div></section>
-<section class="section card"><h2>Desempenho dos padrões — operações simuladas encerradas</h2><div id="patternStats" class="activity"><div class="empty">Ainda não há operações encerradas suficientes para avaliar padrões.</div></div></section>
+<section class="section card"><h2>Auditoria de operações reais</h2><div id="patternStats" class="activity"><div class="empty">Ainda não há operações encerradas suficientes para avaliar padrões.</div></div></section>
 <section class="section card"><h2>Atividade recente</h2><div id="activity" class="activity"><div class="empty">Aguardando eventos...</div></div></section>
 <div id="workerStatus" hidden></div><div id="timeframeDetails" hidden></div>
-<div class="foot" id="modeFoot">Os candles, preços e volumes vêm dos dados públicos da Binance.US. Nenhuma ordem real é enviada enquanto o modo estiver PAPER.</div>
+<div class="foot" id="modeFoot">CryptoBot AI é REAL-MONEY-ONLY para BTC/USD. Nenhuma ordem é enviada até autenticação Spot Trading e proteções de risco serem validadas.</div>
 </main>
 <script>
 const fmt=n=>Number(n||0).toLocaleString('en-US',{style:'currency',currency:'USD',maximumFractionDigits:2});
@@ -79,20 +79,19 @@ function connectMarketStream(){
 }
 connectMarketStream();
 function render(d){
- const p=d.paper||{},live=d.live||{},worker=d.worker||{},isLive=d.mode==='LIVE CONFIGURED';
- document.getElementById('tradingMode').textContent=isLive?'MODO: LIVE CONFIGURADO':'MODO: PAPER';
- document.getElementById('balanceLabel').textContent=isLive?'Saldo real: consulte Binance.US':'Saldo virtual';
- document.getElementById('pnlLabel').textContent=isLive?'Resultado real: não calculado aqui':'Resultado diário simulado';
- document.getElementById('positionsLabel').textContent=isLive?'Posições reais rastreadas':'Posições simuladas';
- document.getElementById('balance').textContent=isLive?'—':fmt(p.balance);
- const pnl=Number(p.daily_pnl||0),pe=document.getElementById('pnl');
- pe.textContent=isLive?'—':fmt(pnl);pe.style.color=isLive?'#edf3ff':(pnl>=0?'#20d69a':'#ff647a');
- document.getElementById('positions').textContent=Object.keys(isLive?(live.positions||{}):(p.positions||{})).length;
+ const live=d.live||{},worker=d.worker||{},isLive=String(d.mode||'').startsWith('LIVE MONEY ONLY');
+ document.getElementById('tradingMode').textContent='MODO: DINHEIRO REAL';
+ document.getElementById('balanceLabel').textContent='Saldo real: consulte Binance.US';
+ document.getElementById('pnlLabel').textContent='Resultado diário real';
+ document.getElementById('positionsLabel').textContent='Posições reais rastreadas';
+ document.getElementById('balance').textContent='Consulte Binance.US';
+ const pe=document.getElementById('pnl'); pe.textContent='—'; pe.style.color='#edf3ff';
+ document.getElementById('positions').textContent=Object.keys(live.positions||{}).length;
  document.getElementById('updated').textContent=d.updated_at?new Date(d.updated_at).toLocaleTimeString():'Aguardando';
  document.getElementById('workerStatus').textContent='Worker '+(worker.running?'online':'offline')+(worker.error?' • '+worker.error:'');
- document.getElementById('modeFoot').textContent=isLive
-  ? (worker.running && worker.trading_authorized?'Modo LIVE: worker ativo e permissão Spot Trading validada. Confirme saldo e ordens na Binance.US.':worker.running?'Worker ativo em modo de monitoramento, mas a Binance.US ainda não autorizou Spot Trading. Nenhuma ordem real será enviada.':'Modo LIVE configurado, mas o worker está parado. Nenhuma ordem está sendo executada.')
-  : 'Modo PAPER: o robô usa saldo virtual e não envia ordens reais. Os candles e preços vêm dos dados públicos da Binance.US.';
+ document.getElementById('modeFoot').textContent=worker.running && worker.trading_authorized
+  ? 'Modo DINHEIRO REAL: autorização Spot Trading validada. Confira execuções e saldo diretamente na Binance.US.'
+  : 'Modo DINHEIRO REAL: worker ou autorização está bloqueado. Nenhuma ordem será enviada até a validação passar. ' + esc(worker.error || worker.trading_authorization_error || 'Verifique as configurações do Railway e Binance.US.');
  for(const [sym,key] of [['BTC/USD','BTC'],['ETH/USD','ETH']]){
   const s=d.signals?.[sym],el=document.getElementById(key.toLowerCase()+'Signal'),price=d.prices?.[sym];
   document.getElementById(key.toLowerCase()+'Price').textContent=price?fmt(price):'$—';el.textContent=s?.signal||'—';el.className='signal '+(s?.signal||'');
@@ -125,10 +124,10 @@ function render(d){
  const details=Object.entries(d.signals||{}).map(([sym,s])=>'<div class="tf"><b>'+esc(sym)+' • <span class="signal '+esc(s.signal)+'">'+esc(s.signal)+'</span></b><div class="eventmsg">'+esc(s.reason||'Sem explicação disponível')+'</div><div class="eventmeta">Padrões: '+esc((s.detected_patterns||[]).join(', ')||'nenhum')+'</div><div class="eventmeta">Estrutura: '+esc(s.market_structure?.trend||s.market_structure?.description||'em observação')+'</div><div class="eventmeta">Suporte: '+fmt(s.support_zone)+' • Resistência: '+fmt(s.resistance_zone)+'</div></div>').join('');
  document.getElementById('signalDetails').innerHTML=details||'<div class="empty">Aguardando sinais...</div>';
  const stats=d.pattern_performance||[];
- document.getElementById('patternStats').innerHTML=stats.length?'<div class="event"><b>Padrão</b><b>Operações / acerto</b><b>Resultado</b></div>'+stats.map(x=>'<div class="event"><div class="eventmsg">'+esc(x.pattern)+'</div><div class="eventmeta">'+x.trades+' operações • '+x.win_rate+'% positivas ('+x.wins+' ganhos / '+x.losses+' perdas)</div><b style="color:'+(x.realized_pnl>=0?'#20d69a':'#ff647a')+'">'+fmt(x.realized_pnl)+'</b></div>').join(''):'<div class="empty">Ainda não há operações simuladas encerradas com atribuição de padrão. Os resultados aparecerão conforme o robô concluir compras e vendas simuladas.</div>';
+ document.getElementById('patternStats').innerHTML=stats.length?'<div class="event"><b>Padrão</b><b>Operações / acerto</b><b>Resultado</b></div>'+stats.map(x=>'<div class="event"><div class="eventmsg">'+esc(x.pattern)+'</div><div class="eventmeta">'+x.trades+' operações • '+x.win_rate+'% positivas ('+x.wins+' ganhos / '+x.losses+' perdas)</div><b style="color:'+(x.realized_pnl>=0?'#20d69a':'#ff647a')+'">'+fmt(x.realized_pnl)+'</b></div>').join(''):'<div class="empty">O painel não apresenta estatísticas de execução aqui. Consulte as ordens e execuções reais na Binance.US.</div>';
  const w=d.worker||{};
  const auth=document.getElementById('tradeAuthorization');
- if(auth){auth.textContent=isLive?(w.trading_authorized?'TRADING: AUTORIZADO':'TRADING: BLOQUEADO'): 'TRADING: PAPER';auth.style.color=isLive?(w.trading_authorized?'#20d69a':'#ff647a'):'#91a2bb';}
+ if(auth){auth.textContent=w.trading_authorized?'TRADING: AUTORIZADO':'TRADING: BLOQUEADO';auth.style.color=isLive?(w.trading_authorized?'#20d69a':'#ff647a'):'#91a2bb';}
  document.getElementById('workerStatus').textContent='Worker '+(w.running?'online':'offline')+' • trading '+(w.trading_authorized?'autorizado':'bloqueado')+' • símbolos '+(w.symbols||[]).join(', ')+' • análise multi-período '+(w.timeframes||[]).join(' / ');
  const events=(d.events||[]).slice().reverse();document.getElementById('activity').innerHTML=events.length?events.slice(0,18).map(e=>'<div class="event"><div class="eventtime">'+(e.time?new Date(e.time).toLocaleTimeString():'—')+'<br>'+e.symbol+'</div><div><div class="eventmsg">'+(e.message||'Análise do robô')+'</div><div class="eventmeta">Preço '+fmt(e.price)+' • score '+(e.score??'—')+'</div></div><span class="signal '+(e.signal||'WAIT')+'">'+(e.signal||e.type||'EVENTO')+'</span></div>').join(''):'<div class="empty">Nenhuma análise registrada ainda.</div>';
  const latest=events.find(e=>e.type==='analysis'&&e.timeframes),tf=latest?.timeframes||{};document.getElementById('timeframeDetails').innerHTML=Object.keys(tf).length?Object.entries(tf).map(([k,v])=>'<div class="tf"><b>'+k+' • score '+v.score+'</b><span class="muted">'+(v.pattern||'Leitura de candles')+'</span></div>').join(''):'<div class="empty">Aguardando análise por período.</div>';

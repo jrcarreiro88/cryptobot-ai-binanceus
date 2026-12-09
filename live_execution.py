@@ -1,9 +1,10 @@
 """Guarded live execution for Binance.US Spot BTC/USD.
 
 Hard limits are enforced in this module, not just in configuration:
-- no order may exceed USD 50;
+- no order may exceed USD 5;
 - aggregate BTC exposure may not exceed USD 25;
-- sells are limited to USD 50 per order and only BTC/USD is supported.
+- daily realized + unrealized loss is capped at USD 10;
+- sells only reduce a BTC/USD position previously opened and tracked by this bot.
 Pending or ambiguous orders block subsequent orders pending manual reconciliation.
 """
 import json
@@ -14,9 +15,9 @@ from pathlib import Path
 
 log = logging.getLogger("cryptobot.live")
 STATE = Path(os.getenv("LIVE_STATE_PATH", "/data/live_state.json"))
-HARD_MAX_ORDER_USD = 50.00
+HARD_MAX_ORDER_USD = 5.00
 HARD_MAX_EXPOSURE_USD = 25.00
-DAILY_LOSS_FRACTION = 0.02
+HARD_DAILY_LOSS_LIMIT_USD = 10.00
 
 
 def _configured_cap(name, hard_cap):
@@ -103,29 +104,35 @@ def _equity_usd(exchange, balance, price):
 
 
 def validate_trade_permission(exchange):
-    """Validate TRADE permission with a non-executing test order sized from available BTC."""
+    """Validate Spot TRADE permission with a small non-executing test BUY order."""
     symbol = "BTC/USD"
-    balance = _balance(exchange)
-    free_btc = float((balance.get("free") or {}).get("BTC") or 0)
     ticker = exchange.fetch_ticker(symbol)
-    price = float(ticker.get("last") or 0)
-    if price <= 0 or free_btc <= 0:
-        log.warning("TRADE permission test skipped: no free BTC or market price; worker will keep monitoring.")
+    price = float(ticker.get("ask") or ticker.get("last") or 0)
+    if price <= 0:
+        log.warning("TRADE permission test skipped: invalid BTC/USD price.")
         return False
+
     market = exchange.market(symbol)
     limits = market.get("limits") or {}
     min_cost = float(((limits.get("cost") or {}).get("min")) or 1.0)
-    # Use the full available BTC for this test endpoint only. Binance's test-order
-    # endpoint validates the order but never matches or executes it.
-    amount = float(exchange.amount_to_precision(symbol, free_btc))
-    limit_price = float(exchange.price_to_precision(symbol, price))
-    if amount <= 0 or amount * limit_price + 1e-8 < min_cost:
-        log.warning(
-            "TRADE permission test skipped: available BTC value %.2f is below exchange minimum %.2f; "
-            "worker will keep monitoring but cannot submit a smaller valid order.",
-            amount * limit_price, min_cost
+    test_value = max(min_cost * 1.10, min_cost + 0.05)
+    if test_value > HARD_MAX_ORDER_USD:
+        log.error(
+            "TRADE permission test skipped: exchange minimum %.2f exceeds USD %.2f cap.",
+            min_cost, HARD_MAX_ORDER_USD
         )
         return False
+
+    limit_price = float(exchange.price_to_precision(symbol, price))
+    amount = float(exchange.amount_to_precision(symbol, (test_value * 1.01) / limit_price))
+    notional = amount * limit_price
+    if amount <= 0 or notional + 1e-8 < min_cost or notional > HARD_MAX_ORDER_USD + 1e-8:
+        log.warning(
+            "TRADE permission test skipped: rounded notional %.4f violates exchange minimum or USD 5 cap.",
+            notional
+        )
+        return False
+
     try:
         market_id = market.get("id") or symbol.replace("/", "")
         exchange.request(
@@ -134,7 +141,7 @@ def validate_trade_permission(exchange):
             "POST",
             {
                 "symbol": market_id,
-                "side": "SELL",
+                "side": "BUY",
                 "type": "LIMIT",
                 "timeInForce": "GTC",
                 "quantity": amount,
@@ -142,15 +149,19 @@ def validate_trade_permission(exchange):
             },
         )
     except Exception as exc:
-        log.error("Binance.US TRADE permission test failed (no order was placed): %s", exc)
+        log.error(
+            "Binance.US TRADE permission test failed (test endpoint only; no real order was sent): %s",
+            exc
+        )
         raise RuntimeError(
             "Binance.US rejected the non-executing test order. No real order was submitted; "
-            "check the API key's Spot Trading permission and the Railway egress IP allowlist."
+            "check Spot Trading permission and Railway egress IP allowlisting."
         ) from exc
+
     log.info(
         "Binance.US TRADE permission test PASSED using /api/v3/order/test; "
-        "test only, no BTC was sold. qty=%.10f price=%.2f",
-        amount, limit_price
+        "test notional=%.2f. No real order was placed.",
+        notional
     )
     return True
 
@@ -225,7 +236,7 @@ def process_signal(exchange, symbol, signal, reference_price):
     if baseline <= 0:
         raise RuntimeError("Could not establish positive daily equity baseline.")
     daily_pnl = equity - baseline
-    daily_loss_limit = baseline * DAILY_LOSS_FRACTION
+    daily_loss_limit = _configured_cap("DAILY_LOSS_LIMIT_USD", HARD_DAILY_LOSS_LIMIT_USD)
     loss_stop = daily_pnl <= -daily_loss_limit
     exposure = _btc_exposure_usd(exchange, balance, price)
     log.info(
@@ -255,10 +266,13 @@ def process_signal(exchange, symbol, signal, reference_price):
                 spend, min_cost, free_usd, exposure, max_exposure
             )
             return
-        amount = float(exchange.amount_to_precision(symbol, spend / price))
+        # Reserve a 1% cushion for estimated fees/price movement so the submitted
+        # market quantity is below the user's USD 5 all-in cap.
+        amount = float(exchange.amount_to_precision(symbol, spend / (price * 1.01)))
         estimated_cost = amount * price
-        if amount <= 0 or estimated_cost > max_order + 1e-8 or exposure + estimated_cost > max_exposure + 1e-8:
-            log.warning("LIVE BLOCK BUY: rounded order would exceed a hard risk cap.")
+        estimated_all_in = estimated_cost * 1.01
+        if amount <= 0 or estimated_all_in > max_order + 1e-8 or exposure + estimated_cost > max_exposure + 1e-8:
+            log.warning("LIVE BLOCK BUY: rounded order plus fee cushion would exceed a hard risk cap.")
             return
         if estimated_cost + 1e-8 < min_cost:
             log.info("LIVE BLOCK BUY: rounded quantity is below exchange minimum.")
@@ -270,8 +284,8 @@ def process_signal(exchange, symbol, signal, reference_price):
         }
         _save(state)
         order, order_id, filled, cost = _submit_and_confirm(exchange, symbol, "buy", amount, price)
-        if cost > max_order + 0.02:
-            raise RuntimeError("Confirmed BUY cost exceeded the USD 50 hard cap; pending order retained.")
+        if cost > max_order + 1e-8:
+            raise RuntimeError("Confirmed BUY cost exceeded the USD 5 order cap; pending order retained.")
         state["positions"][symbol] = {
             "qty": filled, "cost": cost,
             "entry_price": float(order.get("average") or price),
@@ -283,13 +297,15 @@ def process_signal(exchange, symbol, signal, reference_price):
         return
 
     if signal == "SELL":
+        # Never liquidate pre-existing/manual BTC holdings. Only reduce a position
+        # that this bot opened and persisted in its own live state.
+        if not position:
+            log.info("LIVE HOLD SELL: no bot-managed BTC/USD position; account BTC was left untouched.")
+            return
         free_btc = float((balance.get("free") or {}).get("BTC") or 0)
-        # The user authorized using the available BTC balance; each sell order remains limited by the configured per-order cap and exchange minimum.
-        # A tracked bot position is reduced first; otherwise only a USD 5 slice
-        # of the user's free BTC is sold on a SELL signal.
-        sellable_btc = min(free_btc, max_order / price)
-        if position:
-            sellable_btc = min(sellable_btc, float(position.get("qty") or 0))
+        tracked_qty = max(0.0, float(position.get("qty") or 0))
+        # Keep a 1% cushion under the per-order cap for market-price movement.
+        sellable_btc = min(free_btc, tracked_qty, max_order / (price * 1.01))
         amount = float(exchange.amount_to_precision(symbol, sellable_btc))
         estimated_proceeds = amount * price
         if amount <= 0 or estimated_proceeds > max_order + 1e-8:
@@ -305,8 +321,8 @@ def process_signal(exchange, symbol, signal, reference_price):
         }
         _save(state)
         order, order_id, filled, proceeds = _submit_and_confirm(exchange, symbol, "sell", amount, price)
-        if proceeds > max_order + 0.02:
-            raise RuntimeError("Confirmed SELL proceeds exceeded the USD 50 hard cap; pending order retained.")
+        if proceeds > max_order + 1e-8:
+            raise RuntimeError("Confirmed SELL proceeds exceeded the USD 5 order cap; pending order retained.")
         if position:
             ratio = min(1.0, filled / max(float(position["qty"]), 1e-12))
             entry_cost = float(position.get("cost") or 0) * ratio
