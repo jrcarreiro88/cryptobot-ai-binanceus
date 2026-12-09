@@ -3,6 +3,7 @@ import logging
 import os
 import signal
 import time
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -364,6 +365,20 @@ def save_state(state):
     tmp.write_text(json.dumps(state, indent=2))
     tmp.replace(STATE_PATH)
 
+
+def log_public_egress_ip():
+    """Log the public IPv4 seen by external services, without exposing credentials."""
+    try:
+        with urllib.request.urlopen("https://api.ipify.org", timeout=5) as response:
+            ip = response.read(64).decode("ascii", errors="ignore").strip()
+        if ip and len(ip) <= 45:
+            log.info("Railway public egress IP observed by ipify: %s", ip)
+        else:
+            log.warning("Could not determine Railway public egress IP.")
+    except Exception as exc:
+        log.warning("Could not determine Railway public egress IP: %s", type(exc).__name__)
+
+
 def main():
     exchange_config = {
         "enableRateLimit": True,
@@ -385,11 +400,14 @@ def main():
             )
         exchange_config.update({"apiKey": api_key, "secret": api_secret})
     exchange = ccxt.binanceus(exchange_config)
+    if LIVE_TRADING:
+        log_public_egress_ip()
     exchange.load_markets()
     if LIVE_TRADING or VALIDATE_PRIVATE_API:
         live_execution.validate_private_connection(exchange)
     if LIVE_TRADING:
         live_execution.recover_known_auth_rejection()
+        live_execution.validate_trade_permission(exchange)
     log.info("Binance.US market connection ready; mode=%s",
              "LIVE TRADING" if LIVE_TRADING else ("PRIVATE API VALIDATED ONLY" if VALIDATE_PRIVATE_API else "PAPER ONLY"))
 
