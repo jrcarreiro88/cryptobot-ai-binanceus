@@ -159,37 +159,88 @@ def interpret_sequence(closed):
     }
 
 def analyze(candles):
-    # Ignore the currently forming candle.
+    # Candle-only price action: ignore the currently forming candle.
     closed = candles[:-1]
     if len(closed) < 60:
         return None
-    closes = [float(c[4]) for c in closed]
-    volumes = [float(c[5]) for c in closed]
-    fast, slow = ema(closes[-60:], 9), ema(closes[-60:], 21)
-    strength = rsi(closes)
+
     reading = candle_reading(closed[-1])
     sequence = interpret_sequence(closed)
-    pattern = reading["pattern"]
-    avg_volume = sum(volumes[-21:-1]) / 20
-    volume_ok = volumes[-1] > avg_volume
+    closes = [float(c[4]) for c in closed]
+    recent = closed[-5:]
+    prior = closed[-10:-5]
+    recent_move = closes[-1] - closes[-6]
+    prior_move = closes[-6] - closes[-11]
+    if recent_move > 0 and prior_move > 0:
+        structure = "movimento recente de alta"
+    elif recent_move < 0 and prior_move < 0:
+        structure = "movimento recente de baixa"
+    else:
+        structure = "movimento misto ou lateral"
+
+    # Only completed candle patterns contribute. A lone doji is not a trade.
     score = 0
-    if fast and slow and fast > slow: score += 1
-    if fast and slow and fast < slow: score -= 1
-    if strength is not None and 50 < strength < 70: score += 1
-    if strength is not None and 30 < strength < 50: score -= 1
-    if pattern in ("hammer", "inverted_hammer", "bullish", "engulfing_bullish"): score += 1
-    if pattern in ("shooting_star", "hanging_man", "bearish", "engulfing_bearish"): score -= 1
-    if sequence["sequence_pattern"] == "engolfo_de_alta": score += 1
-    if sequence["sequence_pattern"] == "engolfo_de_baixa": score -= 1
-    if volume_ok and score > 0: score += 1
-    if volume_ok and score < 0: score -= 1
-    return {"close": closes[-1], "ema9": fast, "ema21": slow, "rsi": strength,
-            "pattern": pattern, "candle_color": reading["color"],
-            "candle_meaning": reading["meaning"], "candle_shape": {
-                "body_ratio": reading["body_ratio"],
-                "upper_wick_ratio": reading["upper_wick_ratio"],
-                "lower_wick_ratio": reading["lower_wick_ratio"]},
-            "sequence": sequence, "volume_confirmed": volume_ok, "score": score}
+    pattern = sequence["sequence_pattern"]
+    if pattern == "engolfo_de_alta":
+        score += 2
+    elif pattern == "engolfo_de_baixa":
+        score -= 2
+
+    if reading["pattern"] in ("hammer", "inverted_hammer"):
+        if "suporte" in sequence["price_zone"] or "mínima recente" in sequence["price_zone"]:
+            score += 1
+    elif reading["pattern"] in ("shooting_star", "hanging_man"):
+        if "resistência" in sequence["price_zone"] or "máxima recente" in sequence["price_zone"]:
+            score -= 1
+
+    if "compradores prevalecendo" in sequence["dominance"] or "vantagem recente dos compradores" in sequence["dominance"]:
+        score += 1
+    elif "vendedores prevalecendo" in sequence["dominance"] or "vantagem recente dos vendedores" in sequence["dominance"]:
+        score -= 1
+
+    # Require candle-based follow-through before suggesting an entry.
+    prev_high = float(closed[-2][2])
+    prev_low = float(closed[-2][3])
+    last_close = float(closed[-1][4])
+    bullish_follow_through = last_close > prev_high
+    bearish_follow_through = last_close < prev_low
+    if bullish_follow_through:
+        score += 1
+    if bearish_follow_through:
+        score -= 1
+
+    if score >= 3:
+        candle_signal = "BUY"
+        decision_reason = "Pressão compradora e confirmação por fechamento acima da máxima do candle anterior."
+    elif score <= -3:
+        candle_signal = "SELL"
+        decision_reason = "Pressão vendedora e confirmação por fechamento abaixo da mínima do candle anterior."
+    else:
+        candle_signal = "WAIT"
+        decision_reason = "Os candles ainda não confirmam uma entrada; aguardar nova reação."
+
+    return {
+        "close": last_close,
+        "ema9": None,
+        "ema21": None,
+        "rsi": None,
+        "pattern": reading["pattern"],
+        "candle_color": reading["color"],
+        "candle_meaning": reading["meaning"],
+        "candle_shape": {
+            "body_ratio": reading["body_ratio"],
+            "upper_wick_ratio": reading["upper_wick_ratio"],
+            "lower_wick_ratio": reading["lower_wick_ratio"]
+        },
+        "sequence": sequence,
+        "market_structure": structure,
+        "bullish_follow_through": bullish_follow_through,
+        "bearish_follow_through": bearish_follow_through,
+        "volume_confirmed": None,
+        "score": score,
+        "candle_signal": candle_signal,
+        "decision_reason": decision_reason
+    }
 
 def load_state():
     try:
