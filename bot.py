@@ -370,10 +370,19 @@ def main():
         "options": {"defaultType": "spot", "fetchCurrencies": False},
     }
     if LIVE_TRADING or VALIDATE_PRIVATE_API:
-        api_key = os.getenv("BINANCE_API_KEY", "")
-        api_secret = os.getenv("BINANCE_API_SECRET", "")
+        # Binance.US system-generated Exchange API keys are 64 characters.
+        # Strip accidental whitespace/newlines but never log the credential itself.
+        api_key = os.getenv("BINANCE_API_KEY", "").strip()
+        api_secret = os.getenv("BINANCE_API_SECRET", "").strip()
         if not api_key or not api_secret:
-            raise RuntimeError("Private Binance.US API credentials are missing.")
+            raise RuntimeError("Private Binance.US credentials are missing. Set a system-generated Exchange API key and its secret in Railway.")
+        if len(api_key) != 64:
+            raise RuntimeError(
+                "Binance.US API key has an invalid length after trimming "
+                f"(got {len(api_key)} characters; expected 64 for a system-generated Exchange API key). "
+                "Create a new system-generated key in Binance.US API Management and update Railway. "
+                "Never paste the key into chat or logs."
+            )
         exchange_config.update({"apiKey": api_key, "secret": api_secret})
     exchange = ccxt.binanceus(exchange_config)
     exchange.load_markets()
@@ -383,8 +392,8 @@ def main():
              "LIVE TRADING" if LIVE_TRADING else ("PRIVATE API VALIDATED ONLY" if VALIDATE_PRIVATE_API else "PAPER ONLY"))
 
     state = load_state()
-    log.info("CryptoBot paper worker started | exchange=Binance.US | symbols=%s | timeframes=%s | virtual_balance=$%.2f | live_orders=DISABLED",
-             SYMBOLS, TIMEFRAMES, state["balance"])
+    log.info("CryptoBot worker started | exchange=Binance.US | mode=%s | symbols=%s | timeframes=%s",
+             "LIVE" if LIVE_TRADING else "PAPER", SYMBOLS, TIMEFRAMES)
     while running:
         today = datetime.now(timezone.utc).date().isoformat()
         if state.get("day") != today:
