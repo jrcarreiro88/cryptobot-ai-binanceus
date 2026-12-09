@@ -57,18 +57,106 @@ def rsi(closes, period=14):
         return 100.0
     return 100 - (100 / (1 + gains / losses))
 
-def candle_pattern(c):
-    o, h, low, close = c[1], c[2], c[3], c[4]
+def candle_reading(c):
+    """Interpret one completed OHLCV candle in plain trading-language terms."""
+    o, h, low, close = map(float, (c[1], c[2], c[3], c[4]))
     body = abs(close - o)
     span = max(h - low, 1e-12)
-    upper, lower = h - max(o, close), min(o, close) - low
-    if body / span < 0.1:
-        return "doji"
-    if lower > body * 2 and upper < body:
-        return "hammer"
-    if upper > body * 2 and lower < body:
-        return "shooting_star"
-    return "bullish" if close > o else "bearish"
+    upper = h - max(o, close)
+    lower = min(o, close) - low
+    body_ratio = body / span
+
+    if body_ratio < 0.10:
+        pattern = "doji"
+        meaning = "Indecisão: abertura e fechamento ficaram muito próximos."
+    elif lower >= max(body * 2, span * 0.2):
+        pattern = "hammer" if close >= o else "hanging_man"
+        meaning = "Pavio inferior longo: o preço caiu e foi recuperado antes do fechamento."
+    elif upper >= max(body * 2, span * 0.2):
+        pattern = "shooting_star" if close <= o else "inverted_hammer"
+        meaning = "Pavio superior longo: o preço subiu e recuou antes do fechamento."
+    elif close > o:
+        pattern = "bullish"
+        meaning = "Candle comprador: fechou acima da abertura."
+    elif close < o:
+        pattern = "bearish"
+        meaning = "Candle vendedor: fechou abaixo da abertura."
+    else:
+        pattern = "doji"
+        meaning = "Indecisão: abertura e fechamento ficaram muito próximos."
+
+    if close > o:
+        color = "verde"
+    elif close < o:
+        color = "vermelho"
+    else:
+        color = "neutro"
+    return {"pattern": pattern, "color": color, "meaning": meaning,
+            "body_ratio": round(body_ratio, 3),
+            "upper_wick_ratio": round(upper / span, 3),
+            "lower_wick_ratio": round(lower / span, 3)}
+
+def candle_pattern(c):
+    return candle_reading(c)["pattern"]
+
+def interpret_sequence(closed):
+    """Describe the recent candle sequence without treating any pattern as certainty."""
+    recent = closed[-5:]
+    readings = [candle_reading(c) for c in recent]
+    bullish = sum(1 for c in recent if float(c[4]) > float(c[1]))
+    bearish = sum(1 for c in recent if float(c[4]) < float(c[1]))
+    first_close, last_close = float(recent[0][4]), float(recent[-1][4])
+    if bullish >= 4 and last_close > first_close:
+        dominance = "compradores prevalecendo na sequência recente"
+    elif bearish >= 4 and last_close < first_close:
+        dominance = "vendedores prevalecendo na sequência recente"
+    elif bullish > bearish and last_close > first_close:
+        dominance = "vantagem recente dos compradores, ainda sem domínio absoluto"
+    elif bearish > bullish and last_close < first_close:
+        dominance = "vantagem recente dos vendedores, ainda sem domínio absoluto"
+    else:
+        dominance = "disputa equilibrada ou consolidação"
+
+    latest = readings[-1]
+    patterns = []
+    if len(closed) >= 2:
+        prev, cur = closed[-2], closed[-1]
+        prev_o, prev_c = float(prev[1]), float(prev[4])
+        cur_o, cur_c = float(cur[1]), float(cur[4])
+        if prev_c < prev_o and cur_c > cur_o and cur_o <= prev_c and cur_c >= prev_o:
+            patterns.append("engolfo_de_alta")
+        elif prev_c > prev_o and cur_c < cur_o and cur_o >= prev_c and cur_c <= prev_o:
+            patterns.append("engolfo_de_baixa")
+
+    if patterns == ["engolfo_de_alta"]:
+        pattern_meaning = "Engolfo de alta: o corpo comprador envolveu o corpo vendedor anterior; possível pressão compradora."
+    elif patterns == ["engolfo_de_baixa"]:
+        pattern_meaning = "Engolfo de baixa: o corpo vendedor envolveu o corpo comprador anterior; possível pressão vendedora."
+    else:
+        pattern_meaning = latest["meaning"]
+
+    # Recent range is a contextual zone, not a guaranteed support/resistance level.
+    recent_lows = [float(c[3]) for c in closed[-20:]]
+    recent_highs = [float(c[2]) for c in closed[-20:]]
+    low_zone, high_zone = min(recent_lows), max(recent_highs)
+    last_close = float(closed[-1][4])
+    near_support = abs(last_close - low_zone) / max(last_close, 1e-12) < 0.003
+    near_resistance = abs(high_zone - last_close) / max(last_close, 1e-12) < 0.003
+    if near_support:
+        zone = "preço próximo da mínima recente; possível zona de suporte a confirmar"
+    elif near_resistance:
+        zone = "preço próximo da máxima recente; possível zona de resistência a confirmar"
+    else:
+        zone = "preço entre as extremidades da faixa recente; sem teste claro de suporte/resistência"
+
+    return {
+        "recent_candle_readings": readings,
+        "dominance": dominance,
+        "sequence_pattern": patterns[0] if patterns else "none",
+        "sequence_meaning": pattern_meaning,
+        "price_zone": zone,
+        "possible_scenario": "continuação ou reversão ainda precisa de confirmação; aguardar novos candles fechados"
+    }
 
 def analyze(candles):
     # Ignore the currently forming candle.
@@ -79,7 +167,9 @@ def analyze(candles):
     volumes = [float(c[5]) for c in closed]
     fast, slow = ema(closes[-60:], 9), ema(closes[-60:], 21)
     strength = rsi(closes)
-    pattern = candle_pattern(closed[-1])
+    reading = candle_reading(closed[-1])
+    sequence = interpret_sequence(closed)
+    pattern = reading["pattern"]
     avg_volume = sum(volumes[-21:-1]) / 20
     volume_ok = volumes[-1] > avg_volume
     score = 0
@@ -87,12 +177,19 @@ def analyze(candles):
     if fast and slow and fast < slow: score -= 1
     if strength is not None and 50 < strength < 70: score += 1
     if strength is not None and 30 < strength < 50: score -= 1
-    if pattern in ("hammer", "bullish"): score += 1
-    if pattern in ("shooting_star", "bearish"): score -= 1
+    if pattern in ("hammer", "inverted_hammer", "bullish", "engulfing_bullish"): score += 1
+    if pattern in ("shooting_star", "hanging_man", "bearish", "engulfing_bearish"): score -= 1
+    if sequence["sequence_pattern"] == "engolfo_de_alta": score += 1
+    if sequence["sequence_pattern"] == "engolfo_de_baixa": score -= 1
     if volume_ok and score > 0: score += 1
     if volume_ok and score < 0: score -= 1
     return {"close": closes[-1], "ema9": fast, "ema21": slow, "rsi": strength,
-            "pattern": pattern, "volume_confirmed": volume_ok, "score": score}
+            "pattern": pattern, "candle_color": reading["color"],
+            "candle_meaning": reading["meaning"], "candle_shape": {
+                "body_ratio": reading["body_ratio"],
+                "upper_wick_ratio": reading["upper_wick_ratio"],
+                "lower_wick_ratio": reading["lower_wick_ratio"]},
+            "sequence": sequence, "volume_confirmed": volume_ok, "score": score}
 
 def load_state():
     try:
