@@ -270,39 +270,51 @@ def analyze(candles):
     elif "vendedores prevalecendo" in sequence["dominance"] or "vantagem recente dos vendedores" in sequence["dominance"]:
         score -= 1
 
-    # Require candle-based follow-through before suggesting an entry.
-    prev_high = float(closed[-2][2])
-    prev_low = float(closed[-2][3])
+    # Match the user's Pine Script: EMA 9/21 crossover + RSI(7), confirmed candle only.
     last_close = float(closed[-1][4])
-    bullish_follow_through = last_close > prev_high
-    bearish_follow_through = last_close < prev_low
-    if bullish_follow_through:
-        score += 1
-    if bearish_follow_through:
-        score -= 1
+    ema_fast_series = []
+    ema_slow_series = []
+    alpha_fast, alpha_slow = 2 / 10, 2 / 22
+    fast_value = slow_value = closes[0]
+    for value in closes:
+        fast_value = alpha_fast * value + (1 - alpha_fast) * fast_value
+        slow_value = alpha_slow * value + (1 - alpha_slow) * slow_value
+        ema_fast_series.append(fast_value)
+        ema_slow_series.append(slow_value)
 
-    if score >= 3 and bullish_follow_through and not bear_hits:
+    # TradingView ta.rsi uses Wilder's RMA smoothing.
+    changes = [closes[i] - closes[i - 1] for i in range(1, len(closes))]
+    gains = [max(change, 0.0) for change in changes]
+    losses = [max(-change, 0.0) for change in changes]
+    avg_gain = sum(gains[:7]) / 7
+    avg_loss = sum(losses[:7]) / 7
+    rsi_series = [None] * 7
+    rsi_series.append(100.0 if avg_loss == 0 else 100 - 100 / (1 + avg_gain / avg_loss))
+    for i in range(7, len(gains)):
+        avg_gain = (avg_gain * 6 + gains[i]) / 7
+        avg_loss = (avg_loss * 6 + losses[i]) / 7
+        rsi_series.append(100.0 if avg_loss == 0 else 100 - 100 / (1 + avg_gain / avg_loss))
+    current_rsi = rsi_series[-1]
+    crossed_up = ema_fast_series[-2] <= ema_slow_series[-2] and ema_fast_series[-1] > ema_slow_series[-1]
+    crossed_down = ema_fast_series[-2] >= ema_slow_series[-2] and ema_fast_series[-1] < ema_slow_series[-1]
+    bullish_follow_through = last_close > float(closed[-2][4])
+    bearish_follow_through = last_close < float(closed[-2][4])
+
+    candle_signal = "WAIT"
+    if crossed_up and current_rsi > 50 and current_rsi < 75:
         candle_signal = "BUY"
-        decision_reason = "Padrões de alta (" + ", ".join(bull_hits) + "), sequência compradora e fechamento acima da máxima anterior."
-    elif score <= -3 and bearish_follow_through and not bull_hits:
+        decision_reason = f"EMA 9 cruzou acima da EMA 21 no fechamento; RSI(7)={current_rsi:.2f}, entre 50 e 75."
+    elif crossed_down and current_rsi < 50 and current_rsi > 25:
         candle_signal = "SELL"
-        decision_reason = "Padrões de baixa (" + ", ".join(bear_hits) + "), sequência vendedora e fechamento abaixo da mínima anterior."
+        decision_reason = f"EMA 9 cruzou abaixo da EMA 21 no fechamento; RSI(7)={current_rsi:.2f}, entre 25 e 50."
     else:
-        candle_signal = "WAIT"
-        if bull_hits and bear_hits:
-            decision_reason = "Há padrões de compra e venda conflitantes; aguardar confirmação."
-        elif bull_hits:
-            decision_reason = "Padrão(ões) de alta detectado(s), mas falta confirmação suficiente pelo fechamento."
-        elif bear_hits:
-            decision_reason = "Padrão(ões) de baixa detectado(s), mas falta confirmação suficiente pelo fechamento."
-        else:
-            decision_reason = "Os candles ainda não confirmam uma entrada; aguardar nova reação."
+        decision_reason = f"Sem cruzamento confirmado válido: EMA9={ema_fast_series[-1]:.8f}, EMA21={ema_slow_series[-1]:.8f}, RSI(7)={current_rsi:.2f}."
 
     return {
         "close": last_close,
-        "ema9": None,
-        "ema21": None,
-        "rsi": None,
+        "ema9": ema_fast_series[-1],
+        "ema21": ema_slow_series[-1],
+        "rsi": current_rsi,
         "pattern": reading["pattern"],
         "detected_patterns": detected_patterns,
         "bullish_patterns": bull_hits,
@@ -380,18 +392,15 @@ def main():
             usable = [v for v in results.values() if v]
             if not usable:
                 continue
-            # At least two timeframes must agree, including 15m, 1h or 4h.
+            # The requested Pine strategy is specifically M1; other timeframes remain context only.
             total = sum(v["score"] for v in usable)
             votes = {side: [tf for tf, v in results.items() if v and v["candle_signal"] == side]
                      for side in ("BUY", "SELL")}
-            higher = ("15m", "1h", "4h")
-            buy_confirmed = len(votes["BUY"]) >= 2 and any(tf in votes["BUY"] for tf in higher)
-            sell_confirmed = len(votes["SELL"]) >= 2 and any(tf in votes["SELL"] for tf in higher)
-            signal_name = "BUY" if buy_confirmed and not sell_confirmed else "SELL" if sell_confirmed and not buy_confirmed else "WAIT"
-            price = results.get("1m", usable[0])["close"]
-            reasons = [tf + ": " + v["decision_reason"] for tf, v in results.items() if v]
-            decision_reason = ("Confirmação entre períodos: " + ", ".join(votes[signal_name]) if signal_name != "WAIT"
-                               else "Sem confirmação alinhada em pelo menos dois períodos, incluindo 15m, 1h ou 4h. " + " | ".join(reasons))
+            one_minute = results.get("1m")
+            signal_name = one_minute["candle_signal"] if one_minute else "WAIT"
+            price = one_minute["close"] if one_minute else usable[0]["close"]
+            decision_reason = ("M1 — " + one_minute["decision_reason"] if one_minute
+                               else "Aguardando dados suficientes do gráfico M1.")
             log.info("%s signal=%s multi_tf_score=%s price=%.8f votes=%s",
                      symbol, signal_name, total, price, json.dumps(votes))
             record_event({"type": "analysis", "symbol": symbol, "signal": signal_name,
