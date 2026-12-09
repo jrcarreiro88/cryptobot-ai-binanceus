@@ -407,6 +407,11 @@ def main():
     exchange.load_markets()
     if LIVE_TRADING or VALIDATE_PRIVATE_API:
         live_execution.validate_private_connection(exchange)
+    if LIVE_TRADING:
+        # The user explicitly authorized one initial conversion of up to USD 5
+        # in existing BTC to seed the bot's USD balance. This is one-time and
+        # protected by durable pending/completed state in live_execution.py.
+        live_execution.ensure_bootstrap_funds(exchange)
     global LIVE_TRADE_PERMISSION_OK, LIVE_TRADE_PERMISSION_ERROR
     LIVE_TRADE_PERMISSION_OK = not LIVE_TRADING
     LIVE_TRADE_PERMISSION_ERROR = None
