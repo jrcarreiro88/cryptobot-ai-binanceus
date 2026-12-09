@@ -388,6 +388,8 @@ def main():
     exchange.load_markets()
     if LIVE_TRADING or VALIDATE_PRIVATE_API:
         live_execution.validate_private_connection(exchange)
+    if LIVE_TRADING:
+        live_execution.recover_known_auth_rejection()
     log.info("Binance.US market connection ready; mode=%s",
              "LIVE TRADING" if LIVE_TRADING else ("PRIVATE API VALIDATED ONLY" if VALIDATE_PRIVATE_API else "PAPER ONLY"))
 
