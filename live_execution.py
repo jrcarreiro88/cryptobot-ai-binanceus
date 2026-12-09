@@ -164,7 +164,28 @@ def validate_private_connection(exchange):
 
 
 def _submit_and_confirm(exchange, symbol, side, amount, price):
-    order = exchange.create_order(symbol, "market", side, amount)
+    try:
+        order = exchange.create_order(symbol, "market", side, amount)
+    except Exception as exc:
+        # Binance.US -2015 is an explicit HTTP 401 rejection before order acceptance.
+        # Clear only the exact matching pending intent; preserve all ambiguous failures.
+        message = str(exc)
+        if "-2015" in message and "Invalid API-key, IP, or permissions for action" in message:
+            try:
+                data = json.loads(STATE.read_text())
+                pending = data.get("pending_order") or {}
+                same_order = (
+                    pending.get("symbol") == symbol
+                    and pending.get("side") == side
+                    and abs(float(pending.get("amount") or 0) - float(amount)) <= 1e-12
+                )
+                if same_order:
+                    data["pending_order"] = None
+                    _save(data)
+                    log.error("Cleared pending %s %s intent after explicit Binance.US -2015 HTTP 401; exchange returned no order ID.", side.upper(), symbol)
+            except Exception:
+                log.exception("Could not safely clear pending intent after Binance.US -2015; manual reconciliation remains required.")
+        raise
     order_id = order.get("id")
     if order_id:
         order = exchange.fetch_order(order_id, symbol)
