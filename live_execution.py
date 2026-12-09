@@ -106,25 +106,28 @@ def validate_trade_permission(exchange):
     """Validate TRADE permission with a non-executing test order sized from available BTC."""
     symbol = "BTC/USD"
     balance = _balance(exchange)
-    free_btc = float((balance.get("free") or {}).get("BTC") or 0)
+    free_usd = float((balance.get("free") or {}).get("USD") or 0)
     ticker = exchange.fetch_ticker(symbol)
     price = float(ticker.get("last") or 0)
-    if price <= 0 or free_btc <= 0:
-        log.warning("TRADE permission test skipped: no free BTC or market price; worker will keep monitoring.")
+    if price <= 0 or free_usd <= 0:
+        log.warning("TRADE permission test skipped: no free USD or market price; worker will keep monitoring.")
         return False
     market = exchange.market(symbol)
     limits = market.get("limits") or {}
     min_cost = float(((limits.get("cost") or {}).get("min")) or 1.0)
-    # Use the full available BTC for this test endpoint only. Binance's test-order
-    # endpoint validates the order but never matches or executes it.
-    amount = float(exchange.amount_to_precision(symbol, free_btc))
-    limit_price = float(exchange.price_to_precision(symbol, price))
-    if amount <= 0 or amount * limit_price + 1e-8 < min_cost:
+    # Validate with a small BUY test sized from free USD. Binance's order/test
+    # endpoint validates TRADE permission but never matches or executes the order.
+    test_notional = min(5.00, free_usd)
+    if test_notional + 1e-8 < min_cost:
         log.warning(
-            "TRADE permission test skipped: available BTC value %.2f is below exchange minimum %.2f; "
-            "worker will keep monitoring but cannot submit a smaller valid order.",
-            amount * limit_price, min_cost
+            "TRADE permission test skipped: available USD %.2f is below exchange minimum %.2f.",
+            free_usd, min_cost
         )
+        return False
+    limit_price = float(exchange.price_to_precision(symbol, price))
+    amount = float(exchange.amount_to_precision(symbol, test_notional / limit_price))
+    if amount <= 0 or amount * limit_price + 1e-8 < min_cost:
+        log.warning("TRADE permission test skipped: rounded BUY quantity is below exchange minimum.")
         return False
     try:
         market_id = market.get("id") or symbol.replace("/", "")
@@ -134,7 +137,7 @@ def validate_trade_permission(exchange):
             "POST",
             {
                 "symbol": market_id,
-                "side": "SELL",
+                "side": "BUY",
                 "type": "LIMIT",
                 "timeInForce": "GTC",
                 "quantity": amount,
@@ -320,7 +323,7 @@ def process_signal(exchange, symbol, signal, reference_price):
         }
         _save(state)
         order, order_id, filled, proceeds = _submit_and_confirm(exchange, symbol, "sell", amount, price)
-        if proceeds > max_order + 0.02:
+        if proceeds > max_order + 1e-8:
             raise RuntimeError("Confirmed SELL proceeds exceeded the USD 5 hard cap; pending order retained.")
         if position:
             ratio = min(1.0, filled / max(float(position["qty"]), 1e-12))
