@@ -30,8 +30,12 @@ def stop(*_):
     global running
     running = False
 
-signal.signal(signal.SIGTERM, stop)
-signal.signal(signal.SIGINT, stop)
+try:
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+except ValueError:
+    # The dashboard launches this paper worker in a background thread.
+    pass
 
 def ema(values, period):
     if len(values) < period:
