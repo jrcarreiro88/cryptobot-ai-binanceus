@@ -11,11 +11,14 @@ import ccxt
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("cryptobot")
 
-# This worker is intentionally PAPER-ONLY. It never submits exchange orders.
-if os.getenv("LIVE_TRADING", "false").lower() == "true":
-    raise RuntimeError("Safety lock: LIVE_TRADING=true is unsupported by this paper worker.")
-if os.getenv("PAPER_TRADING", "true").lower() != "true":
-    raise RuntimeError("Set PAPER_TRADING=true. This build only supports simulation.")
+import live_execution
+
+LIVE_TRADING = os.getenv("LIVE_TRADING", "false").lower() == "true"
+VALIDATE_PRIVATE_API = os.getenv("VALIDATE_PRIVATE_API", "false").lower() == "true"
+if LIVE_TRADING and os.getenv("PAPER_TRADING", "false").lower() == "true":
+    raise RuntimeError("Set PAPER_TRADING=false when LIVE_TRADING=true.")
+if not LIVE_TRADING and os.getenv("PAPER_TRADING", "true").lower() != "true":
+    raise RuntimeError("Paper mode requires PAPER_TRADING=true.")
 
 SYMBOLS = [s.strip() for s in os.getenv("SYMBOLS", "BTC/USD,ETH/USD").split(",") if s.strip()]
 TIMEFRAMES = ("1m", "5m", "15m", "1h", "4h")
@@ -362,14 +365,22 @@ def save_state(state):
     tmp.replace(STATE_PATH)
 
 def main():
-    # This worker is paper-only and needs public market data only.
-    # Do not load or test private API credentials; no account access or orders are used.
-    exchange = ccxt.binanceus({
+    exchange_config = {
         "enableRateLimit": True,
         "options": {"defaultType": "spot", "fetchCurrencies": False},
-    })
+    }
+    if LIVE_TRADING or VALIDATE_PRIVATE_API:
+        api_key = os.getenv("BINANCE_API_KEY", "")
+        api_secret = os.getenv("BINANCE_API_SECRET", "")
+        if not api_key or not api_secret:
+            raise RuntimeError("Private Binance.US API credentials are missing.")
+        exchange_config.update({"apiKey": api_key, "secret": api_secret})
+    exchange = ccxt.binanceus(exchange_config)
     exchange.load_markets()
-    log.info("Binance.US public market-data connection ready; private API disabled (paper-only).")
+    if LIVE_TRADING or VALIDATE_PRIVATE_API:
+        live_execution.validate_private_connection(exchange)
+    log.info("Binance.US market connection ready; mode=%s",
+             "LIVE TRADING" if LIVE_TRADING else ("PRIVATE API VALIDATED ONLY" if VALIDATE_PRIVATE_API else "PAPER ONLY"))
 
     state = load_state()
     log.info("CryptoBot paper worker started | exchange=Binance.US | symbols=%s | timeframes=%s | virtual_balance=$%.2f | live_orders=DISABLED",
@@ -418,7 +429,10 @@ def main():
                           "support_zone": one_minute.get("support_zone") if one_minute else None,
                           "resistance_zone": one_minute.get("resistance_zone") if one_minute else None,
                           "message": "Análise por candles: " + signal_name + " — " + decision_reason})
-            # Paper-only bookkeeping. No live order functions are present.
+            if LIVE_TRADING:
+                live_execution.process_signal(exchange, symbol, signal_name, price)
+                continue
+            # Paper-only bookkeeping.
             pos = state["position"].get(symbol)
             if state["daily_pnl"] <= -DAILY_LOSS_LIMIT:
                 log.warning("Daily paper loss limit reached; no simulated entries today.")
