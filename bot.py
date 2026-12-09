@@ -270,18 +270,8 @@ def analyze(candles):
     elif "vendedores prevalecendo" in sequence["dominance"] or "vantagem recente dos vendedores" in sequence["dominance"]:
         score -= 1
 
-    # Match the user's Pine Script: EMA 9/21 crossover + RSI(7), confirmed candle only.
+    # Candle-only strategy: EMA crossover is not calculated or used.
     last_close = float(closed[-1][4])
-    ema_fast_series = []
-    ema_slow_series = []
-    alpha_fast, alpha_slow = 2 / 10, 2 / 22
-    fast_value = slow_value = closes[0]
-    for value in closes:
-        fast_value = alpha_fast * value + (1 - alpha_fast) * fast_value
-        slow_value = alpha_slow * value + (1 - alpha_slow) * slow_value
-        ema_fast_series.append(fast_value)
-        ema_slow_series.append(slow_value)
-
     # TradingView ta.rsi uses Wilder's RMA smoothing.
     changes = [closes[i] - closes[i - 1] for i in range(1, len(closes))]
     gains = [max(change, 0.0) for change in changes]
@@ -295,8 +285,6 @@ def analyze(candles):
         avg_loss = (avg_loss * 6 + losses[i]) / 7
         rsi_series.append(100.0 if avg_loss == 0 else 100 - 100 / (1 + avg_gain / avg_loss))
     current_rsi = rsi_series[-1]
-    crossed_up = ema_fast_series[-2] <= ema_slow_series[-2] and ema_fast_series[-1] > ema_slow_series[-1]
-    crossed_down = ema_fast_series[-2] >= ema_slow_series[-2] and ema_fast_series[-1] < ema_slow_series[-1]
     bullish_follow_through = last_close > float(closed[-2][4])
     bearish_follow_through = last_close < float(closed[-2][4])
 
@@ -324,8 +312,6 @@ def analyze(candles):
     return {
         "close": last_close,
         "candle_time": int(closed[-1][0] / 1000),
-        "ema9": ema_fast_series[-1],
-        "ema21": ema_slow_series[-1],
         "rsi": current_rsi,
         "pattern": reading["pattern"],
         "detected_patterns": detected_patterns,
