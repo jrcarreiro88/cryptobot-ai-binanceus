@@ -102,10 +102,29 @@ def save_state(state):
     tmp.replace(STATE_PATH)
 
 def main():
-    exchange = ccxt.binanceus({"enableRateLimit": True, "options": {"defaultType": "spot"}})
+    api_key = os.getenv("BINANCE_API_KEY", "").strip()
+    api_secret = os.getenv("BINANCE_API_SECRET", "").strip()
+    exchange_config = {"enableRateLimit": True, "options": {"defaultType": "spot"}}
+    if api_key and api_secret:
+        exchange_config.update({"apiKey": api_key, "secret": api_secret})
+    exchange = ccxt.binanceus(exchange_config)
     exchange.load_markets()
+
+    # Validate private API access without placing, editing, or cancelling any order.
+    if api_key and api_secret:
+        try:
+            account = exchange.fetch_balance()
+            asset_count = sum(1 for asset, amount in account.get("total", {}).items()
+                              if amount and float(amount) > 0)
+            log.info("Binance.US private API authentication PASSED; nonzero asset count=%d (amounts hidden)",
+                     asset_count)
+        except Exception as exc:
+            log.error("Binance.US private API authentication FAILED: %s", type(exc).__name__)
+    else:
+        log.warning("Binance.US API credentials not configured; public market-data mode only.")
+
     state = load_state()
-    log.info("CryptoBot paper worker started | exchange=Binance.US | symbols=%s | timeframes=%s | virtual_balance=$%.2f",
+    log.info("CryptoBot paper worker started | exchange=Binance.US | symbols=%s | timeframes=%s | virtual_balance=$%.2f | live_orders=DISABLED",
              SYMBOLS, TIMEFRAMES, state["balance"])
     while running:
         today = datetime.now(timezone.utc).date().isoformat()
