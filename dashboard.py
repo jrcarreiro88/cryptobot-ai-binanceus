@@ -56,38 +56,40 @@ def market_loop():
             try:
                 if symbol not in exchange.markets:
                     continue
-                symbol_candles = {}
+                # Real exchange OHLCV candles: one-minute interval, latest 120 bars.
+                candles = exchange.fetch_ohlcv(symbol, timeframe="1m", limit=120)
+                analysis = bot.analyze(candles)
+                if not analysis:
+                    continue
                 results = []
                 for tf in bot.TIMEFRAMES:
                     try:
-                        raw = exchange.fetch_ohlcv(symbol, timeframe=tf, limit=100)
-                        # Real OHLCV candles from Binance.US; timestamps are Unix seconds.
-                        symbol_candles[tf] = [
-                            {"time": int(c[0] / 1000), "open": float(c[1]), "high": float(c[2]),
-                             "low": float(c[3]), "close": float(c[4]), "volume": float(c[5])}
-                            for c in raw
-                        ]
-                        a = bot.analyze(raw)
+                        a = bot.analyze(exchange.fetch_ohlcv(symbol, timeframe=tf, limit=100))
                         if a:
                             results.append(a)
                     except Exception as exc:
                         log.warning("Dashboard %s %s: %s", symbol, tf, exc)
-                if not results:
-                    continue
                 score = sum(x["score"] for x in results)
                 signal = "BUY" if score >= 4 else "SELL" if score <= -4 else "WAIT"
-                price = float(results[0]["close"])
+                price = float(candles[-1][4])
+                candle_data = [
+                    {"time": int(c[0] // 1000), "open": float(c[1]), "high": float(c[2]),
+                     "low": float(c[3]), "close": float(c[4]), "volume": float(c[5])}
+                    for c in candles
+                ]
                 with LOCK:
                     DATA["prices"][symbol] = price
-                    DATA["candles"][symbol] = symbol_candles
-                    DATA["signals"][symbol] = {"signal": signal, "score": score, "rsi": results[0].get("rsi"),
-                                               "ema9": results[0].get("ema9"), "ema21": results[0].get("ema21")}
-                    DATA["history"].append({"time": datetime.now(timezone.utc).isoformat(), "symbol": symbol, "price": price})
+                    DATA["signals"][symbol] = {"signal": signal, "score": score,
+                        "rsi": analysis.get("rsi"), "ema9": analysis.get("ema9"),
+                        "ema21": analysis.get("ema21")}
+                    DATA["candles"][symbol] = candle_data
+                    DATA["history"].append({"time": datetime.now(timezone.utc).isoformat(),
+                                            "symbol": symbol, "price": price})
                     DATA["history"] = DATA["history"][-240:]
                     DATA["updated_at"] = datetime.now(timezone.utc).isoformat()
             except Exception as exc:
                 log.warning("Dashboard market update %s: %s", symbol, exc)
-        time.sleep(max(30, bot.SCAN_SECONDS))
+        time.sleep(15)
 
 def start_background():
     threading.Thread(target=bot.main, name="paper-worker", daemon=True).start()
