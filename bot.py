@@ -24,6 +24,7 @@ MAX_POSITION = max(1.0, float(os.getenv("MAX_POSITION_USD", "5")))
 START_BALANCE = max(1.0, float(os.getenv("PAPER_BALANCE_USD", "25")))
 DAILY_LOSS_LIMIT = max(0.0, float(os.getenv("DAILY_LOSS_LIMIT_USD", "1")))
 STATE_PATH = Path(os.getenv("STATE_PATH", "/data/state.json"))
+EVENT_PATH = Path(os.getenv("EVENT_PATH", "/data/events.jsonl"))
 running = True
 
 def stop(*_):
@@ -99,6 +100,17 @@ def load_state():
     except (OSError, json.JSONDecodeError):
         return {"balance": START_BALANCE, "position": {}, "day": "", "daily_pnl": 0.0}
 
+def record_event(event):
+    EVENT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    event["time"] = datetime.now(timezone.utc).isoformat()
+    with EVENT_PATH.open("a") as stream:
+        stream.write(json.dumps(event, separators=(",", ":")) + "\n")
+    try:
+        lines = EVENT_PATH.read_text().splitlines()[-1000:]
+        EVENT_PATH.write_text("\n".join(lines) + "\n")
+    except OSError:
+        pass
+
 def save_state(state):
     STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
     tmp = STATE_PATH.with_suffix(".tmp")
@@ -142,6 +154,9 @@ def main():
             log.info("%s signal=%s multi_tf_score=%s price=%.8f analyses=%s",
                      symbol, signal_name, total, price,
                      json.dumps(results, separators=(",", ":")))
+            record_event({"type": "analysis", "symbol": symbol, "signal": signal_name,
+                          "score": total, "price": price, "timeframes": results,
+                          "message": "Análise concluída: " + signal_name + " score " + str(total)})
             # Paper-only bookkeeping. No live order functions are present.
             pos = state["position"].get(symbol)
             if state["daily_pnl"] <= -DAILY_LOSS_LIMIT:
@@ -152,6 +167,9 @@ def main():
                 state["balance"] -= MAX_POSITION
                 state["position"][symbol] = {"qty": qty, "entry": price, "cost": MAX_POSITION}
                 log.info("PAPER BUY %s qty=%.8f entry=%.8f cost=$%.2f", symbol, qty, price, MAX_POSITION)
+                record_event({"type": "paper_buy", "symbol": symbol, "price": price,
+                              "qty": qty, "amount": MAX_POSITION,
+                              "message": "Compra simulada de " + symbol})
             elif signal_name == "SELL" and pos:
                 proceeds = pos["qty"] * price
                 pnl = proceeds - pos["cost"]
@@ -159,6 +177,9 @@ def main():
                 state["daily_pnl"] += pnl
                 del state["position"][symbol]
                 log.info("PAPER SELL %s proceeds=$%.2f pnl=$%.2f", symbol, proceeds, pnl)
+                record_event({"type": "paper_sell", "symbol": symbol, "price": price,
+                              "qty": pos["qty"], "amount": proceeds, "pnl": pnl,
+                              "message": "Venda simulada de " + symbol})
         save_state(state)
         time.sleep(SCAN_SECONDS)
 
