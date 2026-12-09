@@ -17,7 +17,7 @@ main{max-width:1400px;margin:auto;padding:25px 20px 45px}.top{display:flex;justi
 <div class="card"><div class="label">Última atualização</div><div class="value" id="updated" style="font-size:16px">Aguardando</div></div>
 </section>
 <section class="section"><h2>Gráficos reais do mercado — 1 minuto</h2><div class="markets">
-<div class="card"><div class="market-head"><span class="ticker">BTC / USD</span><span id="btcSignal" class="signal">—</span></div><div class="price" id="btcPrice">$—</div><div class="toolbar"><span class="tag">VELAS 1m</span><span class="tag" id="btcMeta">RSI — • Score —</span><span class="tag">Volume real</span></div><div class="chart" id="btcChart"></div></div>
+<div class="card"><div class="market-head"><span class="ticker">BTC / USD</span><span id="btcSignal" class="signal">—</span></div><div class="price" id="btcPrice">$—</div><div class="toolbar"><span class="tag">VELAS 1m</span><span class="tag" id="btcMeta">RSI — • Score —</span><span class="tag">EMA 9 / EMA 21 • RSI 7</span><span class="tag">Volume real</span></div><div class="chart" id="btcChart"></div></div>
 <div class="card"><div class="market-head"><span class="ticker">ETH / USD</span><span id="ethSignal" class="signal">—</span></div><div class="price" id="ethPrice">$—</div><div class="toolbar"><span class="tag">VELAS 1m</span><span class="tag" id="ethMeta">RSI — • Score —</span><span class="tag">Volume real</span></div><div class="chart" id="ethChart"></div></div>
 </div></section>
 <section class="section card"><h2>O que o robô está analisando</h2><div class="muted" id="workerStatus">Conectando...</div><div id="timeframeDetails" class="tfgrid" style="margin-top:12px"><div class="empty">Aguardando análise...</div></div></section>
@@ -32,10 +32,12 @@ function makeChart(id){
  const chart=LightweightCharts.createChart(el,{width:el.clientWidth,height:el.clientHeight,layout:{background:{color:'#111a2b'},textColor:'#91a2bb'},grid:{vertLines:{color:'#1d2a40'},horzLines:{color:'#1d2a40'}},rightPriceScale:{borderColor:'#25334b'},timeScale:{borderColor:'#25334b',timeVisible:true,secondsVisible:false},crosshair:{mode:LightweightCharts.CrosshairMode.Normal}});
  const candles=chart.addCandlestickSeries({upColor:'#20d69a',downColor:'#ff647a',borderUpColor:'#20d69a',borderDownColor:'#ff647a',wickUpColor:'#20d69a',wickDownColor:'#ff647a'});
  const volume=chart.addHistogramSeries({priceFormat:{type:'volume'},priceScaleId:'volume',scaleMargins:{top:.82,bottom:0}});
+ const emaFast=chart.addLineSeries({color:'#39d8e8',lineWidth:1,title:'EMA 9'});
+ const emaSlow=chart.addLineSeries({color:'#f5a742',lineWidth:2,title:'EMA 21'});
  chart.priceScale('volume').applyOptions({scaleMargins:{top:.82,bottom:0}});
  new ResizeObserver(()=>chart.applyOptions({width:el.clientWidth,height:el.clientHeight})).observe(el);
  const markers=[];
- return {chart,candles,volume,markers};
+ return {chart,candles,volume,emaFast,emaSlow,markers};
 }
 chartRefs.BTC=makeChart('btcChart');chartRefs.ETH=makeChart('ethChart');
 function render(d){
@@ -45,10 +47,24 @@ function render(d){
   document.getElementById(key.toLowerCase()+'Price').textContent=price?fmt(price):'$—';el.textContent=s?.signal||'—';el.className='signal '+(s?.signal||'');
   document.getElementById(key.toLowerCase()+'Meta').textContent='RSI '+(s?.rsi==null?'—':Number(s.rsi).toFixed(1))+' • Score '+(s?.score??'—');
   const feed=d.candles?.[sym]||{},rows=Array.isArray(feed)?feed:(feed.candles||[]),vol=feed.volume||rows.map(c=>({time:c.time,value:c.volume||0,color:c.close>=c.open?'rgba(32,214,154,.45)':'rgba(255,100,122,.45)'})),ref=chartRefs[key];
-  if(rows.length){ref.candles.setData(rows.map(c=>({time:Number(c.time),open:Number(c.open),high:Number(c.high),low:Number(c.low),close:Number(c.close)})));ref.volume.setData(vol.map(v=>({time:Number(v.time),value:Number(v.value),color:v.color||'#20d69a'})));const executionMarkers=(d.trade_markers||[]).filter(m=>m.symbol===sym).map(m=>({time:Number(m.time),position:m.position,color:m.color,shape:m.shape,text:m.text}));
-   const currentSignal=d.signals?.[sym]?.signal,lastCandle=rows[rows.length-1];
-   const signalMarkers=lastCandle&&['BUY','SELL'].includes(currentSignal)?[{time:Number(lastCandle.time),position:currentSignal==='BUY'?'belowBar':'aboveBar',color:currentSignal==='BUY'?'#20d69a':'#ff647a',shape:currentSignal==='BUY'?'arrowUp':'arrowDown',text:currentSignal==='BUY'?'SINAL DE COMPRA':'SINAL DE VENDA'}]:[];
-   ref.candles.setMarkers([...executionMarkers,...signalMarkers].sort((a,b)=>a.time-b.time));ref.chart.timeScale().fitContent();}
+  if(rows.length){
+   const clean=rows.map(c=>({time:Number(c.time),open:Number(c.open),high:Number(c.high),low:Number(c.low),close:Number(c.close)}));
+   ref.candles.setData(clean);ref.volume.setData(vol.map(v=>({time:Number(v.time),value:Number(v.value),color:v.color||'#20d69a'})));
+   const closes=clean.map(c=>c.close),ema=(values,period)=>{if(values.length<period)return values.map(()=>null);const out=Array(values.length).fill(null),k=2/(period+1);let prev=values.slice(0,period).reduce((a,b)=>a+b,0)/period;out[period-1]=prev;for(let i=period;i<values.length;i++){prev=values[i]*k+prev*(1-k);out[i]=prev;}return out;};
+   const rsi=(values,period)=>{const out=Array(values.length).fill(null);if(values.length<=period)return out;let gains=0,losses=0;for(let i=1;i<=period;i++){const change=values[i]-values[i-1];gains+=Math.max(change,0);losses+=Math.max(-change,0);}let avgGain=gains/period,avgLoss=losses/period;const calc=()=>avgLoss===0?100:100-(100/(1+avgGain/avgLoss));out[period]=calc();for(let i=period+1;i<values.length;i++){const change=values[i]-values[i-1];avgGain=(avgGain*(period-1)+Math.max(change,0))/period;avgLoss=(avgLoss*(period-1)+Math.max(-change,0))/period;out[i]=calc();}return out;};
+   const fast=ema(closes,9),slow=ema(closes,21),rsi7=rsi(closes,7);
+   ref.emaFast.setData(clean.map((c,i)=>fast[i]==null?null:{time:c.time,value:fast[i]}).filter(Boolean));
+   ref.emaSlow.setData(clean.map((c,i)=>slow[i]==null?null:{time:c.time,value:slow[i]}).filter(Boolean));
+   const executionMarkers=(d.trade_markers||[]).filter(m=>m.symbol===sym).map(m=>({time:Number(m.time),position:m.position,color:m.color,shape:m.shape,text:m.text}));
+   // Pine's barstate.isconfirmed: evaluate only the most recently CLOSED 1m candle, never the live candle.
+   const i=clean.length-2,prev=i-1,signalMarkers=[];
+   if(i>0&&fast[prev]!=null&&slow[prev]!=null&&fast[i]!=null&&slow[i]!=null&&rsi7[i]!=null){
+    const buy=fast[prev]<=slow[prev]&&fast[i]>slow[i]&&rsi7[i]>50&&rsi7[i]<75;
+    const sell=fast[prev]>=slow[prev]&&fast[i]<slow[i]&&rsi7[i]<50&&rsi7[i]>25;
+    if(buy||sell)signalMarkers.push({time:clean[i].time,position:buy?'belowBar':'aboveBar',color:buy?'#16c784':'#ea3943',shape:buy?'arrowUp':'arrowDown',text:buy?'COMPRA':'VENDA'});
+   }
+   ref.candles.setMarkers([...executionMarkers,...signalMarkers].sort((a,b)=>a.time-b.time));ref.chart.timeScale().fitContent();
+  }
  }
  const w=d.worker||{};document.getElementById('workerStatus').textContent='Worker '+(w.running?'online':'offline')+' • símbolos '+(w.symbols||[]).join(', ')+' • análise multi-período '+(w.timeframes||[]).join(' / ');
  const events=(d.events||[]).slice().reverse();document.getElementById('activity').innerHTML=events.length?events.slice(0,18).map(e=>'<div class="event"><div class="eventtime">'+(e.time?new Date(e.time).toLocaleTimeString():'—')+'<br>'+e.symbol+'</div><div><div class="eventmsg">'+(e.message||'Análise do robô')+'</div><div class="eventmeta">Preço '+fmt(e.price)+' • score '+(e.score??'—')+'</div></div><span class="signal '+(e.signal||'WAIT')+'">'+(e.signal||e.type||'EVENTO')+'</span></div>').join(''):'<div class="empty">Nenhuma análise registrada ainda.</div>';
