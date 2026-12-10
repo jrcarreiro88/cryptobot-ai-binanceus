@@ -112,19 +112,19 @@ class LiveExecutionTests(unittest.TestCase):
         self.write_state({
             "day": today,
             "day_start_equity": 30.0,
-            "positions": {"BTC/USD": {"qty": 0.0001, "cost": 4.5, "entry_fee_usd": 0.05, "entry_fee_known": True, "entry_price": 50000.0}},
+            "positions": {"BTC/USD": {"qty": 0.0002, "cost": 9.0, "entry_fee_usd": 0.09, "entry_fee_known": True, "entry_price": 50000.0}},
             "pending_order": None,
         })
         exchange = FakeExchange(free_usd=25.0, free_btc=0.0005, total_usd=25.0, total_btc=0.0005)
-        exchange.price = 50000.0
-        live_execution.process_signal(exchange, "BTC/USD", "SELL", 50000.0)
+        exchange.price = 52000.0
+        live_execution.process_signal(exchange, "BTC/USD", "SELL", 52000.0)
         self.assertEqual(len(exchange.orders), 1)
         self.assertLessEqual(exchange.orders[0][3] * exchange.price, 5.0 + 1e-8)
         self.assertIn("BTC/USD", self.read_state()["positions"])
 
     def test_buy_consolidates_bot_owned_dust_without_losing_cost_basis(self):
         today = datetime.now(timezone.utc).date().isoformat()
-        self.write_state({"day": today, "day_start_equity": 100.0,
+        self.write_state({"day": today, "day_start_equity": 5.5,
                           "positions": {"BTC/USD": {"qty": 0.00000998, "cost": 0.50,
                           "entry_fee_usd": 0.01, "entry_fee_known": True}},
                           "pending_order": None})
