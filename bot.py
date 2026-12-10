@@ -461,8 +461,12 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
             blockers.append(f"CCI {cci_average:.2f} acima da zona de compra -60")
         elif not lower_touch and not (cci_recovering and price_recovering):
             blockers.append("aguardando toque na banda inferior ou recuperação confirmada de CCI/preço")
-        if btc_pro_ready and btc_pro_signal == "WAIT":
-            blockers.append("BTC 1M Pro sem confirmação neste candle")
+        if btc_pro:
+            # Surface the exact failed Pro filters (or readiness issue) in the
+            # main signal reason instead of hiding them behind a generic WAIT.
+            pro_reason = str(btc_pro.get("reason") or "BTC 1M Pro sem diagnóstico disponível")
+            if not btc_pro_ready or btc_pro_signal == "WAIT":
+                blockers.append(pro_reason)
         reason = "WAIT CCI+Bollinger: " + "; ".join(blockers) + "."
 
     return {
