@@ -787,7 +787,7 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertNotIn("BTC/USD", closed_state["positions"])
         self.assertLess(closed_state["realized_pnl_usd"], 0)
 
-    def test_daily_loss_limit_blocks_new_buys(self):
+    def test_daily_loss_limit_blocks_new_buys_at_two_percent(self):
         today = datetime.now(timezone.utc).date().isoformat()
         self.write_state({
             "day": today,
@@ -795,9 +795,22 @@ class LiveExecutionTests(unittest.TestCase):
             "positions": {},
             "pending_order": None,
         })
-        exchange = FakeExchange(free_usd=80.0, free_btc=0.0, total_usd=80.0, total_btc=0.0)
+        exchange = FakeExchange(free_usd=97.9, free_btc=0.0, total_usd=97.9, total_btc=0.0)
         live_execution.process_signal(exchange, "BTC/USD", "BUY", 50000.0)
         self.assertEqual(exchange.orders, [])
+
+    def test_daily_loss_below_two_percent_still_allows_valid_buy(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        self.write_state({
+            "day": today,
+            "day_start_equity": 100.0,
+            "positions": {},
+            "pending_order": None,
+        })
+        exchange = FakeExchange(free_usd=98.1, free_btc=0.0, total_usd=98.1, total_btc=0.0)
+        live_execution.process_signal(exchange, "BTC/USD", "BUY", 50000.0)
+        self.assertEqual(len(exchange.orders), 1)
+        self.assertEqual(exchange.orders[0][2], "buy")
 
 
 if __name__ == "__main__":
