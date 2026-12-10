@@ -404,7 +404,7 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
         signal, trend = "BUY", "bullish"
         setup = ("continuação EMA9/EMA20" if buy_trend_aligned else ("retomada antecipada acima das EMAs" if buy_early_reclaim else "retomada com EMA9 ascendente"))
         reason = ("BUY 1m: MACD positivo, RSI dentro da faixa ampliada, " + setup
-                  + " e ATR disponível; candlestick contrário confirmado bloqueia a entrada.")
+                  + " e ATR disponível; sem padrão bearish forte bloqueando a entrada.")
     elif sell_momentum and sell_trigger and atr_ok and not one_minute_sell_veto and not sell_pattern_veto:
         signal, trend = "SELL", "bearish"
         reason = "SELL 1m: MACD/RSI, EMA9/EMA20 e candle fechado alinhados; ATR 1m disponível."
