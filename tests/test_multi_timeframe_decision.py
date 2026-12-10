@@ -13,16 +13,18 @@ class OneMinuteDecisionTests(unittest.TestCase):
         positive = side == "BUY"
         return {
             "1m": {
-                "close": 101.0 if positive else 99.0,
+                "close": 100.1 if positive else 99.0,
                 "candle_signal": "WAIT",
-                "bullish_follow_through": False,
+                "bullish_follow_through": positive,
                 "bearish_follow_through": False,
                 "bullish_patterns": [],
                 "bearish_patterns": [],
                 "advanced_patterns": [],
                 "indicators": {
-                    "ema9": 102.0 if positive else 98.0,
-                    "ema20": 100.0,
+                    "ema9": 100.0 if positive else 98.0,
+                    "ema9_prev": 99.8 if positive else 98.2,
+                    "ema20": 100.2,
+                    "vwap20": 100.2 if positive else 100.0,
                     "macd_histogram": 1.0 if positive else -1.0,
                     "rsi14": 55.0 if positive else 45.0,
                     "atr14": 2.0,
@@ -35,6 +37,15 @@ class OneMinuteDecisionTests(unittest.TestCase):
 
     def test_buy_uses_only_one_minute_data(self):
         self.assertEqual(multi_timeframe_decision(self.make_results("BUY"))["signal"], "BUY")
+
+    def test_buy_chasing_extended_rally_is_blocked(self):
+        results = self.make_results("BUY")
+        results["1m"]["close"] = 103.0
+        results["1m"]["indicators"]["ema9"] = 102.8
+        results["1m"]["indicators"]["ema9_prev"] = 102.7
+        results["1m"]["indicators"]["ema20"] = 100.0
+        results["1m"]["indicators"]["vwap20"] = 100.0
+        self.assertEqual(multi_timeframe_decision(results)["signal"], "WAIT")
 
     def test_sell_uses_only_one_minute_data(self):
         self.assertEqual(multi_timeframe_decision(self.make_results("SELL"))["signal"], "SELL")
@@ -79,6 +90,7 @@ class OneMinuteDecisionTests(unittest.TestCase):
     def test_missing_one_minute_ema_blocks_entry(self):
         results = self.make_results("BUY")
         results["1m"]["indicators"]["ema20"] = None
+        results["1m"]["indicators"]["vwap20"] = None
         self.assertEqual(multi_timeframe_decision(results)["signal"], "WAIT")
 
     def test_volume_is_not_a_mandatory_gate(self):

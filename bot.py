@@ -355,27 +355,25 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
     atr_value = ind.get("atr14")
     atr_ok = atr_value is not None and float(atr_value or 0) > 0
 
-    # More responsive BUY setup: keep positive MACD and a live ATR, but
-    # widen the usable RSI band and allow an early bullish reclaim above EMA9/20
-    # when the last completed candle confirms follow-through.
+    # Buy pullbacks, not strength after an extended rally. A valid entry must
+    # be near/below VWAP or within 0.20 ATR of EMA20, then reclaim a rising EMA9
+    # on a completed bullish follow-through candle.
     buy_momentum = (histogram is not None and rsi_value is not None
-                    and float(histogram) > 0 and 40 <= float(rsi_value) <= 80)
+                    and float(histogram) > 0 and 38 <= float(rsi_value) <= 58)
     sell_momentum = (histogram is not None and rsi_value is not None
                      and float(histogram) < 0 and 25 <= float(rsi_value) <= 55)
     ema9_prev = ind.get("ema9_prev")
     bullish_follow_through = frame.get("bullish_follow_through") is True
-    buy_trend_aligned = (ema9 is not None and ema20 is not None
-                         and float(ema9) > float(ema20) and close > float(ema20))
-    buy_early_reclaim = (ema9 is not None and ema20 is not None
-                         and close > float(ema20) and close > float(ema9)
-                         and bullish_follow_through)
-    # Earlier but still disciplined entry: price reclaims EMA9 while EMA9 is
-    # rising and the completed candle confirms follow-through. MACD, RSI and
-    # ATR requirements below remain mandatory.
+    vwap_value = ind.get("vwap20")
+    atr_number = float(atr_value or 0)
+    near_or_below_vwap = (vwap_value is not None and close <= float(vwap_value) * 1.001)
+    near_ema20_pullback = (ema20 is not None and atr_number > 0
+                           and close <= float(ema20) + 0.20 * atr_number)
+    pullback_zone = near_or_below_vwap or near_ema20_pullback
     buy_rebound = (ema9 is not None and ema9_prev is not None
                    and close > float(ema9) and float(ema9) > float(ema9_prev)
                    and bullish_follow_through)
-    buy_trigger = (close > 0 and (buy_trend_aligned or buy_early_reclaim or buy_rebound)
+    buy_trigger = (close > 0 and pullback_zone and buy_rebound
                    and frame.get("bearish_follow_through") is not True)
     sell_trigger = (close > 0 and ema9 is not None and ema20 is not None
                     and float(ema9) < float(ema20) and close < float(ema20)
@@ -402,9 +400,8 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
 
     if buy_momentum and buy_trigger and atr_ok and not one_minute_buy_veto and not buy_pattern_veto:
         signal, trend = "BUY", "bullish"
-        setup = ("continuação EMA9/EMA20" if buy_trend_aligned else ("retomada antecipada acima das EMAs" if buy_early_reclaim else "retomada com EMA9 ascendente"))
-        reason = ("BUY 1m: MACD positivo, RSI dentro da faixa ampliada, " + setup
-                  + " e ATR disponível; sem padrão bearish forte bloqueando a entrada.")
+        reason = ("BUY 1m pullback: preço em zona de desconto (VWAP/EMA20), RSI controlado, "
+                  "reversão confirmada acima da EMA9, MACD positivo e ATR disponível.")
     elif sell_momentum and sell_trigger and atr_ok and not one_minute_sell_veto and not sell_pattern_veto:
         signal, trend = "SELL", "bearish"
         reason = "SELL 1m: MACD/RSI, EMA9/EMA20 e candle fechado alinhados; ATR 1m disponível."
