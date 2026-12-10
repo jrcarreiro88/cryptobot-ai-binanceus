@@ -23,11 +23,14 @@ if LIVE_TRADING and os.getenv("PAPER_TRADING", "false").lower() == "true":
 if not LIVE_TRADING and os.getenv("PAPER_TRADING", "true").lower() != "true":
     raise RuntimeError("Paper mode requires PAPER_TRADING=true.")
 
-SYMBOLS = [s.strip() for s in os.getenv("SYMBOLS", "BTC/USD,ETH/USD").split(",") if s.strip()]
+SYMBOLS = [s.strip() for s in os.getenv("SYMBOLS", "BTC/USD").split(",") if s.strip()]
+if LIVE_TRADING:
+    # Live execution is deliberately restricted to BTC/USD.
+    SYMBOLS = ["BTC/USD"]
 TIMEFRAMES = ("1m",)
 # Poll the 1m feed frequently so a just-closed candle is evaluated before the next one closes.
 SCAN_SECONDS = max(3, min(15, int(os.getenv("SCAN_INTERVAL_SECONDS", "5"))))
-MAX_POSITION = max(1.0, float(os.getenv("MAX_POSITION_USD", "10")))
+MAX_POSITION = max(1.0, float(os.getenv("MAX_POSITION_USD", "5")))
 MAX_TOTAL_EXPOSURE = max(MAX_POSITION, float(os.getenv("MAX_TOTAL_EXPOSURE_USD", "25")))
 START_BALANCE = max(1.0, float(os.getenv("PAPER_BALANCE_USD", "25")))
 DAILY_LOSS_LIMIT = max(0.0, float(os.getenv("DAILY_LOSS_LIMIT_USD", "10")))
