@@ -147,15 +147,19 @@ class TurtleOnlyWorkerTests(unittest.TestCase):
             def fetch_balance(self):
                 return {"free": {"USD": 12.34, "BTC": 0.001}}
 
+            def private_get_account(self):
+                return {"canTrade": True, "canWithdraw": False}
+
         with patch.dict(os.environ, {
             "BINANCE_API_KEY": "test-key",
             "BINANCE_API_SECRET": "test-secret",
         }, clear=False):
             with patch.object(worker.ccxt, "binanceus", create=True, return_value=PrivateExchange()) as factory:
                 with self.assertLogs(worker.LOG, level="INFO") as captured:
-                    self.assertEqual(worker.check_private_api(), "AUTHENTICATED_READ_ONLY")
+                    self.assertEqual(worker.check_private_api(), "AUTHENTICATED_TRADE_ENABLED")
                 factory.assert_called_once()
-                self.assertTrue(any("AUTHENTICATED_READ_ONLY" in line for line in captured.output))
+                self.assertTrue(any("AUTHENTICATED_TRADE_ENABLED" in line for line in captured.output))
+                self.assertTrue(any("can_withdraw=False" in line for line in captured.output))
                 self.assertFalse(any("12.34" in line or "0.001" in line for line in captured.output))
 
     def test_private_api_check_fails_closed_without_exposing_exception_details(self):
