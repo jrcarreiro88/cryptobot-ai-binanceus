@@ -24,8 +24,9 @@ if not LIVE_TRADING and os.getenv("PAPER_TRADING", "true").lower() != "true":
     raise RuntimeError("Paper mode requires PAPER_TRADING=true.")
 
 SYMBOLS = [s.strip() for s in os.getenv("SYMBOLS", "BTC/USD,ETH/USD").split(",") if s.strip()]
-TIMEFRAMES = ("1m", "5m", "15m", "1h", "4h")
-SCAN_SECONDS = max(30, int(os.getenv("SCAN_INTERVAL_SECONDS", "60")))
+TIMEFRAMES = ("1m",)
+# Poll the 1m feed frequently so a just-closed candle is evaluated before the next one closes.
+SCAN_SECONDS = max(3, min(15, int(os.getenv("SCAN_INTERVAL_SECONDS", "5"))))
 MAX_POSITION = max(1.0, float(os.getenv("MAX_POSITION_USD", "10")))
 MAX_TOTAL_EXPOSURE = max(MAX_POSITION, float(os.getenv("MAX_TOTAL_EXPOSURE_USD", "25")))
 START_BALANCE = max(1.0, float(os.getenv("PAPER_BALANCE_USD", "25")))
@@ -705,31 +706,46 @@ def main():
             if symbol not in exchange.markets:
                 log.warning("Skipping unsupported market: %s", symbol)
                 continue
-            results = {}
-            for timeframe in TIMEFRAMES:
-                try:
-                    candles = exchange.fetch_ohlcv(
-                        symbol, timeframe=timeframe, limit=1000 if timeframe == "1m" else 100
-                    )
-                    analysis = analyze(candles)
-                    if timeframe == "1m" and symbol == "BTC/USD" and analysis:
-                        session_candles = fetch_utc_session_ohlcv(exchange, symbol)
-                        attach_btc_1m_pro(analysis, candles, symbol, session_candles)
-                    results[timeframe] = analysis
-                except Exception as exc:
-                    log.warning("%s %s data error: %s", symbol, timeframe, exc)
-            usable = [v for v in results.values() if v]
-            if not usable:
+            try:
+                candles = exchange.fetch_ohlcv(symbol, timeframe="1m", limit=1000)
+                one_minute = analyze(candles)
+            except Exception as exc:
+                log.warning("%s 1m data error: %s", symbol, exc)
+                time.sleep(SCAN_SECONDS)
                 continue
-            total = sum(v["score"] for v in usable)
-            one_minute = results.get("1m")
-            decision = multi_timeframe_decision(results, require_1m_confirmation=(symbol == "BTC/USD"))
+            if not one_minute:
+                log.warning("%s 1m feed returned insufficient closed candles.", symbol)
+                time.sleep(SCAN_SECONDS)
+                continue
+
+            # Analyze each newly closed 1m candle once. The forming candle is excluded by analyze().
+            candle_time = int(one_minute["candle_time"])
+            last_processed = int(state.get("last_processed_candle_time") or 0)
+            if candle_time <= last_processed:
+                time.sleep(SCAN_SECONDS)
+                continue
+            if last_processed and candle_time > last_processed + 60:
+                missed = max(0, (candle_time - last_processed) // 60 - 1)
+                log.warning("%s 1m feed gap: %s closed candle(s) elapsed; evaluating newest closed candle only.",
+                            symbol, missed)
+
+            results = {"1m": one_minute}
+            if symbol == "BTC/USD":
+                try:
+                    session_candles = fetch_utc_session_ohlcv(exchange, symbol)
+                    attach_btc_1m_pro(one_minute, candles, symbol, session_candles)
+                except Exception as exc:
+                    log.warning("BTC 1m Pro session data unavailable: %s", type(exc).__name__)
+            total = one_minute["score"]
+            decision = multi_timeframe_decision(results, require_1m_confirmation=True)
             votes = decision["votes"]
             signal_name = decision["signal"]
-            price = one_minute["close"] if one_minute else usable[0]["close"]
+            price = one_minute["close"]
             decision_reason = decision["reason"]
-            log.info("%s signal=%s multi_tf_score=%s price=%.8f votes=%s reason=%s",
-                     symbol, signal_name, total, price, json.dumps(votes), decision_reason)
+            candle_lag = max(0.0, time.time() - candle_time)
+            log.info("%s signal=%s timeframe=1m candle_time=%s candle_lag_seconds=%.1f score=%s price=%.8f votes=%s reason=%s",
+                     symbol, signal_name, candle_time, candle_lag, total, price,
+                     json.dumps(votes), decision_reason)
             record_event({"type": "analysis", "symbol": symbol, "signal": signal_name,
                           "score": total, "price": price, "timeframes": results,
                           "votes": votes, "decision_reason": decision_reason,
@@ -767,6 +783,8 @@ def main():
                         "No order sent. Worker remains active and will recheck authorization.",
                         signal_name, symbol
                     )
+                state["last_processed_candle_time"] = candle_time
+                save_state(state)
                 continue
             # Paper-only bookkeeping.
             pos = state["position"].get(symbol)
@@ -801,6 +819,7 @@ def main():
                               "entry_patterns": pos.get("entry_patterns", []),
                               "entry_reason": pos.get("entry_reason", ""),
                               "message": "Venda simulada de " + symbol})
+        state["last_processed_candle_time"] = candle_time
         save_state(state)
         time.sleep(SCAN_SECONDS)
 
