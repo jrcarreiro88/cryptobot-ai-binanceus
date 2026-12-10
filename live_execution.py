@@ -162,18 +162,23 @@ def ensure_bootstrap_funds(exchange):
         "created_at": datetime.now(timezone.utc).isoformat()
     }
     _save(state)
-    order, order_id, filled, proceeds = _submit_and_confirm(exchange, symbol, "sell", amount, price)
+    order, order_id, filled, proceeds, fee_usd, fee_btc, fee_known = _submit_and_confirm(exchange, symbol, "sell", amount, price)
     if proceeds > HARD_MAX_ORDER_USD + 1e-8:
         raise RuntimeError("Bootstrap SELL proceeds exceeded the USD 5 authorization; pending order retained.")
     bootstrap.update({
         "complete": True, "reason": "btc_converted_to_usd",
-        "sold_btc": filled, "proceeds_usd": proceeds, "order_id": order_id,
+        "sold_btc": filled, "gross_proceeds_usd": proceeds,
+        "fee_usd": fee_usd if fee_known else None,
+        "net_proceeds_usd": max(0.0, proceeds - fee_usd) if fee_known else None,
+        "fee_known": fee_known, "order_id": order_id,
         "completed_at": datetime.now(timezone.utc).isoformat()
     })
+    if fee_known:
+        state["fees_paid_usd"] = float(state.get("fees_paid_usd") or 0) + fee_usd
     state["pending_order"] = None
     _save(state)
-    log.warning("One-time authorized bootstrap SELL confirmed: BTC %.10f converted to USD %.2f; no further manual BTC will be sold.",
-                filled, proceeds)
+    log.warning("One-time bootstrap SELL confirmed: BTC %.10f gross USD %.2f fee %s net USD %s; no further manual BTC will be sold.",
+                filled, proceeds, f"{fee_usd:.4f}" if fee_known else "PENDING", f"{proceeds-fee_usd:.4f}" if fee_known else "PENDING")
     return True
 
 
@@ -244,6 +249,61 @@ def validate_private_connection(exchange):
     return usd
 
 
+def _fee_details(exchange, order, order_id, symbol, price):
+    """Return actual commission converted to USD, BTC commission, and completeness."""
+    records = order.get("fees") or []
+    if not records and order.get("fee"):
+        records = [order.get("fee")]
+    if not records:
+        info = order.get("info") or {}
+        fills = info.get("fills") or []
+        if fills:
+            records = [
+                {"cost": fill.get("commission"), "currency": fill.get("commissionAsset")}
+                for fill in fills if fill.get("commission") is not None
+            ]
+    if not records and order_id and hasattr(exchange, "fetch_my_trades"):
+        try:
+            trades = exchange.fetch_my_trades(symbol, None, 100, {"orderId": order_id})
+            for trade in trades or []:
+                records.extend(trade.get("fees") or ([trade["fee"]] if trade.get("fee") else []))
+                info = trade.get("info") or {}
+                if not trade.get("fee") and info.get("commission") is not None:
+                    records.append({"cost": info.get("commission"), "currency": info.get("commissionAsset")})
+        except Exception as exc:
+            log.warning("Could not retrieve exact commission from Binance.US trades (%s).", type(exc).__name__)
+
+    fee_usd = 0.0
+    fee_btc = 0.0
+    known = bool(records)
+    for item in records:
+        try:
+            amount = float(item.get("cost") if item.get("cost") is not None else item.get("amount") or 0)
+            currency = str(item.get("currency") or "").upper()
+        except (TypeError, ValueError):
+            known = False
+            continue
+        if amount <= 0:
+            continue
+        if currency in ("USD", "USDT", "USDC"):
+            fee_usd += amount
+        elif currency == "BTC":
+            fee_btc += amount
+            fee_usd += amount * price
+        elif currency:
+            pair = currency + "/USD"
+            try:
+                if pair in getattr(exchange, "markets", {}):
+                    fee_usd += amount * float(exchange.fetch_ticker(pair).get("last") or 0)
+                else:
+                    known = False
+            except Exception:
+                known = False
+        else:
+            known = False
+    return fee_usd, fee_btc, known
+
+
 def _submit_and_confirm(exchange, symbol, side, amount, price):
     try:
         order = exchange.create_order(symbol, "market", side, amount)
@@ -276,7 +336,8 @@ def _submit_and_confirm(exchange, symbol, side, amount, price):
         raise RuntimeError(
             f"{side.title()} order is not fully closed; pending order retained for manual reconciliation."
         )
-    return order, order_id, filled, cost
+    fee_usd, fee_btc, fee_known = _fee_details(exchange, order, order_id, symbol, float(order.get("average") or price))
+    return order, order_id, filled, cost, fee_usd, fee_btc, fee_known
 
 
 def process_signal(exchange, symbol, signal, reference_price):
@@ -356,17 +417,23 @@ def process_signal(exchange, symbol, signal, reference_price):
             "max_usd": max_order, "created_at": datetime.now(timezone.utc).isoformat()
         }
         _save(state)
-        order, order_id, filled, cost = _submit_and_confirm(exchange, symbol, "buy", amount, price)
+        order, order_id, filled, cost, fee_usd, fee_btc, fee_known = _submit_and_confirm(exchange, symbol, "buy", amount, price)
         if cost > max_order + 1e-8:
             raise RuntimeError("Confirmed BUY cost exceeded the USD 5 hard cap; pending order retained.")
+        net_qty = max(0.0, filled - fee_btc)
         state["positions"][symbol] = {
-            "qty": filled, "cost": cost,
+            "qty": net_qty, "cost": cost,
+            "entry_fee_usd": fee_usd if fee_known else None,
+            "entry_fee_known": fee_known,
             "entry_price": float(order.get("average") or price),
             "order_id": order_id
         }
+        if fee_known:
+            state["fees_paid_usd"] = float(state.get("fees_paid_usd") or 0) + fee_usd
         state["pending_order"] = None
         _save(state)
-        log.info("LIVE BUY confirmed BTC/USD filled=%.10f cost=%.2f order_id=%s", filled, cost, order_id)
+        log.info("LIVE BUY confirmed BTC/USD filled=%.10f cost=%.4f fee=%s net_BTC=%.10f order_id=%s",
+                 filled, cost, f"{fee_usd:.4f} USD" if fee_known else "PENDING", net_qty, order_id)
         return
 
     if signal == "SELL":
@@ -400,26 +467,46 @@ def process_signal(exchange, symbol, signal, reference_price):
             "max_usd": max_order, "created_at": datetime.now(timezone.utc).isoformat()
         }
         _save(state)
-        order, order_id, filled, proceeds = _submit_and_confirm(exchange, symbol, "sell", amount, price)
+        order, order_id, filled, proceeds, fee_usd, fee_btc, fee_known = _submit_and_confirm(exchange, symbol, "sell", amount, price)
         if proceeds > max_order + 1e-8:
             raise RuntimeError("Confirmed SELL proceeds exceeded the USD 5 hard cap; pending order retained.")
         if position:
-            ratio = min(1.0, filled / max(float(position["qty"]), 1e-12))
+            disposed_qty = filled + fee_btc
+            ratio = min(1.0, disposed_qty / max(float(position["qty"]), 1e-12))
             entry_cost = float(position.get("cost") or 0) * ratio
-            remaining = max(0.0, float(position["qty"]) - filled)
+            entry_fee_known = bool(position.get("entry_fee_known"))
+            entry_fee_total = float(position.get("entry_fee_usd") or 0)
+            allocated_entry_fee = entry_fee_total * ratio
+            remaining = max(0.0, float(position["qty"]) - disposed_qty)
             if remaining > 1e-12:
                 position["qty"] = remaining
                 position["cost"] = max(0.0, float(position.get("cost") or 0) - entry_cost)
+                if position.get("entry_fee_usd") is not None:
+                    position["entry_fee_usd"] = max(0.0, entry_fee_total - allocated_entry_fee)
             else:
                 state["positions"].pop(symbol, None)
-            realized_pnl = proceeds - entry_cost
+            fees_complete = fee_known and entry_fee_known
+            realized_pnl = (proceeds - fee_usd - entry_cost - allocated_entry_fee) if fees_complete else None
+            if fee_known:
+                state["fees_paid_usd"] = float(state.get("fees_paid_usd") or 0) + fee_usd
+            if realized_pnl is not None:
+                state["realized_pnl_usd"] = float(state.get("realized_pnl_usd") or 0) + realized_pnl
+            state.setdefault("closed_trades", []).append({
+                "time": datetime.now(timezone.utc).isoformat(), "order_id": order_id,
+                "gross_proceeds_usd": proceeds, "sell_fee_usd": fee_usd if fee_known else None,
+                "entry_cost_usd": entry_cost, "entry_fee_usd": allocated_entry_fee if entry_fee_known else None,
+                "net_profit_usd": realized_pnl, "fee_complete": fees_complete
+            })
+            state["closed_trades"] = state["closed_trades"][-100:]
         else:
             realized_pnl = None
         state["pending_order"] = None
         _save(state)
         log.info(
-            "LIVE SELL confirmed BTC/USD filled=%.10f proceeds=%.2f realized_pnl=%s order_id=%s",
-            filled, proceeds, "n/a (pre-existing BTC)" if realized_pnl is None else f"{realized_pnl:.2f}", order_id
+            "LIVE SELL confirmed BTC/USD filled=%.10f gross=%.4f fee=%s net_proceeds=%s net_realized_pnl=%s order_id=%s",
+            filled, proceeds, f"{fee_usd:.4f} USD" if fee_known else "PENDING",
+            f"{proceeds-fee_usd:.4f}" if fee_known else "PENDING",
+            "PENDING FEE DATA" if realized_pnl is None else f"{realized_pnl:.4f}", order_id
         )
         return
 
