@@ -79,31 +79,45 @@ class TurtleLiveExecutor:
         return result
 
     def _apply_fill(self, pending, order, delta):
-        # Fee accounting is deliberately fail-closed unless CCXT reports USD fees.
+        # CCXT order fee/cost fields are cumulative snapshots. Apply only the
+        # increase since the last persisted snapshot to avoid double accounting.
+        filled_total = float(order.get("filled") or 0.0)
+        average = float(order.get("average") or order.get("price") or 0)
+        cumulative_cost = float(order.get("cost") or (filled_total * average))
+        if average <= 0 or cumulative_cost <= 0:
+            raise RuntimeError("Recovered fill has no valid cumulative cost/average price.")
+        previous_cost = float(pending.get("applied_cost_usd") or 0.0)
+        delta_cost = cumulative_cost - previous_cost
+        if delta_cost < -1e-8:
+            raise RuntimeError("Cumulative order cost moved backwards; refusing reconciliation.")
         fees = order.get("fees") or ([order["fee"]] if order.get("fee") else [])
-        fee_usd = 0.0
+        cumulative_fee = 0.0
         for fee in fees:
-            if not fee or not fee.get("cost"):
+            if not fee or fee.get("cost") is None:
                 continue
             currency = str(fee.get("currency") or "").upper()
             if currency != "USD":
                 raise RuntimeError("Turtle cannot safely reconcile a non-USD fee currency.")
-            fee_usd += float(fee["cost"])
-        average = float(order.get("average") or order.get("price") or 0)
-        if average <= 0:
-            raise RuntimeError("Recovered fill has no valid average price.")
+            cumulative_fee += float(fee["cost"])
+        previous_fee = float(pending.get("applied_fee_usd") or 0.0)
+        delta_fee = cumulative_fee - previous_fee
+        if delta_fee < -1e-8:
+            raise RuntimeError("Cumulative order fee moved backwards; refusing reconciliation.")
+        if not fees and delta > 0:
+            raise RuntimeError("Exchange did not return fee details; retrieve trade fills before reconciling.")
         side = pending["side"]
-        notional = delta * average
         if side == "buy":
             self.state["base_qty"] = float(self.state.get("base_qty", 0)) + delta
-            self.state["quote_cash"] = float(self.state.get("quote_cash", 0)) - notional - fee_usd
+            self.state["quote_cash"] = float(self.state.get("quote_cash", 0)) - delta_cost - delta_fee
         elif side == "sell":
             if delta > float(self.state.get("base_qty", 0)) + 1e-12:
                 raise RuntimeError("Recovered sell fill exceeds reconciled Turtle BTC inventory.")
             self.state["base_qty"] = max(0.0, float(self.state.get("base_qty", 0)) - delta)
-            self.state["quote_cash"] = float(self.state.get("quote_cash", 0)) + notional - fee_usd
+            self.state["quote_cash"] = float(self.state.get("quote_cash", 0)) + delta_cost - delta_fee
         else:
             raise RuntimeError("Unsupported Turtle order side.")
+        pending["applied_cost_usd"] = cumulative_cost
+        pending["applied_fee_usd"] = cumulative_fee
 
     def submit_market_order(self, side, quantity, reference_price, *, candle_id, intent):
         if self.state.get("pending_order"):
@@ -124,6 +138,7 @@ class TurtleLiveExecutor:
         pending = {
             "symbol": symbol, "side": side, "amount": amount,
             "client_order_id": cid, "order_id": None, "applied_filled": 0.0,
+            "applied_cost_usd": 0.0, "applied_fee_usd": 0.0,
             "candle_id": int(candle_id), "intent": intent,
         }
         # Persist intent before network submission. Timeout recovery uses this ID.
