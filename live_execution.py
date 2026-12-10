@@ -850,3 +850,19 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
         return
 
     log.info("LIVE HOLD BTC/USD: no order for signal %s.", signal)
+
+def monitor_position(exchange, symbol):
+    """Check bot-owned position exits against live ticker on every worker poll."""
+    if os.getenv("LIVE_TRADING", "false").lower() != "true" or symbol != "BTC/USD":
+        return
+    state = _read()
+    position = (state.get("positions") or {}).get(symbol)
+    if not position:
+        return
+    ticker = exchange.fetch_ticker(symbol)
+    price = float(ticker.get("last") or 0)
+    if price <= 0:
+        log.warning("LIVE position monitor: invalid ticker price; no order attempted.")
+        return
+    atr = float(position.get("last_atr") or 0)
+    process_signal(exchange, symbol, "WAIT", price, atr=atr)
