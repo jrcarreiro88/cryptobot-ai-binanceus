@@ -174,12 +174,12 @@ def on_price(daily_candles, state, price, equity_usd, *,
     s2_break = price >= high55
     s1_skipped = bool(result_state.get("last_s1_trade_profitable"))
     chosen = None
-    if s2_break:
+    if s1_skipped and s2_break:
+        chosen = ("S1", 55, "SYSTEM_1_55_DAY_FAILSAFE")
+    elif s2_break:
         chosen = ("S2", 55, "SYSTEM_2_55_DAY_BREAKOUT")
     elif s1_break and not s1_skipped:
         chosen = ("S1", 20, "SYSTEM_1_20_DAY_BREAKOUT")
-    elif s1_skipped and s2_break:
-        chosen = ("S1", 55, "SYSTEM_1_55_DAY_FAILSAFE")
     elif s1_break and s1_skipped:
         result_state["skipped_s1_breakout"] = True
         return result_state, [{"action": "SKIP_S1", "reason": "Previous S1 breakout trade was profitable; wait for 55-day failsafe."}]
