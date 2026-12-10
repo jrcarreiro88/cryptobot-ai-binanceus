@@ -659,7 +659,7 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
     force_exit = False
     # Volatility-adjusted protective exit: initial 2 ATR stop, then a 2.5 ATR
     # trailing stop from the highest observed price. Stops never move down.
-    if position:
+    if position and not position.get("dust_only"):
         try:
             atr_value = float(atr or 0)
         except (TypeError, ValueError):
@@ -688,7 +688,7 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
     # Monitor the net-profit take-profit on every worker scan, independently
     # of the strategy signal. The SELL branch below performs the exact fee and
     # slippage-adjusted check before submitting any market order.
-    if position and not force_exit and signal != "SELL":
+    if position and not position.get("dust_only") and not force_exit and signal != "SELL":
         entry_price = float(position.get("entry_price") or 0)
         if entry_price > 0 and price > entry_price:
             log.info(
@@ -751,6 +751,7 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
             # A fresh confirmed scale-in can make a previously untradeable
             # precision remainder large enough to trade again.
             position["dust_topup_not_viable"] = False
+            position["dust_only"] = False
             position.pop("dust_topup_not_viable_reason", None)
             old_qty = float(position.get("qty") or 0)
             old_cost = float(position.get("cost") or 0)
@@ -1010,6 +1011,10 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
             remaining = max(0.0, float(position["qty"]) - disposed_qty)
             if remaining > 1e-12:
                 position["qty"] = remaining
+                if (position.get("dust_topup_not_viable")
+                        and (remaining + 1e-12 < float(((limits.get("amount") or {}).get("min")) or 0.00001)
+                             or remaining * price + 1e-8 < min_cost)):
+                    position["dust_only"] = True
                 position["cost"] = max(0.0, float(position.get("cost") or 0) - entry_cost)
                 if position.get("entry_fee_usd") is not None:
                     position["entry_fee_usd"] = max(0.0, entry_fee_total - allocated_entry_fee)
