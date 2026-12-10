@@ -421,9 +421,18 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
     }
 
 
+def closed_ohlcv_candles(candles, timeframe_ms=60_000, now_ms=None):
+    """Keep only candles whose full interval has ended; never drop a closed last row."""
+    now = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    return [
+        candle for candle in (candles or [])
+        if len(candle) >= 6 and int(candle[0]) + int(timeframe_ms) <= now
+    ]
+
+
 def analyze(candles):
-    # Candle-only price action: ignore the currently forming candle.
-    closed = candles[:-1]
+    # Use timestamps, not list position: Binance.US may return the latest bar already closed.
+    closed = closed_ohlcv_candles(candles, timeframe_ms=60_000)
     if len(closed) < 60:
         return None
 
@@ -605,8 +614,8 @@ def attach_btc_1m_pro(analysis, candles, symbol, session_candles):
         if not session_candles:
             raise ValueError("dados VWAP da sessão UTC indisponíveis")
         analysis["btc_1m_pro"] = btc_1m_pro.evaluate(
-            candles[:-1],
-            session_candles=session_candles,
+            closed_ohlcv_candles(candles, timeframe_ms=60_000),
+            session_candles=closed_ohlcv_candles(session_candles, timeframe_ms=60_000),
             adx_min=BTC_1M_PRO_ADX_MIN,
             volume_factor=BTC_1M_PRO_VOLUME_FACTOR,
         )
