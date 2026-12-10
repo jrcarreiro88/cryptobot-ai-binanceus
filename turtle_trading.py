@@ -76,10 +76,14 @@ def _channel(rows, lookback, field):
 
 def initial_state(starting_cash=25.0):
     return {
-        "version": 1, "cash_usd": float(starting_cash), "position": None,
-        "last_daily_candle": 0, "last_s1_trade_profitable": False,
-        "skipped_s1_breakout": False, "realized_pnl_usd": 0.0,
-        "fees_paid_usd": 0.0, "trades": [], "events": []
+        "version": 2, "cash_usd": float(starting_cash), "position": None,
+        "last_daily_candle": 0,
+        # System 1's skip rule is evaluated against the outcome of the prior
+        # 20-day breakout, including a breakout that was skipped.
+        "last_s1_breakout_profitable": False,
+        "s1_skip_tracker": None,
+        "realized_pnl_usd": 0.0, "fees_paid_usd": 0.0,
+        "trades": [], "events": []
     }
 
 
@@ -90,30 +94,53 @@ def _fee(notional, fee_rate):
 def on_price(daily_candles, state, price, equity_usd, *,
              max_order_usd=5.0, max_exposure_usd=25.0,
              risk_fraction=0.01, fee_rate=0.001,
-             min_notional_usd=1.0, max_units=4):
-    """Advance one independent Turtle position using the live ticker.
+             min_notional_usd=1.0, max_units=4,
+             tick_size=0.01, bar_open=None):
+    """Advance one long-only BTC/USD Turtle position using completed daily bars.
 
-    Returns a list of paper execution intents. Callers must persist state and
-    must never route these intents into the legacy process_signal function.
+    S1's skip tracker simulates every skipped 20-day breakout until its 2N
+    stop or 10-day channel exit, so skipped breakouts count in the next rule.
+    S2 remains an independent 55-day system. This Spot adaptation cannot short.
     """
     rows = _validate(daily_candles)
     result_state = deepcopy(state or initial_state())
-    events = []
     intents = []
     if len(rows) < 56:
         return result_state, [{"action": "WAIT", "reason": "Need 56 completed daily candles."}]
     n_value = calculate_n(rows, 20)
+    price = float(price or 0)
+    equity_usd = max(0.0, float(equity_usd or 0))
+    tick_size = max(0.0, float(tick_size or 0))
     if not n_value or n_value <= 0 or price <= 0:
         return result_state, [{"action": "WAIT", "reason": "N or ticker price unavailable."}]
 
     high20, low10 = _channel(rows, 20, 2), _channel(rows, 10, 3)
     high55, low20 = _channel(rows, 55, 2), _channel(rows, 20, 3)
-    position = result_state.get("position")
-    price = float(price)
-    equity_usd = max(0.0, float(equity_usd))
     max_order_usd = min(5.0, max(0.0, float(max_order_usd)))
     max_exposure_usd = min(25.0, max(0.0, float(max_exposure_usd)))
+    cash = max(0.0, float(result_state.get("cash_usd", 0.0)))
+    tracker = result_state.get("s1_skip_tracker")
 
+    # Resolve the outcome of a skipped S1 breakout before considering a new one.
+    if tracker:
+        hypothetical_stop = float(tracker["stop_price"])
+        if price <= hypothetical_stop:
+            result_state["last_s1_breakout_profitable"] = False
+            result_state["s1_skip_tracker"] = None
+            intents.append({"action": "S1_SKIPPED_BREAKOUT_LOSS",
+                            "entry_price": tracker["entry_price"], "exit_price": price,
+                            "reason": "Hypothetical 2N stop reached; next S1 breakout is eligible."})
+        elif price <= low10:
+            hypothetical_pnl = (price - float(tracker["entry_price"])) / float(tracker["entry_price"])
+            profitable = hypothetical_pnl > (2.0 * max(0.0, fee_rate))
+            result_state["last_s1_breakout_profitable"] = profitable
+            result_state["s1_skip_tracker"] = None
+            intents.append({"action": "S1_SKIPPED_BREAKOUT_RESOLVED",
+                            "entry_price": tracker["entry_price"], "exit_price": price,
+                            "profitable": profitable,
+                            "reason": "Hypothetical 10-day channel exit resolved the skipped S1 breakout."})
+
+    position = result_state.get("position")
     if position:
         stop = float(position["stop_price"])
         system = position["system"]
@@ -126,10 +153,11 @@ def on_price(daily_candles, state, price, equity_usd, *,
             cost = float(position["cost_usd"])
             entry_fees = float(position.get("entry_fees_usd", 0.0))
             pnl = proceeds - cost - entry_fees
-            result_state["cash_usd"] = float(result_state.get("cash_usd", 0.0)) + proceeds
+            result_state["cash_usd"] = cash + proceeds
             result_state["realized_pnl_usd"] = float(result_state.get("realized_pnl_usd", 0.0)) + pnl
             result_state["fees_paid_usd"] = float(result_state.get("fees_paid_usd", 0.0)) + fee
-            result_state["last_s1_trade_profitable"] = (pnl > 0) if system == "S1" else result_state.get("last_s1_trade_profitable", False)
+            if system == "S1":
+                result_state["last_s1_breakout_profitable"] = pnl > 0
             trade = {"system": system, "entry_price": position["average_entry"],
                      "exit_price": price, "qty": qty, "net_pnl_usd": pnl,
                      "exit_reason": "2N_STOP" if price <= stop else "CHANNEL_EXIT"}
@@ -139,15 +167,14 @@ def on_price(daily_candles, state, price, equity_usd, *,
             intents.append({"action": "SELL", **trade, "fee_usd": fee})
             return result_state, intents
 
-        # Turtle pyramiding: add one unit at each +0.5N, never more than four.
         units = int(position.get("units", 1))
         next_add = float(position["last_add_price"]) + 0.5 * n_value
         if units < max_units and price >= next_add:
             exposure = float(position["qty"]) * price
             remaining_exposure = max(0.0, max_exposure_usd - exposure)
-            cash = float(result_state.get("cash_usd", 0.0))
-            unit_qty = equity_usd * risk_fraction / n_value
-            spend = min(unit_qty * price, max_order_usd, remaining_exposure, cash / (1 + fee_rate))
+            unit_qty = equity_usd * max(0.0, risk_fraction) / n_value
+            spend = min(unit_qty * price, max_order_usd, remaining_exposure,
+                        cash / (1 + max(0.0, fee_rate)))
             if spend >= min_notional_usd:
                 qty = spend / price
                 fee = _fee(spend, fee_rate)
@@ -157,6 +184,8 @@ def on_price(daily_candles, state, price, equity_usd, *,
                 position["entry_fees_usd"] = float(position.get("entry_fees_usd", 0.0)) + fee
                 position["units"] = units + 1
                 position["last_add_price"] = price
+                # Original Turtle stop for the whole campaign moves to 2N
+                # below the latest unit's actual entry/add price.
                 position["stop_price"] = max(float(position["stop_price"]), price - 2.0 * n_value)
                 position["average_entry"] = position["cost_usd"] / max(position["qty"], 1e-12)
                 result_state["fees_paid_usd"] = float(result_state.get("fees_paid_usd", 0.0)) + fee
@@ -164,50 +193,64 @@ def on_price(daily_candles, state, price, equity_usd, *,
                                 "qty": qty, "notional_usd": spend, "fee_usd": fee,
                                 "units": units + 1, "stop_price": position["stop_price"]})
             return result_state, intents
+        return result_state, intents or [{"action": "HOLD", "system": system,
+                                           "stop_price": stop, "units": units, "n": n_value}]
 
-        return result_state, [{"action": "HOLD", "system": system, "stop_price": stop,
-                               "units": units, "n": n_value}]
+    # System 2 always takes its own 55-day breakout, regardless of S1 skip state.
+    # System 1 takes 20-day breakouts only when the previous S1 breakout was not
+    # profitable. A skipped breakout is tracked hypothetically through exit/stop.
+    threshold20 = high20 + tick_size
+    threshold55 = high55 + tick_size
+    open_price = float(bar_open) if bar_open is not None else None
 
-    # No position: System 1 takes 20-day breakouts unless the previous S1
-    # breakout was profitable. A skipped S1 signal activates its 55-day failsafe.
-    s1_break = price >= high20
-    s2_break = price >= high55
-    s1_skipped = bool(result_state.get("last_s1_trade_profitable"))
+    s2_triggered = price >= threshold55 or (open_price is not None and open_price >= threshold55)
+    s1_triggered = price >= threshold20 or (open_price is not None and open_price >= threshold20)
+    entry_price_20 = open_price if open_price is not None and open_price >= threshold20 else price
+    entry_price_55 = open_price if open_price is not None and open_price >= threshold55 else price
+
     chosen = None
-    if s1_skipped and s2_break:
-        chosen = ("S1", 55, "SYSTEM_1_55_DAY_FAILSAFE")
-    elif s2_break:
-        chosen = ("S2", 55, "SYSTEM_2_55_DAY_BREAKOUT")
-    elif s1_break and not s1_skipped:
-        chosen = ("S1", 20, "SYSTEM_1_20_DAY_BREAKOUT")
-    elif s1_break and s1_skipped:
-        result_state["skipped_s1_breakout"] = True
-        return result_state, [{"action": "SKIP_S1", "reason": "Previous S1 breakout trade was profitable; wait for 55-day failsafe."}]
+    if s2_triggered:
+        chosen = ("S2", entry_price_55, "SYSTEM_2_55_DAY_BREAKOUT", low20)
+    elif s1_triggered:
+        if result_state.get("last_s1_breakout_profitable") and not result_state.get("s1_skip_tracker"):
+            result_state["s1_skip_tracker"] = {
+                "entry_price": entry_price_20,
+                "stop_price": entry_price_20 - 2.0 * n_value,
+                "entry_time": int(rows[-1][0])
+            }
+            intents.append({"action": "SKIP_S1", "entry_price": entry_price_20,
+                            "stop_price": entry_price_20 - 2.0 * n_value,
+                            "reason": "Previous S1 breakout was profitable; track this skipped breakout until its hypothetical exit."})
+        elif not result_state.get("s1_skip_tracker"):
+            chosen = ("S1", entry_price_20, "SYSTEM_1_20_DAY_BREAKOUT", low10)
 
     if not chosen:
-        return result_state, [{"action": "WAIT", "reason": "No Turtle entry breakout.", "n": n_value,
-                               "s1_entry": high20, "s2_entry": high55}]
+        return result_state, intents or [{"action": "WAIT", "reason": "No eligible Turtle entry breakout.",
+                                          "n": n_value, "s1_entry": threshold20,
+                                          "s2_entry": threshold55}]
 
-    system, lookback, reason = chosen
-    unit_qty = equity_usd * risk_fraction / n_value
+    system, entry_price, reason, _exit_channel = chosen
+    unit_qty = equity_usd * max(0.0, risk_fraction) / n_value
     exposure = 0.0
-    spend = min(unit_qty * price, max_order_usd, max_exposure_usd - exposure,
-                float(result_state.get("cash_usd", 0.0)) / (1 + fee_rate))
+    spend = min(unit_qty * entry_price, max_order_usd, max_exposure_usd - exposure,
+                cash / (1 + max(0.0, fee_rate)))
     if spend < min_notional_usd:
-        return result_state, [{"action": "BLOCKED_SIZE", "reason": "N-based 1% risk unit is below exchange minimum or configured caps.",
-                               "unit_notional": unit_qty * price, "n": n_value}]
-    qty = spend / price
+        return result_state, intents + [{"action": "BLOCKED_SIZE",
+                "reason": "N-based 1% risk unit is below the exchange minimum or configured caps; risk is not increased.",
+                "unit_notional": unit_qty * entry_price, "n": n_value}]
+    qty = spend / entry_price
     fee = _fee(spend, fee_rate)
-    result_state["cash_usd"] = float(result_state.get("cash_usd", 0.0)) - spend - fee
+    result_state["cash_usd"] = cash - spend - fee
     result_state["fees_paid_usd"] = float(result_state.get("fees_paid_usd", 0.0)) + fee
     result_state["position"] = {
         "system": system, "units": 1, "qty": qty, "cost_usd": spend,
-        "entry_fees_usd": fee, "average_entry": price, "first_entry": price,
-        "last_add_price": price, "n": n_value, "stop_price": price - 2.0 * n_value,
-        "entry_channel": lookback, "entry_reason": reason
+        "entry_fees_usd": fee, "average_entry": entry_price, "first_entry": entry_price,
+        "last_add_price": entry_price, "n": n_value,
+        "stop_price": entry_price - 2.0 * n_value,
+        "entry_channel": 55 if system == "S2" else 20, "entry_reason": reason
     }
     intents.append({"action": "BUY", "system": system, "reason": reason,
-                    "price": price, "qty": qty, "notional_usd": spend,
-                    "fee_usd": fee, "n": n_value, "stop_price": price - 2.0 * n_value,
-                    "units": 1})
+                    "price": entry_price, "qty": qty, "notional_usd": spend,
+                    "fee_usd": fee, "n": n_value,
+                    "stop_price": entry_price - 2.0 * n_value, "units": 1})
     return result_state, intents
