@@ -374,14 +374,23 @@ def multi_timeframe_decision(results):
         signal, reason, trend = "SELL", "SELL confirmado: tendência 4h/1h alinhada, setup 15m, confirmação 5m, execução 1m, BTC 1M Pro, volume e MACD/RSI favoráveis.", "bearish"
     else:
         signal, trend = "WAIT", "mixed"
-        if trends == {"4h": "bullish", "1h": "bullish"} and btc_pro is not None and btc_pro.get("signal") != "BUY":
-            reason = "WAIT: BTC 1M Pro não confirmou BUY. " + btc_pro.get("reason", "")
-        elif trends == {"4h": "bearish", "1h": "bearish"} and btc_pro is not None and btc_pro.get("signal") != "SELL":
-            reason = "WAIT: BTC 1M Pro não confirmou SELL. " + btc_pro.get("reason", "")
-        else:
-            reason = ("WAIT: timeframes superiores não estão alinhados." if trends not in (
-                {"4h": "bullish", "1h": "bullish"}, {"4h": "bearish", "1h": "bearish"}) else
-                "WAIT: falta confirmação conjunta de candles, volume, MACD ou RSI nos timeframes menores.")
+        blockers = []
+        if trends not in ({"4h": "bullish", "1h": "bullish"}, {"4h": "bearish", "1h": "bearish"}):
+            blockers.append("tendências superiores 4h/1h divergentes: " + str(trends))
+        if not bullish_setup and not bearish_setup:
+            blockers.append("setup direcional não alinhado: " + ", ".join(
+                f"{tf}={frames[tf].get('candle_signal', 'WAIT')}" for tf in ("15m", "5m", "1m")
+            ))
+        if btc_pro is None:
+            blockers.append("BTC 1M Pro ausente; confirmação obrigatória não recebida")
+        elif btc_pro.get("signal") not in ("BUY", "SELL"):
+            blockers.append("BTC 1M Pro: " + btc_pro.get("reason", "sem confirmação"))
+        if not buy_confirm:
+            blockers.append("volume insuficiente em 5m/1m")
+        if not buy_momentum and not sell_momentum:
+            blockers.append("MACD/RSI não confirmam o mesmo lado em 5m/1m")
+        reason = "WAIT: " + ("; ".join(blockers) if blockers else
+                             "confirmações combinadas ainda incompletas.")
     decision = {"signal": signal, "reason": reason, "votes": {
         side: [tf for tf in required if frames[tf]["candle_signal"] == side]
         for side in ("BUY", "SELL")}, "trend": trend,
@@ -701,8 +710,8 @@ def main():
             signal_name = decision["signal"]
             price = one_minute["close"] if one_minute else usable[0]["close"]
             decision_reason = decision["reason"]
-            log.info("%s signal=%s multi_tf_score=%s price=%.8f votes=%s",
-                     symbol, signal_name, total, price, json.dumps(votes))
+            log.info("%s signal=%s multi_tf_score=%s price=%.8f votes=%s reason=%s",
+                     symbol, signal_name, total, price, json.dumps(votes), decision_reason)
             record_event({"type": "analysis", "symbol": symbol, "signal": signal_name,
                           "score": total, "price": price, "timeframes": results,
                           "votes": votes, "decision_reason": decision_reason,
