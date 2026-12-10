@@ -1,9 +1,9 @@
 """Guarded live execution for Binance.US Spot BTC/USD.
 
 Hard limits are enforced in this module, not just in configuration:
-- no order may exceed USD 5;
+- no trading order may exceed USD 10;
 - aggregate BTC exposure may not exceed USD 25;
-- sells are limited to bot-owned BTC inventory, USD 5 per order, and BTC/USD only.
+- sells are limited to bot-owned BTC inventory, USD 10 per trading order, and BTC/USD only.
 Pending or ambiguous orders block subsequent orders pending manual reconciliation.
 """
 import json
@@ -14,7 +14,9 @@ from pathlib import Path
 
 log = logging.getLogger("cryptobot.live")
 STATE = Path(os.getenv("LIVE_STATE_PATH", "/data/live_state.json"))
-HARD_MAX_ORDER_USD = 5.00
+HARD_MAX_ORDER_USD = 10.00
+BOOTSTRAP_MAX_ORDER_USD = 5.00
+BTC_FUNDING_MAX_ORDER_USD = 5.00
 HARD_MAX_EXPOSURE_USD = 25.00
 HARD_DAILY_LOSS_LIMIT_USD = 10.00
 MIN_ESTIMATED_EXIT_FEE_RATE = 0.001
@@ -73,7 +75,7 @@ def recover_known_auth_rejection():
     known_rejected = (
         pending.get("symbol") == "BTC/USD"
         and pending.get("side") == "sell"
-        and float(pending.get("max_usd") or 0) <= HARD_MAX_ORDER_USD
+        and float(pending.get("max_usd") or 0) <= BOOTSTRAP_MAX_ORDER_USD
         and created.startswith(("2026-12-09T20:10:", "2026-12-09T20:13:49"))
     )
     if not known_rejected:
@@ -156,13 +158,13 @@ def ensure_bootstrap_funds(exchange):
 
     amount_limits = (limits.get("amount") or {})
     min_amount = float(amount_limits.get("min") or 0.00001)
-    authorized_notional = min(HARD_MAX_ORDER_USD, free_btc * price)
+    authorized_notional = min(BOOTSTRAP_MAX_ORDER_USD, free_btc * price)
     if authorized_notional + 1e-8 < min_cost:
         log.warning("Initial funding not possible: free BTC value %.2f is below exchange minimum %.2f; no order sent.",
                     authorized_notional, min_cost)
         return False
 
-    raw_amount = min(free_btc, HARD_MAX_ORDER_USD / price)
+    raw_amount = min(free_btc, BOOTSTRAP_MAX_ORDER_USD / price)
     try:
         amount_text = exchange.amount_to_precision(symbol, raw_amount)
         amount = float(amount_text)
@@ -171,18 +173,18 @@ def ensure_bootstrap_funds(exchange):
         return False
     estimated_value = amount * price
     if (amount < min_amount or amount <= 0 or estimated_value + 1e-8 < min_cost
-            or estimated_value > HARD_MAX_ORDER_USD + 1e-8):
+            or estimated_value > BOOTSTRAP_MAX_ORDER_USD + 1e-8):
         log.warning("Initial funding blocked by exchange quantity/minimum or USD 5 cap; no order sent.")
         return False
 
     state["pending_order"] = {
         "symbol": symbol, "side": "sell", "amount": amount,
-        "max_usd": HARD_MAX_ORDER_USD, "purpose": "one_time_bootstrap",
+        "max_usd": BOOTSTRAP_MAX_ORDER_USD, "purpose": "one_time_bootstrap",
         "created_at": datetime.now(timezone.utc).isoformat()
     }
     _save(state)
     order, order_id, filled, proceeds, fee_usd, fee_btc, fee_known = _submit_and_confirm(exchange, symbol, "sell", amount, price)
-    if proceeds > HARD_MAX_ORDER_USD + 1e-8:
+    if proceeds > BOOTSTRAP_MAX_ORDER_USD + 1e-8:
         raise RuntimeError("Bootstrap SELL proceeds exceeded the USD 5 authorization; pending order retained.")
     bootstrap.update({
         "complete": True, "reason": "btc_converted_to_usd",
@@ -338,7 +340,7 @@ def ensure_authorized_btc_funding(exchange):
 
         # Leave a small price-movement cushion so market execution stays below
         # both the per-order ceiling and the user's aggregate authorization.
-        target_notional = min(HARD_MAX_ORDER_USD, remaining_budget, available_value) * 0.999
+        target_notional = min(BTC_FUNDING_MAX_ORDER_USD, remaining_budget, available_value) * 0.999
         raw_amount = min(remaining_btc, target_notional / price)
         try:
             amount_text = exchange.amount_to_precision(symbol, raw_amount)
@@ -348,21 +350,21 @@ def ensure_authorized_btc_funding(exchange):
             break
         estimated_notional = amount * price
         if (amount < min_amount or amount <= 0 or estimated_notional + 1e-8 < min_cost
-                or estimated_notional > HARD_MAX_ORDER_USD + 1e-8
+                or estimated_notional > BTC_FUNDING_MAX_ORDER_USD + 1e-8
                 or estimated_notional > remaining_budget + 1e-8):
             log.info("Authorized BTC funding complete or below exchange minimum; no further BTC order sent.")
             break
 
         state["pending_order"] = {
             "symbol": symbol, "side": "sell", "amount": amount,
-            "max_usd": HARD_MAX_ORDER_USD, "purpose": "user_authorized_btc_funding",
+            "max_usd": BTC_FUNDING_MAX_ORDER_USD, "purpose": "user_authorized_btc_funding",
             "created_at": datetime.now(timezone.utc).isoformat()
         }
         _save(state)
         order, order_id, filled, proceeds, fee_usd, fee_btc, fee_known = _submit_and_confirm(
             exchange, symbol, "sell", amount, price
         )
-        if proceeds > HARD_MAX_ORDER_USD + 1e-8:
+        if proceeds > BTC_FUNDING_MAX_ORDER_USD + 1e-8:
             raise RuntimeError("BTC funding SELL proceeds exceeded the USD 5 per-order hard cap; pending order retained.")
         if float(funding.get("gross_sold_usd") or 0) + proceeds > authorized_limit + 1e-8:
             raise RuntimeError("BTC funding exceeded the user's aggregate authorization; pending order retained.")
@@ -657,7 +659,7 @@ def process_signal(exchange, symbol, signal, reference_price):
         _save(state)
         order, order_id, filled, cost, fee_usd, fee_btc, fee_known = _submit_and_confirm(exchange, symbol, "buy", amount, price)
         if cost > max_order + 1e-8:
-            raise RuntimeError("Confirmed BUY cost exceeded the USD 5 hard cap; pending order retained.")
+            raise RuntimeError("Confirmed BUY cost exceeded the USD 10 hard cap; pending order retained.")
         net_qty = max(0.0, filled - fee_btc)
         if position:
             old_qty = float(position.get("qty") or 0)
@@ -744,7 +746,7 @@ def process_signal(exchange, symbol, signal, reference_price):
         _save(state)
         order, order_id, filled, proceeds, fee_usd, fee_btc, fee_known = _submit_and_confirm(exchange, symbol, "sell", amount, price)
         if proceeds > max_order + 1e-8:
-            raise RuntimeError("Confirmed SELL proceeds exceeded the USD 5 hard cap; pending order retained.")
+            raise RuntimeError("Confirmed SELL proceeds exceeded the USD 10 hard cap; pending order retained.")
         if position:
             disposed_qty = filled + fee_btc
             ratio = min(1.0, disposed_qty / max(float(position["qty"]), 1e-12))

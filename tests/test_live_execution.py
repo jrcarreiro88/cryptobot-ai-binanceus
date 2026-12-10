@@ -71,7 +71,7 @@ class LiveExecutionTests(unittest.TestCase):
         self.state_path = Path(self.temp.name) / "live_state.json"
         self.env = patch.dict(os.environ, {
             "LIVE_TRADING": "true",
-            "MAX_POSITION_USD": "5",
+            "MAX_POSITION_USD": "10",
             "MAX_TOTAL_EXPOSURE_USD": "25",
             "DAILY_LOSS_LIMIT_USD": "10",
             "LIVE_STATE_PATH": str(self.state_path),
@@ -89,7 +89,7 @@ class LiveExecutionTests(unittest.TestCase):
 
     def test_configured_order_cap_never_exceeds_hard_cap(self):
         with patch.dict(os.environ, {"MAX_POSITION_USD": "500"}):
-            self.assertEqual(live_execution._configured_cap("MAX_POSITION_USD", 5.0), 5.0)
+            self.assertEqual(live_execution._configured_cap("MAX_POSITION_USD", 10.0), 10.0)
 
     def test_permission_test_uses_non_executing_buy_from_usd(self):
         exchange = FakeExchange(free_usd=25.0, free_btc=0.0)
@@ -137,7 +137,7 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertAlmostEqual(position["entry_fee_usd"], 0.06, places=6)
         self.assertTrue(position["entry_fee_known"])
 
-    def test_buy_respects_five_dollar_order_cap(self):
+    def test_buy_respects_ten_dollar_order_cap(self):
         self.write_state({"day": "", "day_start_equity": None, "positions": {}, "pending_order": None})
         exchange = FakeExchange(free_usd=100.0, free_btc=0.0, total_usd=100.0, total_btc=0.0)
         live_execution.process_signal(exchange, "BTC/USD", "BUY", 50000.0)
@@ -224,11 +224,12 @@ class LiveExecutionTests(unittest.TestCase):
 
     def test_manual_btc_is_not_counted_as_bot_exposure_or_sold(self):
         self.write_state({"day": "", "day_start_equity": None, "positions": {}, "pending_order": None})
-        exchange = FakeExchange(free_usd=5.0, free_btc=0.01, total_usd=5.0, total_btc=0.01)
+        exchange = FakeExchange(free_usd=25.0, free_btc=0.01, total_usd=25.0, total_btc=0.01)
         live_execution.process_signal(exchange, "BTC/USD", "BUY", 50000.0)
         self.assertEqual(len(exchange.orders), 1)
         self.assertEqual(exchange.orders[0][2], "buy")
-        self.assertLessEqual(exchange.orders[0][3] * 50000.0, 5.0 + 1e-8)
+        self.assertLessEqual(exchange.orders[0][3] * 50000.0, 10.0 + 1e-8)
+        self.assertGreaterEqual(exchange.orders[0][3] * 50000.0, 9.99)
 
     def test_buy_stores_fee_and_sell_calculates_net_realized_profit(self):
         today = datetime.now(timezone.utc).date().isoformat()
@@ -241,8 +242,8 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertTrue(bought["entry_fee_known"])
         exchange.free_btc = bought["qty"]
         exchange.total_btc = bought["qty"]
-        exchange.free_usd = 95.0
-        exchange.total_usd = 95.0
+        exchange.free_usd = 90.0
+        exchange.total_usd = 90.0
         live_execution.process_signal(exchange, "BTC/USD", "SELL", 50000.0)
         self.assertEqual(len(exchange.orders), 1)
         self.assertIn("BTC/USD", self.read_state()["positions"])
