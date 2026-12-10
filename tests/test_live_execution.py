@@ -571,6 +571,44 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertGreaterEqual(rounded_remaining, 0.00001)
         self.assertGreaterEqual(rounded_remaining * exchange.price, 1.0)
 
+    def test_atr_exit_falls_back_when_safe_partial_is_below_precision_step(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        self.write_state({
+            "day": today, "day_start_equity": 25.0,
+            "positions": {"BTC/USD": {
+                "qty": 0.000031, "cost": 1.55, "entry_fee_usd": 0.0155,
+                "entry_fee_known": True, "entry_price": 50000.0,
+                "peak_price": 50000.0, "stop_price": 48300.0, "last_atr": 100.0
+            }},
+            "pending_order": None
+        })
+        exchange = FakeExchange(free_usd=22.0, free_btc=0.000031,
+                                total_usd=22.0, total_btc=0.000031)
+        exchange.price = 47600.0
+        exchange.precisionMode = 4
+        exchange.market = lambda symbol: {
+            "id": "BTCUSD",
+            "limits": {"cost": {"min": 1.0}, "amount": {"min": 0.00001}},
+            "precision": {"amount": 0.00001},
+        }
+
+        def precision_with_ccxt_minimum(symbol, amount):
+            if amount < 0.00001:
+                raise ValueError("InvalidOrder: amount below BTC step")
+            return f"{int(float(amount) * 100000) / 100000:.5f}"
+
+        exchange.amount_to_precision = precision_with_ccxt_minimum
+        live_execution.process_signal(exchange, "BTC/USD", "WAIT", 47600.0, atr=100.0)
+
+        self.assertEqual(len(exchange.orders), 1)
+        self.assertEqual(exchange.orders[0][2], "sell")
+        self.assertAlmostEqual(exchange.orders[0][3], 0.00003, places=8)
+        remaining = self.read_state()["positions"]["BTC/USD"]
+        self.assertGreater(remaining["qty"], 0)
+        self.assertLess(remaining["qty"], 0.00001)
+        self.assertTrue(remaining["dust_only"])
+        self.assertTrue(remaining["dust_topup_not_viable"])
+
     def test_atr_exit_sells_valid_slice_when_precision_would_leave_dust(self):
         today = datetime.now(timezone.utc).date().isoformat()
         self.write_state({
