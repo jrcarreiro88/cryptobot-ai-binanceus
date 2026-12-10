@@ -160,6 +160,7 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertAlmostEqual(position["qty"], 0.00020204, places=7)
         self.assertAlmostEqual(position["cost"], 9.99996, places=5)
         self.assertLess(position["entry_price"], 50000.0)
+        self.assertEqual(len(position["lots"]), 2)
         self.assertTrue(position["last_buy_at"])
 
 
@@ -290,6 +291,42 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertEqual(exchange.orders[0][2], "buy")
         self.assertLessEqual(exchange.orders[0][3] * 50000.0, 5.0 + 1e-8)
         self.assertGreaterEqual(exchange.orders[0][3] * 50000.0, 4.99)
+
+    def test_fifo_lot_allocation_uses_each_buy_cost_and_fee(self):
+        position = {
+            "qty": 0.0002, "cost": 9.0, "entry_fee_usd": 0.09,
+            "entry_fee_known": True, "entry_price": 45000.0,
+            "lots": [
+                {"lot_id": "buy-1", "buy_order_id": "buy-1", "qty": 0.0001,
+                 "cost_usd": 4.0, "entry_fee_usd": 0.04, "fee_known": True},
+                {"lot_id": "buy-2", "buy_order_id": "buy-2", "qty": 0.0001,
+                 "cost_usd": 5.0, "entry_fee_usd": 0.05, "fee_known": True},
+            ],
+        }
+        result = live_execution._fifo_cost_allocation(position, 0.00015, mutate=True)
+        self.assertAlmostEqual(result["entry_cost_usd"], 6.5, places=8)
+        self.assertAlmostEqual(result["entry_fee_usd"], 0.065, places=8)
+        self.assertTrue(result["entry_fee_known"])
+        self.assertEqual([x["buy_order_id"] for x in result["allocations"]], ["buy-1", "buy-2"])
+        self.assertAlmostEqual(result["allocations"][0]["qty_disposed"], 0.0001, places=10)
+        self.assertAlmostEqual(result["allocations"][1]["qty_disposed"], 0.00005, places=10)
+        self.assertAlmostEqual(position["qty"], 0.00005, places=10)
+        self.assertAlmostEqual(position["cost"], 2.5, places=8)
+        self.assertAlmostEqual(position["entry_fee_usd"], 0.025, places=8)
+        self.assertEqual(len(position["lots"]), 1)
+        self.assertEqual(position["lots"][0]["buy_order_id"], "buy-2")
+
+    def test_legacy_aggregate_position_migrates_to_one_fifo_lot(self):
+        position = {
+            "qty": 0.0001, "cost": 4.75, "entry_fee_usd": 0.0048,
+            "entry_fee_known": True, "entry_price": 47500.0, "order_id": "old-buy-7",
+        }
+        lots = live_execution._ensure_position_lots(position)
+        self.assertEqual(len(lots), 1)
+        self.assertEqual(lots[0]["buy_order_id"], "old-buy-7")
+        self.assertAlmostEqual(lots[0]["cost_usd"], 4.75)
+        self.assertAlmostEqual(lots[0]["entry_fee_usd"], 0.0048)
+        self.assertTrue(lots[0]["fee_known"])
 
     def test_buy_stores_fee_and_sell_calculates_net_realized_profit(self):
         today = datetime.now(timezone.utc).date().isoformat()
