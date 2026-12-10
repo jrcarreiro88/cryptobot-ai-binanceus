@@ -462,6 +462,20 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertTrue(closed["closed_trades"][-1]["fee_complete"])
 
 
+    def test_precision_ceil_infers_decimal_places_when_ccxt_mode_is_unrecognized(self):
+        exchange = FakeExchange()
+        exchange.precisionMode = 0  # Adapter mode is nonstandard/unset.
+        exchange.market = lambda symbol: {
+            "precision": {"amount": 5},
+        }
+        exchange.amount_to_precision = lambda symbol, amount: f"{int(float(amount) * 100000) / 100000:.5f}"
+
+        rounded = live_execution._amount_to_precision_ceil(
+            exchange, "BTC/USD", 0.000021875, exchange.market("BTC/USD")
+        )
+        self.assertAlmostEqual(rounded, 0.00003, places=8)
+        self.assertGreaterEqual(rounded * 48000.0, 1.0)
+
     def test_dust_topup_rounds_up_when_ccxt_would_truncate_below_minimum(self):
         today = datetime.now(timezone.utc).date().isoformat()
         self.write_state({
