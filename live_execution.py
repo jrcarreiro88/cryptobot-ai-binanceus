@@ -699,7 +699,9 @@ def process_signal(exchange, symbol, signal, reference_price):
             return
         free_btc = float((balance.get("free") or {}).get("BTC") or 0)
         owned_btc = max(0.0, float(position.get("qty") or 0))
-        sellable_btc = min(free_btc, owned_btc, max_order / price)
+        # Keep a 0.1% quantity cushion because exchange precision rounding can
+        # otherwise round a sell slightly above the USD 10 per-order ceiling.
+        sellable_btc = min(free_btc, owned_btc, (max_order / price) * 0.999)
         amount_limits = (limits.get("amount") or {})
         min_amount = float(amount_limits.get("min") or 0.00001)
         if sellable_btc + 1e-12 < min_amount:
