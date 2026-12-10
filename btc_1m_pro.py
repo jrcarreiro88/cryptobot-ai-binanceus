@@ -4,6 +4,9 @@ Only completed OHLCV candles are accepted. VWAP is anchored to the UTC day,
 which is the explicit session convention used by this service.
 """
 from math import isfinite
+import os
+
+import bnf_elastic
 
 
 def _ema(values, period):
@@ -128,7 +131,7 @@ def confirms_direction(direction, strategy_result):
     return strategy_result is not None and strategy_result.get("signal") == direction
 
 
-def evaluate(closed_candles, session_candles=None, adx_min=22.0, volume_factor=1.2):
+def _evaluate_base(closed_candles, session_candles=None, adx_min=22.0, volume_factor=1.2):
     """Evaluate the BTC 1M Pro conditions on completed candles only."""
     rows = list(closed_candles or [])
     if len(rows) < 220:
@@ -277,3 +280,31 @@ def evaluate(closed_candles, session_candles=None, adx_min=22.0, volume_factor=1
         "reason": reason,
         "candle_time": int(timestamps[i] / 1000),
     }
+
+
+
+def evaluate(closed_candles, session_candles=None, adx_min=22.0, volume_factor=1.2):
+    """Combine the existing BTC 1M Pro setup with an opt-in BNF Elastic path.
+
+    BNF_ELASTIC_ENABLED defaults to false so a new mean-reversion rule cannot
+    silently begin placing real orders before historical validation.
+    """
+    result = _evaluate_base(
+        closed_candles, session_candles=session_candles,
+        adx_min=adx_min, volume_factor=volume_factor,
+    )
+    if os.getenv("BNF_ELASTIC_ENABLED", "false").strip().lower() != "true":
+        return result
+
+    bnf = bnf_elastic.evaluate(closed_candles)
+    result["bnf_elastic"] = bnf
+    result["strategy_source"] = "btc_1m_pro"
+    if bnf.get("ready") and bnf.get("signal") in ("BUY", "SELL"):
+        result.update({
+            "signal": bnf["signal"],
+            "ready": True,
+            "confirmed": True,
+            "reason": bnf["reason"],
+            "strategy_source": "bnf_elastic",
+        })
+    return result
