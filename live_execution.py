@@ -6,6 +6,7 @@ Hard limits are enforced in this module, not just in configuration:
 - sells are limited to bot-owned BTC inventory, USD 5 per trading order, and BTC/USD only.
 Pending or ambiguous orders block subsequent orders pending manual reconciliation.
 """
+import copy
 import json
 import logging
 import os
@@ -89,6 +90,120 @@ def _save(data):
     tmp = STATE.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, indent=2))
     tmp.replace(STATE)
+
+
+def _ensure_position_lots(position):
+    """Migrate an aggregate position to one legacy lot, preserving its exact basis."""
+    lots = position.get("lots")
+    if isinstance(lots, list) and lots:
+        return lots
+    qty = max(0.0, float(position.get("qty") or 0))
+    if qty <= 1e-12:
+        position["lots"] = []
+        return position["lots"]
+    fee_known = bool(position.get("entry_fee_known")) and position.get("entry_fee_usd") is not None
+    position["lots"] = [{
+        "lot_id": str(position.get("order_id") or "legacy-aggregate"),
+        "buy_order_id": position.get("order_id"),
+        "time": position.get("last_buy_at"),
+        "qty": qty,
+        "cost_usd": max(0.0, float(position.get("cost") or 0)),
+        "entry_fee_usd": float(position.get("entry_fee_usd") or 0) if fee_known else None,
+        "fee_known": fee_known,
+        "source": "legacy_position_migration",
+    }]
+    return position["lots"]
+
+
+def _sync_position_from_lots(position):
+    """Keep legacy aggregate fields consistent with the authoritative FIFO lots."""
+    lots = _ensure_position_lots(position)
+    lots = [lot for lot in lots if float(lot.get("qty") or 0) > 1e-12]
+    position["lots"] = lots
+    qty = sum(max(0.0, float(lot.get("qty") or 0)) for lot in lots)
+    cost = sum(max(0.0, float(lot.get("cost_usd") or 0)) for lot in lots)
+    fees_known = all(bool(lot.get("fee_known")) and lot.get("entry_fee_usd") is not None for lot in lots)
+    position["qty"] = qty
+    position["cost"] = cost
+    position["entry_fee_known"] = fees_known
+    position["entry_fee_usd"] = (
+        sum(float(lot.get("entry_fee_usd") or 0) for lot in lots) if fees_known else None
+    )
+    position["entry_price"] = cost / qty if qty > 0 else 0.0
+    return position
+
+
+def _fifo_cost_allocation(position, disposed_qty, mutate=False):
+    """Allocate BTC cost and buy fees to a sale using FIFO lots.
+
+    disposed_qty includes BTC-denominated sell fees because those BTC also leave
+    bot-owned inventory. USD proceeds and USD sell fees are accounted separately.
+    """
+    working = copy.deepcopy(position)
+    lots = _ensure_position_lots(working)
+    remaining_to_allocate = max(0.0, float(disposed_qty))
+    allocated_cost = 0.0
+    allocated_entry_fee = 0.0
+    fees_known = True
+    allocations = []
+    for lot in lots:
+        lot_qty = max(0.0, float(lot.get("qty") or 0))
+        if lot_qty <= 1e-12 or remaining_to_allocate <= 1e-12:
+            continue
+        take = min(lot_qty, remaining_to_allocate)
+        ratio = take / lot_qty
+        lot_cost = max(0.0, float(lot.get("cost_usd") or 0)) * ratio
+        lot_fee_known = bool(lot.get("fee_known")) and lot.get("entry_fee_usd") is not None
+        lot_fee = float(lot.get("entry_fee_usd") or 0) * ratio if lot_fee_known else None
+        allocated_cost += lot_cost
+        if lot_fee_known:
+            allocated_entry_fee += lot_fee
+        else:
+            fees_known = False
+        allocations.append({
+            "lot_id": lot.get("lot_id"),
+            "buy_order_id": lot.get("buy_order_id"),
+            "qty_disposed": take,
+            "entry_cost_usd": lot_cost,
+            "entry_fee_usd": lot_fee,
+            "fee_known": lot_fee_known,
+        })
+        lot["qty"] = lot_qty - take
+        lot["cost_usd"] = max(0.0, float(lot.get("cost_usd") or 0) - lot_cost)
+        if lot_fee_known:
+            lot["entry_fee_usd"] = max(0.0, float(lot.get("entry_fee_usd") or 0) - lot_fee)
+        remaining_to_allocate -= take
+
+    if remaining_to_allocate > 1e-9:
+        raise RuntimeError(
+            f"FIFO sale allocation exceeds tracked bot inventory by {remaining_to_allocate:.10f} BTC."
+        )
+    if mutate:
+        position["lots"] = working["lots"]
+        _sync_position_from_lots(position)
+    return {
+        "entry_cost_usd": allocated_cost,
+        "entry_fee_usd": allocated_entry_fee if fees_known else None,
+        "entry_fee_known": fees_known,
+        "allocations": allocations,
+    }
+
+
+def _append_buy_lot(position, *, net_qty, cost_usd, fee_usd, fee_known, order_id, created_at=None):
+    """Append one confirmed BUY as a distinct cost-basis lot."""
+    _ensure_position_lots(position)
+    position.setdefault("lots", []).append({
+        "lot_id": str(order_id),
+        "buy_order_id": str(order_id),
+        "time": created_at or datetime.now(timezone.utc).isoformat(),
+        "qty": max(0.0, float(net_qty)),
+        "cost_usd": max(0.0, float(cost_usd)),
+        "entry_fee_usd": float(fee_usd) if fee_known else None,
+        "fee_known": bool(fee_known),
+        "source": "confirmed_buy",
+    })
+    _sync_position_from_lots(position)
+    return position
 
 
 
@@ -758,32 +873,25 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
         if cost > max_order + 1e-8:
             raise RuntimeError("Confirmed BUY cost exceeded the USD 5 hard cap; pending order retained.")
         net_qty = max(0.0, filled - fee_btc)
+        buy_time = datetime.now(timezone.utc).isoformat()
         if position:
-            # A fresh confirmed scale-in can make a previously untradeable
-            # precision remainder large enough to trade again.
+            # Preserve each confirmed fill as its own lot; aggregate fields are
+            # derived from those lots and remain available to existing risk logic.
+            _append_buy_lot(position, net_qty=net_qty, cost_usd=cost, fee_usd=fee_usd,
+                            fee_known=fee_known, order_id=order_id, created_at=buy_time)
             position["dust_topup_not_viable"] = False
             position["dust_only"] = False
             position.pop("dust_topup_not_viable_reason", None)
-            old_qty = float(position.get("qty") or 0)
-            old_cost = float(position.get("cost") or 0)
-            old_fee_known = bool(position.get("entry_fee_known")) and position.get("entry_fee_usd") is not None
-            old_fee = float(position.get("entry_fee_usd") or 0)
-            combined_qty = old_qty + net_qty
-            combined_cost = old_cost + cost
-            combined_fee_known = old_fee_known and fee_known
-            state["positions"][symbol] = {
-                "qty": combined_qty, "cost": combined_cost,
-                "entry_fee_usd": old_fee + fee_usd if combined_fee_known else None,
-                "entry_fee_known": combined_fee_known,
-                "entry_price": combined_cost / combined_qty if combined_qty > 0 else float(order.get("average") or price),
-                "peak_price": max(float(position.get("peak_price") or 0), float(order.get("average") or price)),
-                "stop_price": max(float(position.get("stop_price") or 0), float(order.get("average") or price) - 2.0 * float(atr or position.get("last_atr") or 0)) if float(atr or position.get("last_atr") or 0) > 0 else position.get("stop_price"),
-                "last_atr": float(atr or position.get("last_atr") or 0),
-                "last_buy_at": datetime.now(timezone.utc).isoformat(),
-                "dust_only": False,
-                "dust_topup_not_viable": False,
-                "order_id": order_id
-            }
+            position["peak_price"] = max(float(position.get("peak_price") or 0), float(order.get("average") or price))
+            atr_for_stop = float(atr or position.get("last_atr") or 0)
+            if atr_for_stop > 0:
+                position["stop_price"] = max(
+                    float(position.get("stop_price") or 0),
+                    float(order.get("average") or price) - 2.0 * atr_for_stop
+                )
+            position["last_atr"] = atr_for_stop
+            position["last_buy_at"] = buy_time
+            position["order_id"] = order_id
         else:
             state["positions"][symbol] = {
                 "qty": net_qty, "cost": cost,
@@ -793,9 +901,13 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
                 "peak_price": float(order.get("average") or price),
                 "stop_price": float(order.get("average") or price) - 2.0 * float(atr) if float(atr or 0) > 0 else None,
                 "last_atr": float(atr or 0),
-                "last_buy_at": datetime.now(timezone.utc).isoformat(),
-                "order_id": order_id
+                "last_buy_at": buy_time,
+                "order_id": order_id,
+                "lots": [],
             }
+            _append_buy_lot(state["positions"][symbol], net_qty=net_qty, cost_usd=cost,
+                            fee_usd=fee_usd, fee_known=fee_known,
+                            order_id=order_id, created_at=buy_time)
         if fee_known:
             state["fees_paid_usd"] = float(state.get("fees_paid_usd") or 0) + fee_usd
         state["pending_order"] = None
@@ -863,22 +975,11 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
                     raise RuntimeError("Confirmed dust top-up BUY exceeded the USD 25 exposure cap; pending order retained.")
 
                 net_qty = max(0.0, filled - fee_btc)
-                old_qty = max(0.0, float(position.get("qty") or 0))
-                old_cost = max(0.0, float(position.get("cost") or 0))
-                old_fee_known = bool(position.get("entry_fee_known")) and position.get("entry_fee_usd") is not None
-                old_fee = float(position.get("entry_fee_usd") or 0)
-                combined_qty = old_qty + net_qty
-                combined_cost = old_cost + cost
-                combined_fee_known = old_fee_known and fee_known
-                position.update({
-                    "qty": combined_qty,
-                    "cost": combined_cost,
-                    "entry_fee_usd": old_fee + fee_usd if combined_fee_known else None,
-                    "entry_fee_known": combined_fee_known,
-                    "entry_price": combined_cost / combined_qty if combined_qty > 0 else float(order.get("average") or price),
-                    "last_buy_at": datetime.now(timezone.utc).isoformat(),
-                    "dust_topup_order_id": order_id
-                })
+                topup_time = datetime.now(timezone.utc).isoformat()
+                _append_buy_lot(position, net_qty=net_qty, cost_usd=cost, fee_usd=fee_usd,
+                                fee_known=fee_known, order_id=order_id, created_at=topup_time)
+                position["last_buy_at"] = topup_time
+                position["dust_topup_order_id"] = order_id
                 if fee_known:
                     state["fees_paid_usd"] = float(state.get("fees_paid_usd") or 0) + fee_usd
                 state["pending_order"] = None
@@ -981,9 +1082,12 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
         if owned_btc <= 0 or owned_cost <= 0:
             log.warning("LIVE BLOCK SELL: invalid bot-owned cost basis; refusing market exit.")
             return
-        allocated_ratio = min(1.0, amount / owned_btc)
-        allocated_cost = owned_cost * allocated_ratio
-        allocated_entry_fee = entry_fee_total * allocated_ratio
+        fifo_preview = _fifo_cost_allocation(position, amount, mutate=False)
+        allocated_cost = fifo_preview["entry_cost_usd"]
+        allocated_entry_fee = fifo_preview["entry_fee_usd"]
+        if not fifo_preview["entry_fee_known"] or allocated_entry_fee is None:
+            log.warning("LIVE BLOCK SELL: FIFO lot entry commission is unknown; refusing to claim a net result.")
+            return
         observed_entry_fee_rate = entry_fee_total / owned_cost
         estimated_exit_fee_rate = max(MIN_ESTIMATED_EXIT_FEE_RATE, observed_entry_fee_rate * SELL_FEE_SAFETY_MULTIPLIER)
         estimated_net_proceeds = estimated_proceeds * (1.0 - estimated_exit_fee_rate) * (1.0 - SELL_SLIPPAGE_BUFFER_RATE)
@@ -1017,25 +1121,23 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
             raise RuntimeError("Confirmed SELL proceeds exceeded the USD 5 hard cap; pending order retained.")
         if position:
             disposed_qty = filled + fee_btc
-            ratio = min(1.0, disposed_qty / max(float(position["qty"]), 1e-12))
-            entry_cost = float(position.get("cost") or 0) * ratio
-            entry_fee_known = bool(position.get("entry_fee_known"))
-            entry_fee_total = float(position.get("entry_fee_usd") or 0)
-            allocated_entry_fee = entry_fee_total * ratio
-            remaining = max(0.0, float(position["qty"]) - disposed_qty)
+            fifo_result = _fifo_cost_allocation(position, disposed_qty, mutate=True)
+            entry_cost = fifo_result["entry_cost_usd"]
+            allocated_entry_fee = fifo_result["entry_fee_usd"]
+            entry_fee_known = fifo_result["entry_fee_known"]
+            remaining = max(0.0, float(position.get("qty") or 0))
             if remaining > 1e-12:
-                position["qty"] = remaining
                 if (position.get("dust_topup_not_viable")
                         and (remaining + 1e-12 < float(((limits.get("amount") or {}).get("min")) or 0.00001)
                              or remaining * price + 1e-8 < min_cost)):
                     position["dust_only"] = True
-                position["cost"] = max(0.0, float(position.get("cost") or 0) - entry_cost)
-                if position.get("entry_fee_usd") is not None:
-                    position["entry_fee_usd"] = max(0.0, entry_fee_total - allocated_entry_fee)
             else:
                 state["positions"].pop(symbol, None)
-            fees_complete = fee_known and entry_fee_known
-            realized_pnl = (proceeds - fee_usd - entry_cost - allocated_entry_fee) if fees_complete else None
+            fees_complete = fee_known and entry_fee_known and allocated_entry_fee is not None
+            realized_pnl = (
+                proceeds - fee_usd - entry_cost - allocated_entry_fee
+                if fees_complete else None
+            )
             if fee_known:
                 state["fees_paid_usd"] = float(state.get("fees_paid_usd") or 0) + fee_usd
             if realized_pnl is not None:
@@ -1043,8 +1145,11 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
             state.setdefault("closed_trades", []).append({
                 "time": datetime.now(timezone.utc).isoformat(), "order_id": order_id,
                 "gross_proceeds_usd": proceeds, "sell_fee_usd": fee_usd if fee_known else None,
-                "entry_cost_usd": entry_cost, "entry_fee_usd": allocated_entry_fee if entry_fee_known else None,
-                "net_profit_usd": realized_pnl, "fee_complete": fees_complete
+                "entry_cost_usd": entry_cost,
+                "entry_fee_usd": allocated_entry_fee if entry_fee_known else None,
+                "net_profit_usd": realized_pnl, "fee_complete": fees_complete,
+                "accounting_method": "FIFO",
+                "lot_allocations": fifo_result["allocations"],
             })
             state["closed_trades"] = state["closed_trades"][-100:]
         else:
