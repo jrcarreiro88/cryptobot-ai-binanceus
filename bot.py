@@ -225,6 +225,156 @@ def detect_candlestick_patterns(closed):
             found.append("three_inside_down")
     return found
 
+
+def calculate_indicators(closed):
+    """Calculate closed-candle trend, momentum, volatility and volume indicators."""
+    highs = [float(c[2]) for c in closed]
+    lows = [float(c[3]) for c in closed]
+    closes = [float(c[4]) for c in closed]
+    volumes = [float(c[5] or 0) for c in closed]
+
+    def ema_series(values, period):
+        if len(values) < period:
+            return []
+        alpha = 2.0 / (period + 1.0)
+        out = [sum(values[:period]) / period]
+        for value in values[period:]:
+            out.append(alpha * value + (1.0 - alpha) * out[-1])
+        return out
+
+    def wilder(values, period):
+        if len(values) < period:
+            return []
+        out = [sum(values[:period]) / period]
+        for value in values[period:]:
+            out.append((out[-1] * (period - 1) + value) / period)
+        return out
+
+    ema9 = ema_series(closes, 9)
+    ema20 = ema_series(closes, 20)
+    ema21 = ema_series(closes, 21)
+    ema50 = ema_series(closes, 50)
+    changes = [closes[i] - closes[i - 1] for i in range(1, len(closes))]
+    gains = [max(x, 0.0) for x in changes]
+    losses = [max(-x, 0.0) for x in changes]
+    avg_gains = wilder(gains, 14)
+    avg_losses = wilder(losses, 14)
+    rsi_value = None
+    if avg_gains and avg_losses:
+        rsi_value = 100.0 if avg_losses[-1] == 0 else 100.0 - 100.0 / (1.0 + avg_gains[-1] / avg_losses[-1])
+
+    tr = []
+    plus_dm = []
+    minus_dm = []
+    for i in range(1, len(closed)):
+        up_move = highs[i] - highs[i - 1]
+        down_move = lows[i - 1] - lows[i]
+        tr.append(max(highs[i] - lows[i], abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1])))
+        plus_dm.append(up_move if up_move > down_move and up_move > 0 else 0.0)
+        minus_dm.append(down_move if down_move > up_move and down_move > 0 else 0.0)
+    atr_series = wilder(tr, 14)
+    atr_value = atr_series[-1] if atr_series else None
+    adx_value = None
+    if atr_series and len(plus_dm) >= 14:
+        plus_sm = wilder(plus_dm, 14)
+        minus_sm = wilder(minus_dm, 14)
+        dx = []
+        offset = len(tr) - len(plus_sm)
+        for j, atr in enumerate(atr_series):
+            idx = j + offset
+            if atr <= 0:
+                continue
+            pdi = 100.0 * plus_sm[j] / atr
+            mdi = 100.0 * minus_sm[j] / atr
+            dx.append(100.0 * abs(pdi - mdi) / max(pdi + mdi, 1e-12))
+        adx_sm = wilder(dx, 14)
+        adx_value = adx_sm[-1] if adx_sm else (sum(dx[-14:]) / len(dx[-14:]) if dx else None)
+
+    macd_line = signal_line = macd_hist = None
+    fast_ema, slow_ema = ema_series(closes, 12), ema_series(closes, 26)
+    if fast_ema and slow_ema:
+        # Align both EMA series to their common trailing window.
+        common = min(len(fast_ema), len(slow_ema))
+        macd_values = [fast_ema[-common + i] - slow_ema[-common + i] for i in range(common)]
+        signal_values = ema_series(macd_values, 9)
+        if signal_values:
+            macd_line = macd_values[-1]
+            signal_line = signal_values[-1]
+            macd_hist = macd_line - signal_line
+
+    bb_mid = sum(closes[-20:]) / 20.0 if len(closes) >= 20 else None
+    bb_upper = bb_lower = None
+    if bb_mid is not None:
+        variance = sum((x - bb_mid) ** 2 for x in closes[-20:]) / 20.0
+        deviation = variance ** 0.5
+        bb_upper, bb_lower = bb_mid + 2 * deviation, bb_mid - 2 * deviation
+
+    volume_avg = sum(volumes[-20:]) / 20.0 if len(volumes) >= 20 else None
+    volume_ratio = volumes[-1] / volume_avg if volume_avg and volume_avg > 0 else None
+    typical = [(highs[i] + lows[i] + closes[i]) / 3.0 for i in range(max(0, len(closed) - 20), len(closed))]
+    vwap_volumes = volumes[-len(typical):]
+    vwap_denominator = sum(vwap_volumes)
+    vwap_value = (sum(p * v for p, v in zip(typical, vwap_volumes)) / vwap_denominator
+                  if vwap_denominator > 0 else None)
+
+    last = closes[-1]
+    trend = "bullish" if ema20 and ema50 and ema20[-1] > ema50[-1] and last > ema20[-1] else (
+        "bearish" if ema20 and ema50 and ema20[-1] < ema50[-1] and last < ema20[-1] else "neutral")
+    return {
+        "ema9": ema9[-1] if ema9 else None, "ema20": ema20[-1] if ema20 else None,
+        "ema21": ema21[-1] if ema21 else None, "ema50": ema50[-1] if ema50 else None,
+        "trend": trend, "rsi14": rsi_value, "macd": macd_line,
+        "macd_signal": signal_line, "macd_histogram": macd_hist,
+        "atr14": atr_value, "adx14": adx_value, "volume_sma20": volume_avg,
+        "volume_ratio": volume_ratio, "volume_confirmed": bool(volume_ratio is not None and volume_ratio >= 1.15),
+        "vwap20": vwap_value, "bollinger_mid": bb_mid,
+        "bollinger_upper": bb_upper, "bollinger_lower": bb_lower,
+        "close_above_vwap": bool(vwap_value is not None and last > vwap_value),
+    }
+
+
+def multi_timeframe_decision(results):
+    """Require aligned 4h/1h trend, 15m setup, 5m confirmation and 1m execution."""
+    required = ("4h", "1h", "15m", "5m", "1m")
+    missing = [tf for tf in required if not results.get(tf)]
+    if missing:
+        return {"signal": "WAIT", "reason": "WAIT: dados insuficientes em " + ", ".join(missing),
+                "votes": {}, "trend": "unknown"}
+    frames = {tf: results[tf] for tf in required}
+    indicators = {tf: frames[tf].get("indicators", {}) for tf in required}
+    trends = {tf: indicators[tf].get("trend", "neutral") for tf in ("4h", "1h")}
+    bullish_setup = (frames["15m"]["candle_signal"] == "BUY"
+                     and frames["5m"]["candle_signal"] == "BUY"
+                     and frames["1m"]["candle_signal"] == "BUY")
+    bearish_setup = (frames["15m"]["candle_signal"] == "SELL"
+                     and frames["5m"]["candle_signal"] == "SELL"
+                     and frames["1m"]["candle_signal"] == "SELL")
+    buy_confirm = all(indicators[tf].get("volume_confirmed") for tf in ("5m", "1m"))
+    sell_confirm = buy_confirm
+    buy_momentum = all((indicators[tf].get("macd_histogram") is not None
+                        and indicators[tf]["macd_histogram"] > 0
+                        and 40 <= (indicators[tf].get("rsi14") or 0) <= 72)
+                       for tf in ("5m", "1m"))
+    sell_momentum = all((indicators[tf].get("macd_histogram") is not None
+                         and indicators[tf]["macd_histogram"] < 0
+                         and 28 <= (indicators[tf].get("rsi14") or 100) <= 60)
+                        for tf in ("5m", "1m"))
+    if trends == {"4h": "bullish", "1h": "bullish"} and bullish_setup and buy_confirm and buy_momentum:
+        signal, reason, trend = "BUY", "BUY confirmado: tendência 4h/1h alinhada, setup 15m, confirmação 5m, execução 1m, volume e MACD/RSI favoráveis.", "bullish"
+    elif trends == {"4h": "bearish", "1h": "bearish"} and bearish_setup and sell_confirm and sell_momentum:
+        signal, reason, trend = "SELL", "SELL confirmado: tendência 4h/1h alinhada, setup 15m, confirmação 5m, execução 1m, volume e MACD/RSI favoráveis.", "bearish"
+    else:
+        signal, trend = "WAIT", "mixed"
+        reason = ("WAIT: timeframes superiores não estão alinhados." if trends not in (
+            {"4h": "bullish", "1h": "bullish"}, {"4h": "bearish", "1h": "bearish"}) else
+            "WAIT: falta confirmação conjunta de candles, volume, MACD ou RSI nos timeframes menores.")
+    return {"signal": signal, "reason": reason, "votes": {
+        side: [tf for tf in required if frames[tf]["candle_signal"] == side]
+        for side in ("BUY", "SELL")}, "trend": trend,
+        "timeframe_trends": trends, "volume_confirmed": buy_confirm if signal == "BUY" else sell_confirm if signal == "SELL" else False}
+
+
+
 def analyze(candles):
     # Candle-only price action: ignore the currently forming candle.
     closed = candles[:-1]
@@ -278,25 +428,13 @@ def analyze(candles):
     elif "vendedores prevalecendo" in sequence["dominance"] or "vantagem recente dos vendedores" in sequence["dominance"]:
         score -= 1
 
-    # Candle-only strategy: EMA crossover is not calculated or used.
     last_close = float(closed[-1][4])
-    # TradingView ta.rsi uses Wilder's RMA smoothing.
-    changes = [closes[i] - closes[i - 1] for i in range(1, len(closes))]
-    gains = [max(change, 0.0) for change in changes]
-    losses = [max(-change, 0.0) for change in changes]
-    avg_gain = sum(gains[:7]) / 7
-    avg_loss = sum(losses[:7]) / 7
-    rsi_series = [None] * 7
-    rsi_series.append(100.0 if avg_loss == 0 else 100 - 100 / (1 + avg_gain / avg_loss))
-    for i in range(7, len(gains)):
-        avg_gain = (avg_gain * 6 + gains[i]) / 7
-        avg_loss = (avg_loss * 6 + losses[i]) / 7
-        rsi_series.append(100.0 if avg_loss == 0 else 100 - 100 / (1 + avg_gain / avg_loss))
-    current_rsi = rsi_series[-1]
+    indicators = calculate_indicators(closed)
+    current_rsi = indicators.get("rsi14")
     bullish_follow_through = last_close > float(closed[-2][4])
     bearish_follow_through = last_close < float(closed[-2][4])
+    volume_confirmed = indicators.get("volume_confirmed", False)
 
-    # Candle-price-action strategy: completed formations and market location decide signals.
     bullish_context = ("compradores prevalecendo" in sequence["dominance"]
                        or "vantagem recente dos compradores" in sequence["dominance"]
                        or "suporte" in sequence["price_zone"])
@@ -306,16 +444,16 @@ def analyze(candles):
     candle_signal = "WAIT"
     if bull_hits and not bear_hits and bullish_context:
         candle_signal = "BUY"
-        decision_reason = "Padrão de alta confirmado no fechamento, sem padrão contrário e com contexto comprador/suporte: " + ", ".join(bull_hits)
+        decision_reason = "Padrão de alta fechado com contexto comprador/suporte: " + ", ".join(bull_hits)
     elif bear_hits and not bull_hits and bearish_context:
         candle_signal = "SELL"
-        decision_reason = "Padrão de baixa confirmado no fechamento, sem padrão contrário e com contexto vendedor/resistência: " + ", ".join(bear_hits)
+        decision_reason = "Padrão de baixa fechado com contexto vendedor/resistência: " + ", ".join(bear_hits)
     elif bull_hits and bear_hits:
-        decision_reason = "WAIT: padrões de alta e baixa conflitantes no candle fechado."
+        decision_reason = "WAIT: padrões de alta e baixa conflitantes."
     elif bull_hits or bear_hits:
-        decision_reason = "WAIT: padrão detectado, mas sem confirmação suficiente pela estrutura/preço."
+        decision_reason = "WAIT: padrão detectado sem confirmação de contexto."
     else:
-        decision_reason = "WAIT: nenhum padrão direcional de candle confirmado."
+        decision_reason = "WAIT: nenhum padrão direcional confirmado."
 
     return {
         "close": last_close,
@@ -336,7 +474,8 @@ def analyze(candles):
         "market_structure": structure,
         "bullish_follow_through": bullish_follow_through,
         "bearish_follow_through": bearish_follow_through,
-        "volume_confirmed": None,
+        "volume_confirmed": volume_confirmed,
+        "indicators": indicators,
         "score": score,
         "candle_signal": candle_signal,
         "decision_reason": decision_reason,
@@ -475,15 +614,13 @@ def main():
             usable = [v for v in results.values() if v]
             if not usable:
                 continue
-            # The requested Pine strategy is specifically M1; other timeframes remain context only.
             total = sum(v["score"] for v in usable)
-            votes = {side: [tf for tf, v in results.items() if v and v["candle_signal"] == side]
-                     for side in ("BUY", "SELL")}
             one_minute = results.get("1m")
-            signal_name = one_minute["candle_signal"] if one_minute else "WAIT"
+            decision = multi_timeframe_decision(results)
+            votes = decision["votes"]
+            signal_name = decision["signal"]
             price = one_minute["close"] if one_minute else usable[0]["close"]
-            decision_reason = ("M1 — " + one_minute["decision_reason"] if one_minute
-                               else "Aguardando dados suficientes do gráfico M1.")
+            decision_reason = decision["reason"]
             log.info("%s signal=%s multi_tf_score=%s price=%.8f votes=%s",
                      symbol, signal_name, total, price, json.dumps(votes))
             record_event({"type": "analysis", "symbol": symbol, "signal": signal_name,
