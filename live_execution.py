@@ -410,8 +410,12 @@ def process_signal(exchange, symbol, signal, reference_price):
             log.warning("LIVE BLOCK BUY: daily loss circuit breaker reached.")
             return
         if position:
-            log.info("LIVE HOLD: BTC/USD position already tracked.")
-            return
+            existing_qty = float(position.get("qty") or 0)
+            min_amount = float(((limits.get("amount") or {}).get("min")) or 0.00001)
+            if existing_qty >= min_amount:
+                log.info("LIVE HOLD: BTC/USD position already tracked.")
+                return
+            log.info("LIVE BUY: adding to bot-owned BTC dust below exchange minimum.")
         free_usd = float((balance.get("free") or {}).get("USD") or 0)
         remaining_exposure = max(0.0, max_exposure - exposure)
         spend = min(max_order, free_usd, remaining_exposure)
@@ -440,13 +444,29 @@ def process_signal(exchange, symbol, signal, reference_price):
         if cost > max_order + 1e-8:
             raise RuntimeError("Confirmed BUY cost exceeded the USD 5 hard cap; pending order retained.")
         net_qty = max(0.0, filled - fee_btc)
-        state["positions"][symbol] = {
-            "qty": net_qty, "cost": cost,
-            "entry_fee_usd": fee_usd if fee_known else None,
-            "entry_fee_known": fee_known,
-            "entry_price": float(order.get("average") or price),
-            "order_id": order_id
-        }
+        if position:
+            old_qty = float(position.get("qty") or 0)
+            old_cost = float(position.get("cost") or 0)
+            old_fee_known = bool(position.get("entry_fee_known")) and position.get("entry_fee_usd") is not None
+            old_fee = float(position.get("entry_fee_usd") or 0)
+            combined_qty = old_qty + net_qty
+            combined_cost = old_cost + cost
+            combined_fee_known = old_fee_known and fee_known
+            state["positions"][symbol] = {
+                "qty": combined_qty, "cost": combined_cost,
+                "entry_fee_usd": old_fee + fee_usd if combined_fee_known else None,
+                "entry_fee_known": combined_fee_known,
+                "entry_price": combined_cost / combined_qty if combined_qty > 0 else float(order.get("average") or price),
+                "order_id": order_id
+            }
+        else:
+            state["positions"][symbol] = {
+                "qty": net_qty, "cost": cost,
+                "entry_fee_usd": fee_usd if fee_known else None,
+                "entry_fee_known": fee_known,
+                "entry_price": float(order.get("average") or price),
+                "order_id": order_id
+            }
         if fee_known:
             state["fees_paid_usd"] = float(state.get("fees_paid_usd") or 0) + fee_usd
         state["pending_order"] = None
