@@ -148,7 +148,7 @@ def market_loop():
             try:
                 if symbol not in exchange.markets:
                     continue
-                raw = exchange.fetch_ohlcv(symbol, timeframe="1m", limit=300)
+                raw = exchange.fetch_ohlcv(symbol, timeframe="1m", limit=1000)
                 # Exact OHLCV values from Binance.US, converted to Lightweight Charts format.
                 candles = [{"time": int(c[0] / 1000), "open": float(c[1]), "high": float(c[2]),
                             "low": float(c[3]), "close": float(c[4])} for c in raw]
