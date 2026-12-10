@@ -659,7 +659,7 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
     force_exit = False
     # Volatility-adjusted protective exit: initial 2 ATR stop, then a 2.5 ATR
     # trailing stop from the highest observed price. Stops never move down.
-    if position:
+    if position and not position.get("dust_only"):
         try:
             atr_value = float(atr or 0)
         except (TypeError, ValueError):
@@ -688,7 +688,7 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
     # Monitor the net-profit take-profit on every worker scan, independently
     # of the strategy signal. The SELL branch below performs the exact fee and
     # slippage-adjusted check before submitting any market order.
-    if position and not force_exit and signal != "SELL":
+    if position and not position.get("dust_only") and not force_exit and signal != "SELL":
         entry_price = float(position.get("entry_price") or 0)
         if entry_price > 0 and price > entry_price:
             log.info(
@@ -748,6 +748,11 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
             raise RuntimeError("Confirmed BUY cost exceeded the USD 5 hard cap; pending order retained.")
         net_qty = max(0.0, filled - fee_btc)
         if position:
+            # A fresh confirmed scale-in can make a previously untradeable
+            # precision remainder large enough to trade again.
+            position["dust_topup_not_viable"] = False
+            position["dust_only"] = False
+            position.pop("dust_topup_not_viable_reason", None)
             old_qty = float(position.get("qty") or 0)
             old_cost = float(position.get("cost") or 0)
             old_fee_known = bool(position.get("entry_fee_known")) and position.get("entry_fee_usd") is not None
@@ -764,6 +769,8 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
                 "stop_price": max(float(position.get("stop_price") or 0), float(order.get("average") or price) - 2.0 * float(atr or position.get("last_atr") or 0)) if float(atr or position.get("last_atr") or 0) > 0 else position.get("stop_price"),
                 "last_atr": float(atr or position.get("last_atr") or 0),
                 "last_buy_at": datetime.now(timezone.utc).isoformat(),
+                "dust_only": False,
+                "dust_topup_not_viable": False,
                 "order_id": order_id
             }
         else:
@@ -802,7 +809,9 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
             # One user-authorized, per-position top-up can make this bot-owned
             # lot tradable. The order itself must meet exchange minimums and
             # stay within the same USD 5 order / USD 25 exposure hard caps.
-            if os.getenv("DUST_TOPUP_ENABLED", "false").lower() == "true" and not position.get("dust_topup_attempted"):
+            if (os.getenv("DUST_TOPUP_ENABLED", "false").lower() == "true"
+                    and not position.get("dust_topup_attempted")
+                    and not position.get("dust_topup_not_viable")):
                 topup_cap = min(max_order, HARD_MAX_ORDER_USD)
                 free_usd = float((balance.get("free") or {}).get("USD") or 0)
                 target_amount = max(min_amount * 1.05, (min_cost * 1.05) / price)
@@ -879,7 +888,7 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
             log.info("LIVE BLOCK SELL: quantity cannot be represented at Binance.US precision (%s).", type(exc).__name__)
             return
         estimated_proceeds = amount * price
-        if amount + 1e-12 < min_amount or amount <= 0 or estimated_proceeds > max_order + 1e-8:
+        if amount + 1e-12 < min_amount or amount <= 0 or amount > sellable_btc + 1e-12 or estimated_proceeds > max_order + 1e-8:
             log.info("LIVE BLOCK SELL: no valid bot-owned BTC quantity within the USD %.2f per-order cap.", max_order)
             return
         if estimated_proceeds + 1e-8 < min_cost:
@@ -908,9 +917,48 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
                 if (amount + 1e-12 < min_amount or amount <= 0 or estimated_proceeds + 1e-8 < min_cost
                         or estimated_proceeds > max_order + 1e-8
                         or residual_btc + 1e-12 < min_amount or residual_value + 1e-8 < min_cost):
-                    log.warning("LIVE BLOCK SELL: no dust-safe partial size meets Binance.US minimums; keeping the full bot-owned position.")
-                    return
-                log.info("LIVE SELL resized to preserve tradable BTC remainder: order_usd=%.4f remaining_btc=%.10f remaining_usd=%.4f.", estimated_proceeds, residual_btc, residual_value)
+                    if not force_exit:
+                        log.warning(
+                            "LIVE BLOCK SELL: refusing a normal partial exit that would leave dust; "
+                            "owned=%.10f free=%.10f sellable=%.10f rounded=%.10f.",
+                            owned_btc, free_btc, sellable_btc, amount
+                        )
+                        return
+                    # If every safe partial leaves an untradeable remainder,
+                    # do not strand the entire position during an emergency
+                    # ATR exit. Sell only the exchange-valid, bot-owned slice
+                    # and explicitly track the residual dust. Never round up
+                    # beyond bot-owned inventory or consume manual BTC.
+                    fallback_amount = float(exchange.amount_to_precision(symbol, sellable_btc))
+                    fallback_proceeds = fallback_amount * price
+                    fallback_residual = max(
+                        0.0, owned_btc - fallback_amount
+                        - fallback_amount * MIN_ESTIMATED_EXIT_FEE_RATE
+                    )
+                    if (fallback_amount + 1e-12 < min_amount or fallback_amount <= 0
+                            or fallback_amount > sellable_btc + 1e-12
+                            or fallback_proceeds + 1e-8 < min_cost
+                            or fallback_proceeds > max_order + 1e-8
+                            or fallback_residual <= 1e-12):
+                        log.warning(
+                            "LIVE BLOCK SELL: no valid bot-owned slice; owned=%.10f free=%.10f "
+                            "sellable=%.10f rounded=%.10f residual=%.10f.",
+                            owned_btc, free_btc, sellable_btc, fallback_amount, fallback_residual
+                        )
+                        return
+                    amount = fallback_amount
+                    estimated_proceeds = fallback_proceeds
+                    residual_btc = fallback_residual
+                    residual_value = residual_btc * price
+                    position["dust_topup_not_viable"] = True
+                    position["dust_topup_not_viable_reason"] = "precision_limited_residual"
+                    log.warning(
+                        "LIVE SELL proceeding with maximum valid bot-owned slice; precision dust "
+                        "will remain tracked (sold_usd=%.4f residual_btc=%.10f residual_usd=%.4f).",
+                        estimated_proceeds, residual_btc, residual_value
+                    )
+                else:
+                    log.info("LIVE SELL resized to preserve tradable BTC remainder: order_usd=%.4f remaining_btc=%.10f remaining_usd=%.4f.", estimated_proceeds, residual_btc, residual_value)
 
         # Normal exits require at least 2% estimated NET profit after entry/exit fees and slippage.
         # The ATR protective stop remains an emergency exception to avoid holding through a deeper loss.
@@ -966,6 +1014,10 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
             remaining = max(0.0, float(position["qty"]) - disposed_qty)
             if remaining > 1e-12:
                 position["qty"] = remaining
+                if (position.get("dust_topup_not_viable")
+                        and (remaining + 1e-12 < float(((limits.get("amount") or {}).get("min")) or 0.00001)
+                             or remaining * price + 1e-8 < min_cost)):
+                    position["dust_only"] = True
                 position["cost"] = max(0.0, float(position.get("cost") or 0) - entry_cost)
                 if position.get("entry_fee_usd") is not None:
                     position["entry_fee_usd"] = max(0.0, entry_fee_total - allocated_entry_fee)
