@@ -388,11 +388,33 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
     one_minute_buy_veto = btc_1m_pro is not None and btc_1m_pro.get("signal") == "SELL"
     one_minute_sell_veto = btc_1m_pro is not None and btc_1m_pro.get("signal") == "BUY"
 
-    if buy_regime and buy_momentum and buy_trigger and atr_ok and not one_minute_buy_veto:
+    # Completed-candle pattern confirmation is integrated across 1h/15m/5m.
+    # A context-qualified opposing candle signal vetoes an entry; neutral or
+    # absent patterns do not create a trade and do not block the base strategy.
+    pattern_frames = ("1h", "15m", "5m")
+    patterns_by_timeframe = {
+        tf: {
+            "signal": frames[tf].get("candle_signal", "WAIT"),
+            "bullish": frames[tf].get("bullish_patterns", []),
+            "bearish": frames[tf].get("bearish_patterns", []),
+            "detected": frames[tf].get("advanced_patterns", []),
+        }
+        for tf in pattern_frames
+    }
+    buy_pattern_veto = any(patterns_by_timeframe[tf]["signal"] == "SELL" for tf in pattern_frames)
+    sell_pattern_veto = any(patterns_by_timeframe[tf]["signal"] == "BUY" for tf in pattern_frames)
+    bullish_pattern_confirmations = [
+        tf for tf in pattern_frames if patterns_by_timeframe[tf]["signal"] == "BUY"
+    ]
+    bearish_pattern_confirmations = [
+        tf for tf in pattern_frames if patterns_by_timeframe[tf]["signal"] == "SELL"
+    ]
+
+    if buy_regime and buy_momentum and buy_trigger and atr_ok and not one_minute_buy_veto and not buy_pattern_veto:
         signal, trend = "BUY", "bullish"
         reason = ("BUY: regime 1h/4h favorável, MACD/RSI de 1h e 15m alinhados, "
                   "EMA9/EMA20 e fechamento de 5m confirmados; ATR disponível.")
-    elif sell_regime and sell_momentum and sell_trigger and atr_ok and not one_minute_sell_veto:
+    elif sell_regime and sell_momentum and sell_trigger and atr_ok and not one_minute_sell_veto and not sell_pattern_veto:
         signal, trend = "SELL", "bearish"
         reason = ("SELL: regime 1h/4h favorável, MACD/RSI de 1h e 15m alinhados, "
                   "EMA9/EMA20 e fechamento de 5m confirmados; ATR disponível.")
@@ -409,6 +431,8 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
             blockers.append("ATR 1h indisponível; entrada bloqueada sem proteção")
         if one_minute_buy_veto or one_minute_sell_veto:
             blockers.append("BTC 1m Pro sinalizou direção contrária")
+        if buy_pattern_veto or sell_pattern_veto:
+            blockers.append("padrão de candlestick confirmado em direção contrária em 1h/15m/5m")
         reason = "WAIT: " + ("; ".join(blockers) if blockers else "confirmações incompletas.")
 
     decision = {
@@ -419,6 +443,10 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
         "trend": trend,
         "timeframe_trends": trends,
         "volume_confirmed": any(indicators[tf].get("volume_confirmed") for tf in ("5m", "15m")),
+        "candlestick_patterns_by_timeframe": patterns_by_timeframe,
+        "bullish_pattern_confirmations": bullish_pattern_confirmations,
+        "bearish_pattern_confirmations": bearish_pattern_confirmations,
+        "candlestick_pattern_veto": {"BUY": buy_pattern_veto, "SELL": sell_pattern_veto},
         "atr_1h": atr_value,
         "one_minute_confirmation_required": require_1m_confirmation,
         "one_minute_confirmed": not (
