@@ -8,7 +8,7 @@ The service reads public Binance.US Spot market data and computes experimental c
 - LIVE_TRADING=false by default.
 - Live execution refuses to start if paper mode is also enabled.
 - Every live BUY and SELL is hard-capped at USD 5 per order, with bot-owned BTC exposure capped at USD 25.
-- A 2% daily equity-drawdown circuit breaker blocks new BUY entries. It does not guarantee a maximum loss, liquidate open positions, or protect against gaps, slippage, fees, outages, or exchange failures.
+- A hard-coded 2% daily equity-drawdown circuit breaker is calculated from the persisted UTC start-of-day account equity and blocks new BUY entries once equity is down 2% or more. It does not guarantee a maximum loss, liquidate open positions, or protect against gaps, slippage, fees, outages, or exchange failures.
 - An order whose final status cannot be confirmed is retained as pending and blocks further orders until manually reconciled against Binance.US.
 - Withdrawals must remain disabled on the API key.
 
