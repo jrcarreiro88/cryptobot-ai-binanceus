@@ -15,6 +15,7 @@ log = logging.getLogger("cryptobot")
 import live_execution
 import candlestick_patterns
 import btc_1m_pro
+from market_data import diagnose_ohlcv
 
 LIVE_TRADING = os.getenv("LIVE_TRADING", "false").lower() == "true"
 VALIDATE_PRIVATE_API = os.getenv("VALIDATE_PRIVATE_API", "false").lower() == "true"
@@ -30,8 +31,8 @@ MAX_POSITION = max(1.0, float(os.getenv("MAX_POSITION_USD", "10")))
 MAX_TOTAL_EXPOSURE = max(MAX_POSITION, float(os.getenv("MAX_TOTAL_EXPOSURE_USD", "25")))
 START_BALANCE = max(1.0, float(os.getenv("PAPER_BALANCE_USD", "25")))
 DAILY_LOSS_LIMIT = max(0.0, float(os.getenv("DAILY_LOSS_LIMIT_USD", "10")))
-BTC_1M_PRO_ADX_MIN = max(0.0, float(os.getenv("BTC_1M_PRO_ADX_MIN", "22")))
-BTC_1M_PRO_VOLUME_FACTOR = max(0.1, float(os.getenv("BTC_1M_PRO_VOLUME_FACTOR", "1.2")))
+BTC_1M_PRO_ADX_MIN = max(0.0, float(os.getenv("BTC_1M_PRO_ADX_MIN", "18")))
+BTC_1M_PRO_VOLUME_FACTOR = max(0.1, float(os.getenv("BTC_1M_PRO_VOLUME_FACTOR", "1.05")))
 
 STATE_PATH = Path(os.getenv("STATE_PATH", "/data/state.json"))
 EVENT_PATH = Path(os.getenv("EVENT_PATH", "/data/events.jsonl"))
@@ -338,7 +339,7 @@ def calculate_indicators(closed):
 
 
 def multi_timeframe_decision(results, require_1m_confirmation=False):
-    """Trend-following entry: 4h/1h regime, 15m momentum, 5m trigger and optional 1m confirmation."""
+    """BTC 1m is the primary trigger; 4h/1h trend and 15m momentum remain context filters."""
     required = ("4h", "1h", "15m", "5m")
     missing = [tf for tf in required if not results.get(tf)]
     if missing:
@@ -349,13 +350,13 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
     trends = {tf: indicators[tf].get("trend", "neutral") for tf in ("4h", "1h")}
     one_hour = indicators["1h"]
     fifteen = indicators["15m"]
-    volume_ok = any(indicators[tf].get("volume_confirmed") for tf in ("5m", "15m"))
+    volume_ok = any((results.get(tf) or {}).get("indicators", {}).get("volume_confirmed") for tf in ("1m", "5m", "15m"))
     atr_value = one_hour.get("atr14")
     atr_ok = atr_value is not None and float(atr_value or 0) > 0
 
     # Spot-only system: BUY opens BTC; SELL only exits bot-owned BTC.
-    # 4h/1h define the regime, 15m confirms momentum, 5m triggers,
-    # and BTC 1m Pro confirms the exact entry direction when required.
+    # BTC 1m Pro is the primary trigger; 4h/1h regime and 15m momentum
+    # remain context filters, while 5m/15m opposing candles block entries.
     btc_1m_pro = (results.get("1m") or {}).get("btc_1m_pro")
     one_minute_buy_ok = (not require_1m_confirmation or
                          (btc_1m_pro is not None and btc_1m_pro.get("signal") == "BUY"))
@@ -363,31 +364,31 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
                           (btc_1m_pro is not None and btc_1m_pro.get("signal") == "SELL"))
     buy_regime = trends["1h"] == "bullish" and trends["4h"] != "bearish"
     sell_regime = trends["1h"] == "bearish" and trends["4h"] != "bullish"
-    buy_momentum = all(
-        indicators[tf].get("macd_histogram") is not None
-        and indicators[tf]["macd_histogram"] > 0
-        and 45 <= float(indicators[tf].get("rsi14") or 0) <= 72
-        for tf in ("1h", "15m")
+    buy_momentum = (
+        indicators["15m"].get("macd_histogram") is not None
+        and indicators["15m"]["macd_histogram"] > 0
+        and 42 <= float(indicators["15m"].get("rsi14") or 0) <= 78
     )
-    sell_momentum = all(
-        indicators[tf].get("macd_histogram") is not None
-        and indicators[tf]["macd_histogram"] < 0
-        and 28 <= float(indicators[tf].get("rsi14") or 100) <= 60
-        for tf in ("1h", "15m")
+    sell_momentum = (
+        indicators["15m"].get("macd_histogram") is not None
+        and indicators["15m"]["macd_histogram"] < 0
+        and 22 <= float(indicators["15m"].get("rsi14") or 100) <= 58
     )
-    bullish_setup = (frames["5m"]["candle_signal"] == "BUY"
+    bullish_setup = ((not require_1m_confirmation or (btc_1m_pro is not None and btc_1m_pro.get("signal") == "BUY"))
+                     and frames["5m"]["candle_signal"] != "SELL"
                      and frames["15m"]["candle_signal"] != "SELL")
-    bearish_setup = (frames["5m"]["candle_signal"] == "SELL"
+    bearish_setup = ((not require_1m_confirmation or (btc_1m_pro is not None and btc_1m_pro.get("signal") == "SELL"))
+                     and frames["5m"]["candle_signal"] != "BUY"
                      and frames["15m"]["candle_signal"] != "BUY")
 
     if buy_regime and bullish_setup and buy_momentum and volume_ok and atr_ok and one_minute_buy_ok:
         signal, trend = "BUY", "bullish"
-        reason = ("BUY: tendência 1h alinhada com 4h, momentum 1h/15m confirmado, "
-                  "gatilho 5m, volume e ATR disponíveis; stop móvel por ATR ativo.")
+        reason = ("BUY: BTC 1m Pro confirmado, tendência 1h alinhada com 4h, momentum 15m, "
+                  "volume e ATR disponíveis; stop móvel por ATR ativo.")
     elif sell_regime and bearish_setup and sell_momentum and volume_ok and atr_ok and one_minute_sell_ok:
         signal, trend = "SELL", "bearish"
-        reason = ("SELL: tendência 1h alinhada com 4h, momentum 1h/15m confirmado, "
-                  "gatilho 5m, volume e ATR disponíveis.")
+        reason = ("SELL: BTC 1m Pro confirmado, tendência 1h alinhada com 4h, momentum 15m, "
+                  "volume e ATR disponíveis.")
     else:
         signal, trend = "WAIT", "mixed"
         blockers = []
@@ -395,10 +396,15 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
             blockers.append("regime 4h/1h sem direção alinhada")
         if not bullish_setup and not bearish_setup:
             blockers.append("gatilho 5m ou confirmação 15m em conflito")
+        if require_1m_confirmation and btc_1m_pro is not None:
+            if buy_regime and buy_momentum and volume_ok and atr_ok and not one_minute_buy_ok:
+                blockers.append("BTC 1m Pro não confirmou BUY")
+            elif sell_regime and sell_momentum and volume_ok and atr_ok and not one_minute_sell_ok:
+                blockers.append("BTC 1m Pro não confirmou SELL")
         if not buy_momentum and not sell_momentum:
-            blockers.append("momentum MACD/RSI 1h e 15m não confirmado")
+            blockers.append("momentum MACD/RSI 15m não confirmado")
         if not volume_ok:
-            blockers.append("volume não confirmado em 5m nem 15m")
+            blockers.append("volume não confirmado em 1m, 5m nem 15m")
         if not atr_ok:
             blockers.append("ATR 1h indisponível; entrada bloqueada sem proteção")
         if require_1m_confirmation:
@@ -723,6 +729,23 @@ def main():
                     candles = exchange.fetch_ohlcv(
                         symbol, timeframe=timeframe, limit=1000 if timeframe == "1m" else 100
                     )
+                    feed = diagnose_ohlcv(candles, timeframe)
+                    if symbol == "BTC/USD":
+                        log.info(
+                            "OHLCV Binance.US %s market_id=%s timeframe=%s bars=%s "
+                            "zero_volume_last100=%s nonzero_volume_last100=%s "
+                            "gaps_last100=%s latest_age_sec=%.1f valid=%s",
+                            symbol, exchange.market(symbol).get("id"), timeframe,
+                            feed["bars"], feed["zero_volume_bars"],
+                            feed["nonzero_volume_bars"], feed["missing_intervals"],
+                            feed["latest_age_seconds"], feed["valid"]
+                        )
+                    if not feed["valid"]:
+                        log.warning(
+                            "Rejecting invalid/stale OHLCV for %s %s: %s",
+                            symbol, timeframe, feed["problems"]
+                        )
+                        continue
                     analysis = analyze(candles)
                     if timeframe == "1m" and symbol == "BTC/USD" and analysis:
                         session_candles = fetch_utc_session_ohlcv(exchange, symbol)

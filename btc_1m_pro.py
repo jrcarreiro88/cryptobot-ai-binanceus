@@ -128,7 +128,7 @@ def confirms_direction(direction, strategy_result):
     return strategy_result is not None and strategy_result.get("signal") == direction
 
 
-def evaluate(closed_candles, session_candles=None, adx_min=22.0, volume_factor=1.2):
+def evaluate(closed_candles, session_candles=None, adx_min=18.0, volume_factor=1.05):
     """Evaluate the BTC 1M Pro conditions on completed candles only."""
     rows = list(closed_candles or [])
     if len(rows) < 220:
@@ -199,11 +199,15 @@ def evaluate(closed_candles, session_candles=None, adx_min=22.0, volume_factor=1
     cross_up = ema9[i] > ema21[i]
     cross_down = ema9[i] < ema21[i]
     strong_trend = adx14[i] > float(adx_min)
-    good_volatility = atr14[i] > atr_avg
+    good_volatility = atr14[i] >= atr_avg * 0.80
+    active_volume_bars_20 = sum(1 for value in volumes[max(0, i - 19):i + 1] if value > 0)
+    # Thin BTC/USD feeds can contain long runs of unchanged, zero-trade minutes.
+    # Require recent traded activity as well as a volume spike before scalping.
+    enough_recent_liquidity = active_volume_bars_20 >= 3
     strong_volume = volume_avg > 0 and volumes[i] > volume_avg * float(volume_factor)
-    convincing_candle = candle_range > 0 and body_ratio > 0.55
-    rsi_buy = 53.0 < rsi9[i] < 75.0
-    rsi_sell = 25.0 < rsi9[i] < 47.0
+    convincing_candle = candle_range > 0 and body_ratio > 0.40
+    rsi_buy = 50.0 < rsi9[i] < 78.0
+    rsi_sell = 22.0 < rsi9[i] < 50.0
 
     buy_checks = {
         "ema9_above_ema21": cross_up,
@@ -212,8 +216,9 @@ def evaluate(closed_candles, session_candles=None, adx_min=22.0, volume_factor=1
         "adx_above_min": strong_trend,
         "atr_above_its_sma20": good_volatility,
         "volume_above_sma20_x_factor": strong_volume,
-        "candle_body_ratio_above_055": convincing_candle,
-        "rsi_between_53_and_75": rsi_buy,
+        "at_least_3_traded_minutes_in_last_20": enough_recent_liquidity,
+        "candle_body_ratio_above_040": convincing_candle,
+        "rsi_between_50_and_78": rsi_buy,
     }
     sell_checks = {
         "ema9_below_ema21": cross_down,
@@ -222,8 +227,8 @@ def evaluate(closed_candles, session_candles=None, adx_min=22.0, volume_factor=1
         "adx_above_min": strong_trend,
         "atr_above_its_sma20": good_volatility,
         "volume_above_sma20_x_factor": strong_volume,
-        "candle_body_ratio_above_055": convincing_candle,
-        "rsi_between_25_and_47": rsi_sell,
+        "candle_body_ratio_above_040": convincing_candle,
+        "rsi_between_22_and_50": rsi_sell,
     }
     if all(buy_checks.values()):
         signal = "BUY"
@@ -266,6 +271,7 @@ def evaluate(closed_candles, session_candles=None, adx_min=22.0, volume_factor=1
         "atr14": atr14[i],
         "atr_sma20": atr_avg,
         "volume": volumes[i],
+        "active_volume_bars_20": active_volume_bars_20,
         "volume_sma20": volume_avg,
         "volume_ratio": volumes[i] / volume_avg if volume_avg > 0 else None,
         "body_ratio": body_ratio,

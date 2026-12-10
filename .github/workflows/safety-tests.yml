@@ -3,7 +3,7 @@ on:
   pull_request:
     branches: [bot-ready]
   push:
-    branches: [bot-ready]
+    branches: [bot-ready, btc-1m-more-opportunities]
 jobs:
   tests:
     runs-on: ubuntu-latest

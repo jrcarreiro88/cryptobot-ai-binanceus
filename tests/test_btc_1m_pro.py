@@ -70,6 +70,15 @@ class BtcOneMinuteProTests(unittest.TestCase):
         self.assertEqual(result["signal"], "WAIT")
         self.assertFalse(result["buy_checks"]["volume_above_sma20_x_factor"])
 
+    def test_sparse_recent_volume_blocks_buy(self):
+        rows = self.make_bullish_setup()
+        for row in rows[-20:-1]:
+            row[5] = 0.0
+        result = evaluate(rows, rows[-25:])
+        self.assertEqual(result["signal"], "WAIT")
+        self.assertFalse(result["buy_checks"]["at_least_3_traded_minutes_in_last_20"])
+        self.assertEqual(result["active_volume_bars_20"], 1)
+
     def test_invalid_ohlc_is_rejected(self):
         rows = self.make_bullish_setup()
         rows[-1][2] = rows[-1][1] - 1
