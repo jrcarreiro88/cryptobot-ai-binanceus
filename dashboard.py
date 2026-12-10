@@ -166,12 +166,15 @@ def market_loop():
                     except Exception as exc:
                         log.warning("Dashboard %s %s: %s", symbol, tf, exc)
                 score = sum(x["score"] for x in results.values())
-                signal = analysis["candle_signal"]
+                decision = bot.multi_timeframe_decision(results)
+                signal = decision["signal"]
                 price = float(analysis["close"])
                 with LOCK:
                     DATA["prices"][symbol] = price
                     DATA["signals"][symbol] = {"signal": signal, "score": score,
-                        "reason": analysis.get("decision_reason"),
+                        "reason": decision.get("reason"),
+                        "multi_timeframe": decision,
+                        "indicators": analysis.get("indicators", {}),
                         "pattern": analysis.get("pattern"),
                         "detected_patterns": analysis.get("detected_patterns", []),
                         "bullish_patterns": analysis.get("bullish_patterns", []),
