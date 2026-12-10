@@ -1076,10 +1076,23 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
                     return
                 safe_amount = max(0.0, (owned_btc - minimum_residual) / (1.0 + MIN_ESTIMATED_EXIT_FEE_RATE))
                 try:
-                    amount = float(exchange.amount_to_precision(symbol, min(sellable_btc, safe_amount)))
+                    # A safe partial can be smaller than one exchange amount step.
+                    # CCXT raises InvalidOrder for that sub-step quantity. Do not
+                    # return here: an emergency ATR exit must still evaluate the
+                    # maximum valid bot-owned slice below; a normal exit will fail
+                    # the minimum checks and remain safely blocked.
+                    candidate_amount = min(sellable_btc, safe_amount)
+                    amount = (
+                        float(exchange.amount_to_precision(symbol, candidate_amount))
+                        if candidate_amount > 0 else 0.0
+                    )
                 except Exception as exc:
-                    log.warning("LIVE BLOCK SELL: cannot size a dust-safe partial exit (%s).", type(exc).__name__)
-                    return
+                    log.warning(
+                        "LIVE SELL partial size is below exchange precision (%s); "
+                        "evaluating emergency valid-slice fallback when applicable.",
+                        type(exc).__name__
+                    )
+                    amount = 0.0
                 estimated_proceeds = amount * price
                 residual_btc = max(0.0, owned_btc - amount - amount * MIN_ESTIMATED_EXIT_FEE_RATE)
                 residual_value = residual_btc * price
