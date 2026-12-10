@@ -148,3 +148,14 @@ Os limites geométricos são heurísticos e ajustáveis, não definições unive
 - Steve Nison, Japanese Candlestick Charting Techniques.
 
 Análise técnica não garante resultado. Este guia não é recomendação de investimento. O robô deve preferir WAIT a uma leitura incerta e nunca ignorar taxas, slippage, limites de exposição e proteção operacional.
+
+
+## 14. Como os padrões ampliados participam dos sinais reais
+
+O robô agora separa o reconhecimento do voto direcional:
+- padrões de reversão de alta só qualificam após tendência anterior de baixa;
+- padrões de reversão de baixa só qualificam após tendência anterior de alta;
+- padrões de continuação só qualificam quando concordam com a tendência anterior;
+- dojis, formações neutras, avisos e padrões sem contexto adequado não votam em BUY ou SELL.
+
+Mesmo um padrão qualificado não envia ordem. A decisão final ainda exige o alinhamento 4h/1h, o setup 15m, a confirmação 5m, a execução 1m, volume relativo e momentum MACD/RSI. No Spot, SELL só pode reduzir BTC pertencente a uma posição registrada pelo próprio bot e sujeito ao cálculo de custo, comissão e buffer de slippage.
