@@ -36,6 +36,8 @@ START_BALANCE = max(1.0, float(os.getenv("PAPER_BALANCE_USD", "25")))
 DAILY_LOSS_LIMIT = max(0.0, float(os.getenv("DAILY_LOSS_LIMIT_USD", "10")))
 BTC_1M_PRO_ADX_MIN = max(0.0, float(os.getenv("BTC_1M_PRO_ADX_MIN", "22")))
 BTC_1M_PRO_VOLUME_FACTOR = max(0.1, float(os.getenv("BTC_1M_PRO_VOLUME_FACTOR", "1.2")))
+# Bollinger confirmation: 20 closed candles with configurable 2.6-3.0 standard-deviation width.
+BB_MULT = min(3.0, max(2.0, float(os.getenv("BB_MULT", "2.6"))))
 
 STATE_PATH = Path(os.getenv("STATE_PATH", "/data/state.json"))
 EVENT_PATH = Path(os.getenv("EVENT_PATH", "/data/events.jsonl"))
@@ -319,7 +321,7 @@ def calculate_indicators(closed):
     if bb_mid is not None:
         variance = sum((x - bb_mid) ** 2 for x in closes[-20:]) / 20.0
         deviation = variance ** 0.5
-        bb_upper, bb_lower = bb_mid + 2 * deviation, bb_mid - 2 * deviation
+        bb_upper, bb_lower = bb_mid + BB_MULT * deviation, bb_mid - BB_MULT * deviation
 
     volume_avg = sum(volumes[-20:]) / 20.0 if len(volumes) >= 20 else None
     volume_ratio = volumes[-1] / volume_avg if volume_avg and volume_avg > 0 else None
@@ -343,7 +345,7 @@ def calculate_indicators(closed):
         "atr14": atr_value, "adx14": adx_value, "volume_sma20": volume_avg,
         "volume_ratio": volume_ratio, "volume_confirmed": bool(volume_ratio is not None and volume_ratio >= 1.15),
         "vwap20": vwap_value, "bollinger_mid": bb_mid,
-        "bollinger_upper": bb_upper, "bollinger_lower": bb_lower,
+        "bollinger_upper": bb_upper, "bollinger_lower": bb_lower, "bollinger_mult": BB_MULT, "close": last,
         "close_above_vwap": bool(vwap_value is not None and last > vwap_value),
     }
 
@@ -379,7 +381,7 @@ def calculate_cci(closed, period=14, average_period=3, average_type=1):
 
 
 def multi_timeframe_decision(results, require_1m_confirmation=False):
-    """Use the completed 1-minute candle as the sole entry timeframe."""
+    """Combine CCI(14)/SMA(3) with Bollinger(20, BB_MULT) for BTC/USD spot."""
     frame = results.get("1m")
     if not frame:
         return {"signal": "WAIT", "reason": "WAIT: dados insuficientes em 1m",
@@ -387,19 +389,39 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
 
     ind = frame.get("indicators", {})
     cci_average = ind.get("cci_average")
-    if cci_average is None:
-        return {"signal": "WAIT", "reason": "WAIT: média do CCI ainda indisponível",
+    close = frame.get("close", ind.get("close"))
+    lower = ind.get("bollinger_lower")
+    upper = ind.get("bollinger_upper")
+    if cci_average is None or close is None or lower is None or upper is None:
+        return {"signal": "WAIT", "reason": "WAIT: CCI ou bandas de Bollinger indisponíveis",
                 "votes": {"BUY": [], "SELL": []}, "trend": "unknown"}
+
     cci_average = float(cci_average)
-    if cci_average <= -170.0:
+    close, lower, upper = float(close), float(lower), float(upper)
+    lower_touch = close <= lower
+    upper_touch = close >= upper
+
+    # Selective long entry: CCI must be deeply oversold AND price must touch
+    # the lower Bollinger band. This avoids buying on CCI alone.
+    if cci_average <= -170.0 and lower_touch:
         signal, trend = "BUY", "bullish"
-        reason = f"BUY CCI: média do CCI ({cci_average:.2f}) <= -170."
-    elif cci_average >= 100.0:
+        reason = (f"BUY CCI+Bollinger: CCI média {cci_average:.2f} <= -170 "
+                  f"e fechamento {close:.2f} tocou/rompeu banda inferior {lower:.2f}.")
+    # Exit a long on the CCI target OR an upper-band extension. The live
+    # execution layer still enforces net-profit target and emergency ATR stop.
+    elif cci_average >= 100.0 or upper_touch:
         signal, trend = "SELL", "bearish"
-        reason = f"SELL CCI: média do CCI ({cci_average:.2f}) >= +100; saída da posição comprada."
+        trigger = "CCI >= +100" if cci_average >= 100.0 else "preço na banda superior"
+        reason = f"SELL CCI+Bollinger: saída comprada por {trigger}."
     else:
         signal, trend = "WAIT", "neutral"
-        reason = f"WAIT CCI: média do CCI ({cci_average:.2f}) entre -170 e +100."
+        blockers = []
+        if cci_average > -170.0:
+            blockers.append(f"CCI {cci_average:.2f} ainda não chegou a -170")
+        if not lower_touch:
+            blockers.append(f"preço {close:.2f} acima da banda inferior {lower:.2f}")
+        reason = "WAIT CCI+Bollinger: " + "; ".join(blockers) + "."
+
     return {
         "signal": signal, "reason": reason,
         "votes": {side: (["1m"] if signal == side else []) for side in ("BUY", "SELL")},
@@ -411,115 +433,12 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
                 "long_entry": -170.0, "long_exit": 100.0,
                 "short_entry": 170.0, "short_exit": -100.0,
                 "short_trading_supported": False},
+        "bollinger": {"mid": ind.get("bollinger_mid"), "upper": upper,
+                      "lower": lower, "multiplier": ind.get("bollinger_mult", BB_MULT),
+                      "period": 20, "lower_touched": lower_touch,
+                      "upper_touched": upper_touch},
         "atr_1m": ind.get("atr14"),
         "one_minute_confirmation_required": False, "one_minute_confirmed": True,
-    }
-
-    ema9, ema20 = ind.get("ema9"), ind.get("ema20")
-    histogram, rsi_value = ind.get("macd_histogram"), ind.get("rsi14")
-    atr_value = ind.get("atr14")
-    atr_ok = atr_value is not None and float(atr_value or 0) > 0
-
-    # Buy pullbacks, not strength after an extended rally. A valid entry must
-    # be near/below VWAP or within 0.20 ATR of EMA20, then reclaim a rising EMA9
-    # on a completed bullish follow-through candle.
-    histogram_prev = ind.get("macd_histogram_prev")
-    histogram_rising = (histogram is not None and histogram_prev is not None
-                        and float(histogram) > float(histogram_prev))
-    histogram_falling = (histogram is not None and histogram_prev is not None
-                         and float(histogram) < float(histogram_prev))
-    # Allow an early momentum turn instead of waiting for MACD to cross zero.
-    # The pullback/reclaim and strong-opposite-pattern vetoes still prevent chasing.
-    buy_momentum = (histogram is not None and rsi_value is not None
-                    and (float(histogram) > 0 or histogram_rising)
-                    and 35 <= float(rsi_value) <= 65)
-    sell_momentum = (histogram is not None and rsi_value is not None
-                     and (float(histogram) < 0 or histogram_falling)
-                     and 20 <= float(rsi_value) <= 65)
-    ema9_prev = ind.get("ema9_prev")
-    bullish_follow_through = frame.get("bullish_follow_through") is True
-    vwap_value = ind.get("vwap20")
-    atr_number = float(atr_value or 0)
-    near_or_below_vwap = (vwap_value is not None and close <= float(vwap_value) * 1.001)
-    near_ema20_pullback = (ema20 is not None and atr_number > 0
-                           and close <= float(ema20) + 0.35 * atr_number)
-    pullback_zone = near_or_below_vwap or near_ema20_pullback
-    buy_rebound = (ema9 is not None and ema9_prev is not None
-                   and close > float(ema9) and float(ema9) > float(ema9_prev)
-                   and bullish_follow_through)
-    buy_trigger = (close > 0 and pullback_zone and buy_rebound
-                   and frame.get("bearish_follow_through") is not True)
-    sell_trigger = (close > 0 and ema9 is not None and ema20 is not None
-                    and float(ema9) < float(ema20) and close < float(ema20)
-                    and frame.get("bullish_follow_through") is not True)
-
-    # The BTC 1m Pro is an additional veto only; WAIT/absent does not suppress
-    # the general 1m strategy. It never forces an entry.
-    btc_1m_pro = frame.get("btc_1m_pro")
-    one_minute_buy_veto = btc_1m_pro is not None and btc_1m_pro.get("signal") == "SELL"
-    one_minute_sell_veto = btc_1m_pro is not None and btc_1m_pro.get("signal") == "BUY"
-
-    candle_signal = frame.get("candle_signal", "WAIT")
-    bullish_patterns = frame.get("bullish_patterns", [])
-    bearish_patterns = frame.get("bearish_patterns", [])
-    # A generic bearish candle or upper wick is not enough to veto a BUY.
-    # Only strong bearish reversal/continuation formations block the entry.
-    strong_bearish_vetoes = {
-        "bearish_engulfing", "dark_cloud_cover", "evening_star",
-        "three_black_crows", "three_inside_down", "bearish_marubozu"
-    }
-    buy_pattern_veto = (candle_signal == "SELL"
-                        and bool(set(bearish_patterns) & strong_bearish_vetoes))
-    sell_pattern_veto = candle_signal == "BUY"
-
-    if buy_momentum and buy_trigger and atr_ok and not one_minute_buy_veto and not buy_pattern_veto:
-        signal, trend = "BUY", "bullish"
-        reason = ("BUY 1m pullback: preço em zona de desconto (VWAP/EMA20), RSI controlado, "
-                  "reversão confirmada acima da EMA9, MACD positivo e ATR disponível.")
-    elif sell_momentum and sell_trigger and atr_ok and not one_minute_sell_veto and not sell_pattern_veto:
-        signal, trend = "SELL", "bearish"
-        reason = "SELL 1m: MACD/RSI, EMA9/EMA20 e candle fechado alinhados; ATR 1m disponível."
-    else:
-        signal, trend = "WAIT", "mixed"
-        blockers = []
-        if not buy_momentum and not sell_momentum:
-            blockers.append("momentum MACD/RSI de 1m não confirmado")
-        if not buy_trigger and not sell_trigger:
-            blockers.append("gatilho EMA9/EMA20 de 1m não confirmado")
-        if not atr_ok:
-            blockers.append("ATR 1m indisponível; entrada bloqueada")
-        if one_minute_buy_veto or one_minute_sell_veto:
-            blockers.append("BTC 1m Pro sinalizou direção contrária")
-        if buy_pattern_veto or sell_pattern_veto:
-            blockers.append("padrão de candlestick de 1m confirmado em direção contrária")
-        reason = "WAIT: " + ("; ".join(blockers) if blockers else "confirmações incompletas.")
-
-    return {
-        "signal": signal,
-        "reason": reason,
-        # Votes shown in the dashboard must describe the FINAL strategy decision,
-        # not only the candlestick-pattern sub-signal. Keep pattern votes separately.
-        "votes": {side: (["1m"] if signal == side else [])
-                  for side in ("BUY", "SELL")},
-        "pattern_votes": {side: (["1m"] if candle_signal == side else [])
-                          for side in ("BUY", "SELL")},
-        "trend": trend,
-        "timeframe_trends": {"1m": ind.get("trend", "neutral")},
-        "volume_confirmed": bool(ind.get("volume_confirmed")),
-        "candlestick_patterns_by_timeframe": {
-            "1m": {"signal": candle_signal, "bullish": bullish_patterns,
-                   "bearish": bearish_patterns, "detected": frame.get("advanced_patterns", [])}
-        },
-        "bullish_pattern_confirmations": ["1m"] if candle_signal == "BUY" else [],
-        "bearish_pattern_confirmations": ["1m"] if candle_signal == "SELL" else [],
-        "candlestick_pattern_veto": {"BUY": buy_pattern_veto, "SELL": sell_pattern_veto},
-        "atr_1m": atr_value,
-        "one_minute_confirmation_required": True,
-        "one_minute_confirmed": not (
-            (signal == "BUY" and one_minute_buy_veto)
-            or (signal == "SELL" and one_minute_sell_veto)
-        ),
-        **({"btc_1m_pro": btc_1m_pro} if btc_1m_pro is not None else {}),
     }
 
 
