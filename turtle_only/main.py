@@ -35,6 +35,44 @@ def _stop(_signum, _frame):
     STOP = True
 
 
+def check_private_api():
+    """Verify Binance.US API-key authentication using read-only account access.
+
+    This deliberately does not submit orders or print balances/secrets. A
+    failed private check does not interrupt PAPER market-data operation.
+    """
+    api_key = os.getenv("BINANCE_API_KEY", "").strip()
+    api_secret = os.getenv("BINANCE_API_SECRET", "").strip()
+    if not api_key or not api_secret:
+        LOG.warning("BINANCE_PRIVATE_API status=NOT_CONFIGURED; API keys missing.")
+        return "NOT_CONFIGURED"
+
+    try:
+        private_exchange = ccxt.binanceus({
+            "apiKey": api_key,
+            "secret": api_secret,
+            "enableRateLimit": True,
+            "options": {"defaultType": "spot"},
+        })
+        private_exchange.load_markets()
+        balance = private_exchange.fetch_balance()
+        if not isinstance(balance, dict) or not isinstance(balance.get("free"), dict):
+            raise RuntimeError("Invalid authenticated balance response.")
+        # Validate that the expected account asset fields can be read without
+        # exposing their values in application logs.
+        for asset in ("USD", "BTC"):
+            value = balance["free"].get(asset, 0) or 0
+            if not isinstance(value, (int, float, str)):
+                raise RuntimeError("Invalid account asset value.")
+            float(value)
+        LOG.info("BINANCE_PRIVATE_API status=AUTHENTICATED_READ_ONLY assets=USD,BTC")
+        return "AUTHENTICATED_READ_ONLY"
+    except Exception as exc:
+        # Exception messages may contain request details; log only the class.
+        LOG.error("BINANCE_PRIVATE_API status=FAILED error_type=%s", type(exc).__name__)
+        return "FAILED"
+
+
 def _load_state():
     try:
         state = json.loads(STATE_PATH.read_text())
@@ -142,10 +180,12 @@ def main():
     exchange.load_markets()
     if SYMBOL not in exchange.markets:
         raise RuntimeError("BTC/USD não está disponível no catálogo Spot Binance.US.")
+    private_status = check_private_api()
     LOG.info(
         "Turtle-only iniciado em PAPER | capital=%.2f | ordem_max=%.2f | "
-        "exposição_max=%.2f | perda_diária_max=%.2f | LIVE bloqueado",
-        STARTING_CASH, MAX_ORDER_USD, MAX_EXPOSURE_USD, MAX_DAILY_LOSS_USD
+        "exposição_max=%.2f | perda_diária_max=%.2f | LIVE bloqueado | private_api=%s",
+        STARTING_CASH, MAX_ORDER_USD, MAX_EXPOSURE_USD, MAX_DAILY_LOSS_USD,
+        private_status
     )
     while not STOP:
         try:
