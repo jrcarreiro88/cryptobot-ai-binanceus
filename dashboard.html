@@ -133,11 +133,11 @@ function render(d){
   const votes=mt.votes||{};
   const buyVotes=Array.isArray(votes.BUY)?votes.BUY:[];
   const sellVotes=Array.isArray(votes.SELL)?votes.SELL:[];
-  const candidate=(side,frames)=>frames.length?'<div class="candidate '+(side==='BUY'?'buy':'sell')+'"><strong>'+side+' candidato • '+frames.length+'/5 períodos</strong><small>Pressão observada em: '+esc(frames.join(', '))+'<br>Não confirmado — não envia ordem.</small></div>':'<div class="candidate"><strong>'+side+' candidato • sem votos</strong><small>Nenhum período apontou '+side+' neste ciclo.</small></div>';
+  const candidate=(side,frames)=>frames.length?'<div class="candidate '+(side==='BUY'?'buy':'sell')+'"><strong>'+side+' confirmado • 1/1 período</strong><small>Sinal final da estratégia em 1m.</small></div>':'<div class="candidate"><strong>'+side+' • sem confirmação</strong><small>A estratégia de 1m não confirmou '+side+' neste ciclo.</small></div>';
   return '<div class="tf"><b>'+esc(sym)+' • <span class="signal '+esc(s.signal)+'">'+esc(s.signal)+'</span></b>'+
    '<div class="eventmsg">Sinal final da estratégia: '+esc(s.signal||'WAIT')+'</div>'+
    '<div class="eventmeta">BUY: '+esc(buyVotes.join(', ')||'nenhum')+' • SELL: '+esc(sellVotes.join(', ')||'nenhum')+'</div>'+
-   '<div class="eventmeta">Tendência 4h/1h: '+esc(JSON.stringify(mt.timeframe_trends||{}))+'</div>'+
+   '<div class="eventmeta">Tendência 1m: '+esc(JSON.stringify(mt.timeframe_trends||{}))+'</div>'+
    '<div class="eventmeta">Volume confirmado: '+(mt.volume_confirmed?'sim':'não')+'</div>'+
    '<div class="eventmeta">Padrões: '+esc((s.detected_patterns||[]).join(', ')||'nenhum')+'</div>'+
    '<div class="eventmeta">Padrões ampliados: '+esc((s.advanced_patterns||[]).map(p=>p.name).join(', ')||'nenhum')+'</div>'+
