@@ -376,7 +376,7 @@ def calculate_cci(closed, period=14, average_period=3, average_type=1):
         "cci_average": smoothed[-1],
         "cci_average_prev": smoothed[-2] if len(smoothed) >= 2 else None,
         "cci_average_type": "EMA" if average_type == 2 else "SMA",
-        "cci_entry_long": -170.0, "cci_exit_long": 100.0,
+        "cci_entry_long": -60.0, "cci_exit_long": 100.0,
         "cci_entry_short": 170.0, "cci_exit_short": -100.0,
     }
 
@@ -408,7 +408,7 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
     price_recovering = previous_close is not None and close > float(previous_close)
 
     # Entry path A: a confirmed oversold pullback at the lower Bollinger band.
-    # Entry path B: CCI has recovered from -100 or lower AND the latest closed
+    # Entry path B: CCI has recovered from -60 or lower AND the latest closed
     # candle has turned upward. This avoids requiring two rare extremes together.
     oversold_band_entry = cci_average <= -60.0 and lower_touch
     recovering_entry = cci_average <= -60.0 and cci_recovering and price_recovering
