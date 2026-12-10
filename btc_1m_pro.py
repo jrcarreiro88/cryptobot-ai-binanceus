@@ -125,7 +125,7 @@ def _session_vwap(session_candles, last_closed_timestamp):
 
 def confirms_direction(direction, strategy_result):
     """Fail closed when the BTC-specific confirmation is absent or disagrees."""
-    return strategy_result is None or strategy_result.get("signal") == direction
+    return strategy_result is not None and strategy_result.get("signal") == direction
 
 
 def evaluate(closed_candles, session_candles=None, adx_min=22.0, volume_factor=1.2):
