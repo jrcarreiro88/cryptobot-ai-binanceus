@@ -353,11 +353,11 @@ def multi_timeframe_decision(results):
     bullish_setup = (frames["15m"]["candle_signal"] == "BUY"
                      and frames["5m"]["candle_signal"] == "BUY"
                      and frames["1m"]["candle_signal"] == "BUY"
-                     and (btc_pro is None or btc_pro.get("signal") == "BUY"))
+                     and btc_1m_pro.confirms_direction("BUY", btc_pro))
     bearish_setup = (frames["15m"]["candle_signal"] == "SELL"
                      and frames["5m"]["candle_signal"] == "SELL"
                      and frames["1m"]["candle_signal"] == "SELL"
-                     and (btc_pro is None or btc_pro.get("signal") == "SELL"))
+                     and btc_1m_pro.confirms_direction("SELL", btc_pro))
     buy_confirm = all(indicators[tf].get("volume_confirmed") for tf in ("5m", "1m"))
     sell_confirm = buy_confirm
     buy_momentum = all((indicators[tf].get("macd_histogram") is not None
@@ -682,7 +682,7 @@ def main():
             for timeframe in TIMEFRAMES:
                 try:
                     candles = exchange.fetch_ohlcv(
-                        symbol, timeframe=timeframe, limit=300 if timeframe == "1m" else 100
+                        symbol, timeframe=timeframe, limit=1000 if timeframe == "1m" else 100
                     )
                     analysis = analyze(candles)
                     if timeframe == "1m" and symbol == "BTC/USD" and analysis:
