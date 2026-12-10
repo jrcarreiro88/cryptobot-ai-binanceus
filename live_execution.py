@@ -191,7 +191,10 @@ def _fifo_cost_allocation(position, disposed_qty, mutate=False):
 
 def _append_buy_lot(position, *, net_qty, cost_usd, fee_usd, fee_known, order_id, created_at=None):
     """Append one confirmed BUY as a distinct cost-basis lot."""
-    _ensure_position_lots(position)
+    # An explicit empty list means this is a brand-new position; a missing
+    # lots field means migrate the pre-existing aggregate into one legacy lot.
+    if "lots" not in position:
+        _ensure_position_lots(position)
     position.setdefault("lots", []).append({
         "lot_id": str(order_id),
         "buy_order_id": str(order_id),
