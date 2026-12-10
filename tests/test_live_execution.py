@@ -138,6 +138,41 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertAlmostEqual(position["entry_fee_usd"], 0.06, places=6)
         self.assertTrue(position["entry_fee_known"])
 
+    def test_buy_allows_controlled_scale_in_after_one_minute(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        old_time = (datetime.now(timezone.utc) - __import__("datetime").timedelta(seconds=90)).isoformat()
+        self.write_state({
+            "day": today, "day_start_equity": 100.0,
+            "positions": {"BTC/USD": {
+                "qty": 0.0001, "cost": 5.0, "entry_fee_usd": 0.05,
+                "entry_fee_known": True, "entry_price": 50000.0,
+                "peak_price": 50000.0, "last_buy_at": old_time
+            }},
+            "pending_order": None
+        })
+        exchange = FakeExchange(free_usd=20.0, free_btc=0.0001, total_usd=20.0, total_btc=0.0001)
+        live_execution.process_signal(exchange, "BTC/USD", "BUY", 50000.0)
+        self.assertEqual(len(exchange.orders), 1)
+        position = self.read_state()["positions"]["BTC/USD"]
+        self.assertAlmostEqual(position["qty"], 0.0003, places=8)
+        self.assertAlmostEqual(position["cost"], 15.0, places=6)
+        self.assertTrue(position["last_buy_at"])
+
+    def test_buy_scale_in_cooldown_blocks_repeated_buy(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        self.write_state({
+            "day": today, "day_start_equity": 100.0,
+            "positions": {"BTC/USD": {
+                "qty": 0.0001, "cost": 5.0, "entry_fee_usd": 0.05,
+                "entry_fee_known": True, "entry_price": 50000.0,
+                "last_buy_at": datetime.now(timezone.utc).isoformat()
+            }},
+            "pending_order": None
+        })
+        exchange = FakeExchange(free_usd=20.0, free_btc=0.0001, total_usd=20.0, total_btc=0.0001)
+        live_execution.process_signal(exchange, "BTC/USD", "BUY", 50000.0)
+        self.assertEqual(exchange.orders, [])
+
     def test_buy_respects_ten_dollar_order_cap(self):
         self.write_state({"day": "", "day_start_equity": None, "positions": {}, "pending_order": None})
         exchange = FakeExchange(free_usd=100.0, free_btc=0.0, total_usd=100.0, total_btc=0.0)
