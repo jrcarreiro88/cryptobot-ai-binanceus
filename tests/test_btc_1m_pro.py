@@ -1,7 +1,7 @@
 import random
 import unittest
 
-from btc_1m_pro import evaluate
+from btc_1m_pro import confirms_direction, evaluate
 
 
 class BtcOneMinuteProTests(unittest.TestCase):
@@ -48,6 +48,14 @@ class BtcOneMinuteProTests(unittest.TestCase):
         result = evaluate(rows, rows[-25:])
         self.assertEqual(result["signal"], "SELL")
         self.assertTrue(all(result["sell_checks"].values()))
+
+    def test_pro_signal_must_match_trade_direction(self):
+        self.assertTrue(confirms_direction("BUY", {"signal": "BUY"}))
+        self.assertTrue(confirms_direction("SELL", {"signal": "SELL"}))
+        self.assertFalse(confirms_direction("BUY", {"signal": "WAIT"}))
+        self.assertFalse(confirms_direction("SELL", {"signal": "WAIT"}))
+        self.assertFalse(confirms_direction("BUY", {"signal": "SELL"}))
+        self.assertTrue(confirms_direction("BUY", None))
 
     def test_missing_history_waits(self):
         result = evaluate(self.make_bullish_setup()[:219])
