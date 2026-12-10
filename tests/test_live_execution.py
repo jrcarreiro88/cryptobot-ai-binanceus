@@ -298,6 +298,43 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertTrue(closed["closed_trades"][-1]["fee_complete"])
 
 
+    def test_dust_topup_rounds_up_when_ccxt_would_truncate_below_minimum(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        self.write_state({
+            "day": today,
+            "day_start_equity": 23.95,
+            "positions": {"BTC/USD": {
+                "qty": 0.00000996, "cost": 0.48, "entry_fee_usd": 0.0048,
+                "entry_fee_known": True, "entry_price": 48192.77
+            }},
+            "pending_order": None
+        })
+        exchange = FakeExchange(free_usd=23.45, free_btc=0.00000996,
+                                total_usd=23.45, total_btc=0.00000996)
+        exchange.price = 48000.0
+        # Binance.US market metadata uses five decimal places for BTC amount;
+        # CCXT's normal formatter truncates .000021875 to .00002 ($0.96).
+        exchange.precisionMode = 2  # CCXT DECIMAL_PLACES
+        exchange.market = lambda symbol: {
+            "id": "BTCUSD",
+            "limits": {"cost": {"min": 1.0}, "amount": {"min": 0.00001}},
+            "precision": {"amount": 5},
+        }
+        exchange.amount_to_precision = lambda symbol, amount: f"{float(amount):.5f}"
+
+        with patch.dict(os.environ, {"DUST_TOPUP_ENABLED": "true"}):
+            live_execution.process_signal(exchange, "BTC/USD", "SELL", 48000.0)
+
+        self.assertEqual(len(exchange.orders), 1)
+        self.assertEqual(exchange.orders[0][2], "buy")
+        topup_amount = exchange.orders[0][3]
+        self.assertAlmostEqual(topup_amount, 0.00003, places=8)
+        self.assertGreaterEqual(topup_amount * exchange.price, 1.0)
+        self.assertLessEqual(topup_amount * exchange.price, 5.0)
+        position = self.read_state()["positions"]["BTC/USD"]
+        self.assertTrue(position["dust_topup_attempted"])
+        self.assertGreaterEqual(position["qty"], 0.000039)
+
     def test_authorized_dust_topup_is_once_per_position_and_respects_caps(self):
         today = datetime.now(timezone.utc).date().isoformat()
         self.write_state({
