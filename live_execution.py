@@ -37,16 +37,29 @@ def _amount_to_precision_ceil(exchange, symbol, amount, market):
     precision = (market.get("precision") or {}).get("amount")
     mode = getattr(exchange, "precisionMode", None)
     requested = Decimal(str(amount))
-    if precision is None or mode not in (2, 3, 4):
+    if precision is None:
         return float(exchange.amount_to_precision(symbol, float(requested)))
 
+    precision_value = Decimal(str(precision))
     if mode == 2:  # CCXT DECIMAL_PLACES
-        step = Decimal(1).scaleb(-int(precision))
+        step = Decimal(1).scaleb(-int(precision_value))
     elif mode == 4:  # CCXT TICK_SIZE
-        step = Decimal(str(precision))
-    else:  # CCXT SIGNIFICANT_DIGITS
-        digits = int(precision)
+        step = precision_value
+    elif mode == 3:  # CCXT SIGNIFICANT_DIGITS
+        digits = int(precision_value)
         step = Decimal(1).scaleb(requested.adjusted() - digits + 1)
+    elif precision_value >= 1 and precision_value == precision_value.to_integral_value():
+        # Some exchange adapters expose an unset/nonstandard precisionMode.
+        # An integer amount precision is still unambiguous decimal-place metadata
+        # (e.g. 5 means a 0.00001 BTC step). Do not fall back to CCXT's truncator:
+        # that can turn a $1.05 minimum-notional top-up into a $0.96 invalid order.
+        step = Decimal(1).scaleb(-int(precision_value))
+    elif precision_value > 0:
+        # A fractional amount precision is a tick size when the mode is absent
+        # or nonstandard (e.g. 0.00001 BTC).
+        step = precision_value
+    else:
+        return float(exchange.amount_to_precision(symbol, float(requested)))
 
     if step <= 0:
         raise RuntimeError("Invalid Binance.US amount precision; refusing dust top-up.")
