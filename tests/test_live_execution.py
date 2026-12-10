@@ -437,6 +437,39 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertTrue(position["dust_topup_attempted"])
         self.assertGreaterEqual(position["qty"], 0.000039)
 
+    def test_dust_topup_runs_when_raw_btc_exceeds_amount_min_but_rounded_notional_does_not(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        self.write_state({
+            "day": today, "day_start_equity": 24.0,
+            "positions": {"BTC/USD": {
+                "qty": 0.00002985, "cost": 1.42, "entry_fee_usd": 0.0142,
+                "entry_fee_known": True, "entry_price": 47571.0,
+                "peak_price": 48544.66, "stop_price": 48386.77, "last_atr": 72.0
+            }},
+            "pending_order": None
+        })
+        exchange = FakeExchange(free_usd=22.50, free_btc=0.00002985,
+                                total_usd=22.50, total_btc=0.00002985)
+        exchange.price = 47571.0
+        exchange.precisionMode = 4  # CCXT TICK_SIZE, Binance.US LOT_SIZE
+        exchange.market = lambda symbol: {
+            "id": "BTCUSD",
+            "limits": {"cost": {"min": 1.0}, "amount": {"min": 0.00001}},
+            "precision": {"amount": 0.00001},
+        }
+        exchange.amount_to_precision = lambda symbol, amount: f"{int(float(amount) * 100000) / 100000:.5f}"
+
+        with patch.dict(os.environ, {"DUST_TOPUP_ENABLED": "true"}):
+            live_execution.process_signal(exchange, "BTC/USD", "SELL", 47571.0)
+
+        self.assertEqual(len(exchange.orders), 1)
+        self.assertEqual(exchange.orders[0][2], "buy")
+        self.assertAlmostEqual(exchange.orders[0][3], 0.00003, places=8)
+        position = self.read_state()["positions"]["BTC/USD"]
+        self.assertTrue(position["dust_topup_attempted"])
+        self.assertGreater(position["qty"] * exchange.price, 2.0)
+        self.assertLessEqual(exchange.orders[0][3] * exchange.price, 5.0 + 1e-8)
+
     def test_authorized_dust_topup_is_once_per_position_and_respects_caps(self):
         today = datetime.now(timezone.utc).date().isoformat()
         self.write_state({
