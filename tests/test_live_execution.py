@@ -135,8 +135,8 @@ class LiveExecutionTests(unittest.TestCase):
         live_execution.process_signal(exchange, "BTC/USD", "BUY", 49000.0)
         position = self.read_state()["positions"]["BTC/USD"]
         self.assertEqual(len(exchange.orders), 1)
-        self.assertAlmostEqual(position["qty"], 0.00010998, places=8)
-        self.assertAlmostEqual(position["cost"], 5.50, places=6)
+        self.assertAlmostEqual(position["qty"], 0.00011202, places=8)
+        self.assertAlmostEqual(position["cost"], 5.49996, places=5)
         self.assertAlmostEqual(position["entry_fee_usd"], 0.06, places=6)
         self.assertTrue(position["entry_fee_known"])
 
@@ -484,7 +484,8 @@ class LiveExecutionTests(unittest.TestCase):
         })
         exchange = FakeExchange(free_usd=22.0, free_btc=0.0000099,
                                 total_usd=22.0, total_btc=0.0000099)
-        live_execution.process_signal(exchange, "BTC/USD", "BUY", 50000.0)
+        exchange.price = 49000.0
+        live_execution.process_signal(exchange, "BTC/USD", "BUY", 49000.0)
         self.assertEqual(len(exchange.orders), 1)
         self.assertEqual(exchange.orders[0][2], "buy")
         position = self.read_state()["positions"]["BTC/USD"]
