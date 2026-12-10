@@ -20,7 +20,7 @@ HARD_MAX_ORDER_USD = 5.00
 BOOTSTRAP_MAX_ORDER_USD = 5.00
 BTC_FUNDING_MAX_ORDER_USD = 5.00
 HARD_MAX_EXPOSURE_USD = 25.00
-HARD_DAILY_LOSS_LIMIT_USD = 10.00
+HARD_DAILY_LOSS_LIMIT_PCT = 0.02
 MIN_ESTIMATED_EXIT_FEE_RATE = 0.001
 SELL_FEE_SAFETY_MULTIPLIER = 1.25
 SELL_SLIPPAGE_BUFFER_RATE = 0.002
@@ -788,13 +788,9 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
     if baseline <= 0:
         raise RuntimeError("Could not establish positive daily equity baseline.")
     daily_pnl = equity - baseline
-    try:
-        configured_daily_loss = float(os.getenv("DAILY_LOSS_LIMIT_USD", str(HARD_DAILY_LOSS_LIMIT_USD)))
-    except (TypeError, ValueError) as exc:
-        raise RuntimeError("Invalid DAILY_LOSS_LIMIT_USD; refusing live trading.") from exc
-    if configured_daily_loss <= 0:
-        raise RuntimeError("DAILY_LOSS_LIMIT_USD must be positive; refusing live trading.")
-    daily_loss_limit = min(configured_daily_loss, HARD_DAILY_LOSS_LIMIT_USD)
+    # Use the persisted start-of-day equity as a stable denominator. This
+    # prevents the loss threshold from shrinking as equity falls intraday.
+    daily_loss_limit = baseline * HARD_DAILY_LOSS_LIMIT_PCT
     loss_stop = daily_pnl <= -daily_loss_limit
     exposure = _btc_exposure_usd(state, price)
     log.info(
