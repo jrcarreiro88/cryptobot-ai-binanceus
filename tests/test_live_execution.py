@@ -127,10 +127,12 @@ class LiveExecutionTests(unittest.TestCase):
         today = datetime.now(timezone.utc).date().isoformat()
         self.write_state({"day": today, "day_start_equity": 5.5,
                           "positions": {"BTC/USD": {"qty": 0.00000998, "cost": 0.50,
-                          "entry_fee_usd": 0.01, "entry_fee_known": True}},
+                          "entry_fee_usd": 0.01, "entry_fee_known": True,
+                          "entry_price": 50000.0}},
                           "pending_order": None})
         exchange = FakeExchange(free_usd=5.0, free_btc=0.00000998, total_usd=5.0, total_btc=0.00000998)
-        live_execution.process_signal(exchange, "BTC/USD", "BUY", 50000.0)
+        exchange.price = 49000.0
+        live_execution.process_signal(exchange, "BTC/USD", "BUY", 49000.0)
         position = self.read_state()["positions"]["BTC/USD"]
         self.assertEqual(len(exchange.orders), 1)
         self.assertAlmostEqual(position["qty"], 0.00010998, places=8)
