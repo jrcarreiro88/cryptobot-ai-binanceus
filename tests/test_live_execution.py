@@ -258,6 +258,22 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertGreater(closed["closed_trades"][-1]["net_profit_usd"], 0)
         self.assertTrue(closed["closed_trades"][-1]["fee_complete"])
 
+
+    def test_atr_stop_allows_protective_exit_below_break_even(self):
+        self.write_state({"day": "", "day_start_equity": None, "positions": {}, "pending_order": None})
+        exchange = FakeExchange(free_usd=100.0, free_btc=0.0, total_usd=100.0, total_btc=0.0)
+        live_execution.process_signal(exchange, "BTC/USD", "BUY", 50000.0, atr=100.0)
+        self.assertEqual(len(exchange.orders), 1)
+        position = self.read_state()["positions"]["BTC/USD"]
+        self.assertAlmostEqual(position["stop_price"], 49800.0, places=2)
+        exchange.free_btc = position["qty"]
+        exchange.total_btc = position["qty"]
+        exchange.price = 49700.0
+        live_execution.process_signal(exchange, "BTC/USD", "WAIT", 49700.0, atr=100.0)
+        self.assertEqual(len(exchange.orders), 2)
+        self.assertEqual(exchange.orders[-1][2], "sell")
+        self.assertIn("BTC/USD", self.read_state()["positions"])
+
     def test_daily_loss_limit_blocks_new_buys(self):
         today = datetime.now(timezone.utc).date().isoformat()
         self.write_state({
