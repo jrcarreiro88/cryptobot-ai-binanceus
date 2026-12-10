@@ -119,7 +119,8 @@ class LiveExecutionTests(unittest.TestCase):
         exchange.price = 52000.0
         live_execution.process_signal(exchange, "BTC/USD", "SELL", 52000.0)
         self.assertEqual(len(exchange.orders), 1)
-        self.assertLessEqual(exchange.orders[0][3] * exchange.price, 5.0 + 1e-8)
+        self.assertLessEqual(exchange.orders[0][3] * exchange.price, 10.0 + 1e-8)
+        self.assertGreaterEqual(exchange.orders[0][3] * exchange.price, 9.99)
         self.assertIn("BTC/USD", self.read_state()["positions"])
 
     def test_buy_consolidates_bot_owned_dust_without_losing_cost_basis(self):
@@ -142,7 +143,8 @@ class LiveExecutionTests(unittest.TestCase):
         exchange = FakeExchange(free_usd=100.0, free_btc=0.0, total_usd=100.0, total_btc=0.0)
         live_execution.process_signal(exchange, "BTC/USD", "BUY", 50000.0)
         self.assertEqual(len(exchange.orders), 1)
-        self.assertLessEqual(exchange.orders[0][3] * 50000.0, 5.0 + 1e-8)
+        self.assertLessEqual(exchange.orders[0][3] * 50000.0, 10.0 + 1e-8)
+        self.assertGreaterEqual(exchange.orders[0][3] * 50000.0, 9.99)
 
     def test_existing_bootstrap_state_reconciles_fee_without_selling_again(self):
         self.write_state({"day": "", "day_start_equity": None, "positions": {},
