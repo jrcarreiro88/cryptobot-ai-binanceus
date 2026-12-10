@@ -329,7 +329,7 @@ def calculate_indicators(closed):
     trend = "bullish" if ema20 and ema50 and ema20[-1] > ema50[-1] and last > ema20[-1] else (
         "bearish" if ema20 and ema50 and ema20[-1] < ema50[-1] and last < ema20[-1] else "neutral")
     return {
-        "ema9": ema9[-1] if ema9 else None, "ema20": ema20[-1] if ema20 else None,
+        "ema9": ema9[-1] if ema9 else None, "ema9_prev": ema9[-2] if len(ema9) >= 2 else None, "ema20": ema20[-1] if ema20 else None,
         "ema21": ema21[-1] if ema21 else None, "ema50": ema50[-1] if ema50 else None,
         "trend": trend, "rsi14": rsi_value, "macd": macd_line,
         "macd_signal": signal_line, "macd_histogram": macd_hist,
@@ -362,12 +362,20 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
                     and float(histogram) > 0 and 40 <= float(rsi_value) <= 80)
     sell_momentum = (histogram is not None and rsi_value is not None
                      and float(histogram) < 0 and 25 <= float(rsi_value) <= 55)
+    ema9_prev = ind.get("ema9_prev")
+    bullish_follow_through = frame.get("bullish_follow_through") is True
     buy_trend_aligned = (ema9 is not None and ema20 is not None
                          and float(ema9) > float(ema20) and close > float(ema20))
     buy_early_reclaim = (ema9 is not None and ema20 is not None
                          and close > float(ema20) and close > float(ema9)
-                         and frame.get("bullish_follow_through") is True)
-    buy_trigger = (close > 0 and (buy_trend_aligned or buy_early_reclaim)
+                         and bullish_follow_through)
+    # Earlier but still disciplined entry: price reclaims EMA9 while EMA9 is
+    # rising and the completed candle confirms follow-through. MACD, RSI and
+    # ATR requirements below remain mandatory.
+    buy_rebound = (ema9 is not None and ema9_prev is not None
+                   and close > float(ema9) and float(ema9) > float(ema9_prev)
+                   and bullish_follow_through)
+    buy_trigger = (close > 0 and (buy_trend_aligned or buy_early_reclaim or buy_rebound)
                    and frame.get("bearish_follow_through") is not True)
     sell_trigger = (close > 0 and ema9 is not None and ema20 is not None
                     and float(ema9) < float(ema20) and close < float(ema20)
@@ -380,14 +388,21 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
     one_minute_sell_veto = btc_1m_pro is not None and btc_1m_pro.get("signal") == "BUY"
 
     candle_signal = frame.get("candle_signal", "WAIT")
-    buy_pattern_veto = candle_signal == "SELL"
-    sell_pattern_veto = candle_signal == "BUY"
     bullish_patterns = frame.get("bullish_patterns", [])
     bearish_patterns = frame.get("bearish_patterns", [])
+    # A generic bearish candle or upper wick is not enough to veto a BUY.
+    # Only strong bearish reversal/continuation formations block the entry.
+    strong_bearish_vetoes = {
+        "bearish_engulfing", "dark_cloud_cover", "evening_star",
+        "three_black_crows", "three_inside_down", "bearish_marubozu"
+    }
+    buy_pattern_veto = (candle_signal == "SELL"
+                        and bool(set(bearish_patterns) & strong_bearish_vetoes))
+    sell_pattern_veto = candle_signal == "BUY"
 
     if buy_momentum and buy_trigger and atr_ok and not one_minute_buy_veto and not buy_pattern_veto:
         signal, trend = "BUY", "bullish"
-        setup = "continuação EMA9/EMA20" if buy_trend_aligned else "retomada antecipada acima das EMAs"
+        setup = ("continuação EMA9/EMA20" if buy_trend_aligned else ("retomada antecipada acima das EMAs" if buy_early_reclaim else "retomada com EMA9 ascendente"))
         reason = ("BUY 1m: MACD positivo, RSI dentro da faixa ampliada, " + setup
                   + " e ATR disponível; candlestick contrário confirmado bloqueia a entrada.")
     elif sell_momentum and sell_trigger and atr_ok and not one_minute_sell_veto and not sell_pattern_veto:
@@ -790,7 +805,7 @@ def main():
             signal_name = decision["signal"]
             price = one_minute["close"]
             decision_reason = decision["reason"]
-            candle_lag = max(0.0, time.time() - candle_time)
+            candle_lag = max(0.0, time.time() - (candle_time + 60))  # candle_time is the candle OPEN, not its close
             log.info("%s signal=%s timeframe=1m candle_time=%s candle_lag_seconds=%.1f score=%s price=%.8f votes=%s reason=%s",
                      symbol, signal_name, candle_time, candle_lag, total, price,
                      json.dumps(votes), decision_reason)
