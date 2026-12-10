@@ -48,8 +48,12 @@ class FakeExchange:
         return {"id": "test-order-1"}
 
     def fetch_order(self, order_id, symbol):
-        _, _, side, amount = self.orders[-1]
-        amount = float(amount)
+        if self.orders:
+            _, _, side, amount = self.orders[-1]
+            amount = float(amount)
+        else:
+            # Used by the migration test to reconcile a previously completed order.
+            side, amount = "sell", 0.0001
         return {
             "id": order_id,
             "status": "closed",
