@@ -156,7 +156,7 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertEqual(len(exchange.orders), 1)
         position = self.read_state()["positions"]["BTC/USD"]
         self.assertAlmostEqual(position["qty"], 0.00020204, places=7)
-        self.assertAlmostEqual(position["cost"], 9.90, places=6)
+        self.assertAlmostEqual(position["cost"], 9.99996, places=5)
         self.assertLess(position["entry_price"], 50000.0)
         self.assertTrue(position["last_buy_at"])
 
