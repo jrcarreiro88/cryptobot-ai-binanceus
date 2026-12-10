@@ -718,7 +718,15 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
                 except (TypeError, ValueError):
                     log.warning("LIVE HOLD: invalid last_buy_at state; refusing scale-in until reconciled.")
                     return
-            log.info("LIVE BUY: controlled scale-in allowed; checking cash and exposure caps.")
+            entry_price_guard = float(position.get("entry_price") or 0)
+            if entry_price_guard > 0 and price >= entry_price_guard:
+                log.info(
+                    "LIVE BLOCK BUY: refusing to average up; current price %.2f is not below "
+                    "bot position average entry %.2f.",
+                    price, entry_price_guard
+                )
+                return
+            log.info("LIVE BUY: discounted scale-in below average entry; checking cash and exposure caps.")
         free_usd = float((balance.get("free") or {}).get("USD") or 0)
         remaining_exposure = max(0.0, max_exposure - exposure)
         spend = min(max_order, free_usd, remaining_exposure)
