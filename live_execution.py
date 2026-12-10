@@ -348,6 +348,7 @@ def ensure_bootstrap_funds(exchange):
         log.warning("Initial funding not possible: free BTC value %.2f is below exchange minimum %.2f; no order sent.",
                     authorized_notional, min_cost)
         return False
+
     raw_amount = min(free_btc, BOOTSTRAP_MAX_ORDER_USD / price)
     try:
         amount_text = exchange.amount_to_precision(symbol, raw_amount)
@@ -696,7 +697,8 @@ def _fee_details(exchange, order, order_id, symbol, price):
     fee_usd = 0.0
     fee_btc = 0.0
     known = bool(records)
-    for item in records:        try:
+    for item in records:
+        try:
             amount = float(item.get("cost") if item.get("cost") is not None else item.get("amount") or 0)
             currency = str(item.get("currency") or "").upper()
         except (TypeError, ValueError):
@@ -1066,7 +1068,8 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
                             "authorized top-up is unavailable or already attempted. Position remains tracked; "
                             "no manual BTC is used.", sellable_btc, min_amount)
                 position["dust_exit_blocked_logged"] = True
-                _save(state)            return
+                _save(state)
+            return
         if amount + 1e-12 < min_amount or amount <= 0 or amount > sellable_btc + 1e-12 or estimated_proceeds > max_order + 1e-8:
             log.info("LIVE BLOCK SELL: no valid bot-owned BTC quantity within the USD %.2f per-order cap.", max_order)
             return
