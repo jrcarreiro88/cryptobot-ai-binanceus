@@ -112,6 +112,22 @@ def ensure_bootstrap_funds(exchange):
     state = _read()
     bootstrap = state.setdefault("bootstrap", {})
     if bootstrap.get("complete"):
+        # Migrate the first authorized conversion from older state versions so its
+        # exchange commission is included in lifetime fees when Binance exposes it.
+        if "fee_known" not in bootstrap and bootstrap.get("order_id"):
+            try:
+                prior_order = exchange.fetch_order(bootstrap["order_id"], "BTC/USD")
+                prior_price = float(prior_order.get("average") or exchange.fetch_ticker("BTC/USD").get("last") or 0)
+                prior_fee, _, prior_known = _fee_details(exchange, prior_order, bootstrap["order_id"], "BTC/USD", prior_price)
+                bootstrap["fee_known"] = prior_known
+                if prior_known:
+                    bootstrap["fee_usd"] = prior_fee
+                    gross = float(bootstrap.get("gross_proceeds_usd") or bootstrap.get("proceeds_usd") or 0)
+                    bootstrap["net_proceeds_usd"] = max(0.0, gross - prior_fee)
+                    state["fees_paid_usd"] = float(state.get("fees_paid_usd") or 0) + prior_fee
+                _save(state)
+            except Exception as exc:
+                log.warning("Could not reconcile commission for initial bootstrap order (%s).", type(exc).__name__)
         log.info("Initial BTC-to-USD bootstrap already completed; no existing BTC will be sold again.")
         return False
 
