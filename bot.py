@@ -410,6 +410,7 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
     # Entry path A: a confirmed oversold pullback at the lower Bollinger band.
     # Entry path B: CCI has recovered from -60 or lower AND the latest closed
     # candle has turned upward. This avoids requiring two rare extremes together.
+    # BTC 1M Pro is an additional independent BUY/SELL path when fully ready.
     oversold_band_entry = cci_average <= -60.0 and lower_touch
     recovering_entry = cci_average <= -60.0 and cci_recovering and price_recovering
     # Continuation path: trade an established 1m uptrend without requiring extreme oversold CCI.
@@ -425,9 +426,17 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
         and volume_ratio is not None and float(volume_ratio) >= 1.05
         and price_recovering
     )
-    if oversold_band_entry or recovering_entry or continuation_entry:
+    btc_pro = frame.get("btc_1m_pro") or {}
+    btc_pro_ready = bool(btc_pro.get("ready"))
+    btc_pro_signal = btc_pro.get("signal") if btc_pro_ready else None
+    btc_pro_buy = btc_pro_signal == "BUY"
+    btc_pro_sell = btc_pro_signal == "SELL"
+
+    if oversold_band_entry or recovering_entry or continuation_entry or btc_pro_buy:
         signal, trend = "BUY", "bullish"
-        if oversold_band_entry:
+        if btc_pro_buy and not (oversold_band_entry or recovering_entry or continuation_entry):
+            reason = "BUY BTC 1M Pro confirmado: " + str(btc_pro.get("reason", "condições Pro alinhadas."))
+        elif oversold_band_entry:
             reason = (f"BUY pullback: CCI média {cci_average:.2f} <= -60 "
                       f"e fechamento {close:.2f} tocou/rompeu banda inferior {lower:.2f}.")
         elif recovering_entry:
@@ -436,19 +445,24 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
         else:
             reason = ("BUY continuação de alta: EMA9 acima da EMA21, preço acima da EMA9/VWAP, "
                       "RSI entre 50 e 72, volume >= 1,05x e candle fechado positivo.")
-    # Exit a long on the CCI target OR an upper-band extension. The live
-    # execution layer still enforces the net-profit target and emergency ATR stop.
-    elif cci_average >= 100.0 or upper_touch:
+    # The Pro SELL is a valid exit signal too; live_execution still protects
+    # the 2% net target unless its emergency ATR stop requires an earlier exit.
+    elif cci_average >= 100.0 or upper_touch or btc_pro_sell:
         signal, trend = "SELL", "bearish"
-        trigger = "CCI >= +100" if cci_average >= 100.0 else "preço na banda superior"
-        reason = f"SELL CCI+Bollinger: saída comprada por {trigger}."
+        if btc_pro_sell and cci_average < 100.0 and not upper_touch:
+            reason = "SELL BTC 1M Pro confirmado: " + str(btc_pro.get("reason", "condições Pro alinhadas."))
+        else:
+            trigger = "CCI >= +100" if cci_average >= 100.0 else "preço na banda superior"
+            reason = f"SELL CCI+Bollinger: saída comprada por {trigger}."
     else:
         signal, trend = "WAIT", "neutral"
         blockers = []
-        if cci_average > -100.0:
-            blockers.append(f"CCI {cci_average:.2f} acima da zona de compra -100")
+        if cci_average > -60.0:
+            blockers.append(f"CCI {cci_average:.2f} acima da zona de compra -60")
         elif not lower_touch and not (cci_recovering and price_recovering):
             blockers.append("aguardando toque na banda inferior ou recuperação confirmada de CCI/preço")
+        if btc_pro_ready and btc_pro_signal == "WAIT":
+            blockers.append("BTC 1M Pro sem confirmação neste candle")
         reason = "WAIT CCI+Bollinger: " + "; ".join(blockers) + "."
 
     return {
