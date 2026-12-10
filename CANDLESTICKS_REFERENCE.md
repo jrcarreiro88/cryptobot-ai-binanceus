@@ -159,3 +159,20 @@ O robô agora separa o reconhecimento do voto direcional:
 - dojis, formações neutras, avisos e padrões sem contexto adequado não votam em BUY ou SELL.
 
 Mesmo um padrão qualificado não envia ordem. A decisão final ainda exige o alinhamento 4h/1h, o setup 15m, a confirmação 5m, a execução 1m, volume relativo e momentum MACD/RSI. No Spot, SELL só pode reduzir BTC pertencente a uma posição registrada pelo próprio bot e sujeito ao cálculo de custo, comissão e buffer de slippage.
+
+
+## 15. BTC 1M Pro — confirmação adicional de entrada
+
+O CryptoBot inclui a estratégia BTC 1M Pro baseada no indicador fornecido em Pine Script. Ela é calculada somente com candles de 1 minuto já fechados e exige, simultaneamente:
+
+- cruzamento confirmado da EMA 9 acima/abaixo da EMA 21;
+- fechamento acima/abaixo da VWAP da sessão e da EMA 200;
+- ADX(14) acima de 22;
+- ATR(14) acima da SMA(20) do próprio ATR;
+- volume do candle acima de 1,2 vez a SMA(20) do volume;
+- corpo do candle maior que 55% de sua amplitude;
+- RSI(9) entre 53 e 75 para BUY, ou entre 25 e 47 para SELL.
+
+A VWAP usada pelo serviço é ancorada à sessão do dia UTC, calculada com candles de 1 minuto da sessão atual. A zona de sessão pode diferir da configuração de fuso horário de um gráfico TradingView configurado manualmente. O robô busca o histórico necessário e falha em WAIT quando a sessão ou algum indicador não está disponível.
+
+Para BTC/USD, BTC 1M Pro é uma confirmação adicional: os critérios multi-timeframe já existentes (4h/1h, 15m, 5m, candles, volume, MACD/RSI) continuam obrigatórios. O sinal isolado do indicador não envia ordem. Os limites de ordem, exposição, perda diária, controle de propriedade da posição e reconciliação de ordens permanecem inalterados.

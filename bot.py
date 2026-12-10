@@ -14,6 +14,7 @@ log = logging.getLogger("cryptobot")
 
 import live_execution
 import candlestick_patterns
+import btc_1m_pro
 
 LIVE_TRADING = os.getenv("LIVE_TRADING", "false").lower() == "true"
 VALIDATE_PRIVATE_API = os.getenv("VALIDATE_PRIVATE_API", "false").lower() == "true"
@@ -29,6 +30,8 @@ MAX_POSITION = max(1.0, float(os.getenv("MAX_POSITION_USD", "10")))
 MAX_TOTAL_EXPOSURE = max(MAX_POSITION, float(os.getenv("MAX_TOTAL_EXPOSURE_USD", "25")))
 START_BALANCE = max(1.0, float(os.getenv("PAPER_BALANCE_USD", "25")))
 DAILY_LOSS_LIMIT = max(0.0, float(os.getenv("DAILY_LOSS_LIMIT_USD", "10")))
+BTC_1M_PRO_ADX_MIN = max(0.0, float(os.getenv("BTC_1M_PRO_ADX_MIN", "22")))
+BTC_1M_PRO_VOLUME_FACTOR = max(0.1, float(os.getenv("BTC_1M_PRO_VOLUME_FACTOR", "1.2")))
 
 STATE_PATH = Path(os.getenv("STATE_PATH", "/data/state.json"))
 EVENT_PATH = Path(os.getenv("EVENT_PATH", "/data/events.jsonl"))
@@ -344,12 +347,17 @@ def multi_timeframe_decision(results):
     frames = {tf: results[tf] for tf in required}
     indicators = {tf: frames[tf].get("indicators", {}) for tf in required}
     trends = {tf: indicators[tf].get("trend", "neutral") for tf in ("4h", "1h")}
+    # BTC 1M Pro is an additional entry gate when attached to the BTC/USD 1m analysis.
+    # Other symbols retain their existing multi-timeframe logic.
+    btc_pro = frames["1m"].get("btc_1m_pro")
     bullish_setup = (frames["15m"]["candle_signal"] == "BUY"
                      and frames["5m"]["candle_signal"] == "BUY"
-                     and frames["1m"]["candle_signal"] == "BUY")
+                     and frames["1m"]["candle_signal"] == "BUY"
+                     and btc_1m_pro.confirms_direction("BUY", btc_pro))
     bearish_setup = (frames["15m"]["candle_signal"] == "SELL"
                      and frames["5m"]["candle_signal"] == "SELL"
-                     and frames["1m"]["candle_signal"] == "SELL")
+                     and frames["1m"]["candle_signal"] == "SELL"
+                     and btc_1m_pro.confirms_direction("SELL", btc_pro))
     buy_confirm = all(indicators[tf].get("volume_confirmed") for tf in ("5m", "1m"))
     sell_confirm = buy_confirm
     buy_momentum = all((indicators[tf].get("macd_histogram") is not None
@@ -361,18 +369,27 @@ def multi_timeframe_decision(results):
                          and 28 <= (indicators[tf].get("rsi14") or 100) <= 60)
                         for tf in ("5m", "1m"))
     if trends == {"4h": "bullish", "1h": "bullish"} and bullish_setup and buy_confirm and buy_momentum:
-        signal, reason, trend = "BUY", "BUY confirmado: tendência 4h/1h alinhada, setup 15m, confirmação 5m, execução 1m, volume e MACD/RSI favoráveis.", "bullish"
+        signal, reason, trend = "BUY", "BUY confirmado: tendência 4h/1h alinhada, setup 15m, confirmação 5m, execução 1m, BTC 1M Pro, volume e MACD/RSI favoráveis.", "bullish"
     elif trends == {"4h": "bearish", "1h": "bearish"} and bearish_setup and sell_confirm and sell_momentum:
-        signal, reason, trend = "SELL", "SELL confirmado: tendência 4h/1h alinhada, setup 15m, confirmação 5m, execução 1m, volume e MACD/RSI favoráveis.", "bearish"
+        signal, reason, trend = "SELL", "SELL confirmado: tendência 4h/1h alinhada, setup 15m, confirmação 5m, execução 1m, BTC 1M Pro, volume e MACD/RSI favoráveis.", "bearish"
     else:
         signal, trend = "WAIT", "mixed"
-        reason = ("WAIT: timeframes superiores não estão alinhados." if trends not in (
-            {"4h": "bullish", "1h": "bullish"}, {"4h": "bearish", "1h": "bearish"}) else
-            "WAIT: falta confirmação conjunta de candles, volume, MACD ou RSI nos timeframes menores.")
-    return {"signal": signal, "reason": reason, "votes": {
+        if trends == {"4h": "bullish", "1h": "bullish"} and btc_pro is not None and btc_pro.get("signal") != "BUY":
+            reason = "WAIT: BTC 1M Pro não confirmou BUY. " + btc_pro.get("reason", "")
+        elif trends == {"4h": "bearish", "1h": "bearish"} and btc_pro is not None and btc_pro.get("signal") != "SELL":
+            reason = "WAIT: BTC 1M Pro não confirmou SELL. " + btc_pro.get("reason", "")
+        else:
+            reason = ("WAIT: timeframes superiores não estão alinhados." if trends not in (
+                {"4h": "bullish", "1h": "bullish"}, {"4h": "bearish", "1h": "bearish"}) else
+                "WAIT: falta confirmação conjunta de candles, volume, MACD ou RSI nos timeframes menores.")
+    decision = {"signal": signal, "reason": reason, "votes": {
         side: [tf for tf in required if frames[tf]["candle_signal"] == side]
         for side in ("BUY", "SELL")}, "trend": trend,
-        "timeframe_trends": trends, "volume_confirmed": buy_confirm if signal == "BUY" else sell_confirm if signal == "SELL" else False}
+        "timeframe_trends": trends,
+        "volume_confirmed": buy_confirm if signal == "BUY" else sell_confirm if signal == "SELL" else False}
+    if btc_pro is not None:
+        decision["btc_1m_pro"] = btc_pro
+    return decision
 
 
 
@@ -512,6 +529,55 @@ def save_state(state):
     tmp.replace(STATE_PATH)
 
 
+def fetch_utc_session_ohlcv(exchange, symbol):
+    """Fetch the current UTC day's 1m candles for a session-anchored VWAP."""
+    now_ms = int(time.time() * 1000)
+    start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    since = int(start.timestamp() * 1000)
+    rows = []
+    seen = set()
+    # Binance.US OHLCV requests are paged at 1,000 rows; a UTC day needs at most two pages.
+    for _ in range(3):
+        batch = exchange.fetch_ohlcv(symbol, timeframe="1m", since=since, limit=1000)
+        if not batch:
+            break
+        for candle in batch:
+            timestamp = int(candle[0])
+            if timestamp not in seen:
+                rows.append(candle)
+                seen.add(timestamp)
+        last_timestamp = int(batch[-1][0])
+        next_since = last_timestamp + 60_000
+        if len(batch) < 1000 or next_since <= since or next_since > now_ms:
+            break
+        since = next_since
+    return sorted(rows, key=lambda candle: int(candle[0]))
+
+
+def attach_btc_1m_pro(analysis, candles, symbol, session_candles):
+    """Attach the BTC-only closed-candle strategy; missing VWAP data fails closed."""
+    if analysis is None or symbol != "BTC/USD":
+        return analysis
+    try:
+        if not session_candles:
+            raise ValueError("dados VWAP da sessão UTC indisponíveis")
+        analysis["btc_1m_pro"] = btc_1m_pro.evaluate(
+            candles[:-1],
+            session_candles=session_candles,
+            adx_min=BTC_1M_PRO_ADX_MIN,
+            volume_factor=BTC_1M_PRO_VOLUME_FACTOR,
+        )
+    except Exception as exc:
+        log.warning("BTC 1M Pro unavailable; blocking BTC entries this cycle: %s", exc)
+        analysis["btc_1m_pro"] = {
+            "signal": "WAIT",
+            "ready": False,
+            "confirmed": True,
+            "reason": "BTC 1M Pro indisponível; operação bloqueada por segurança: " + type(exc).__name__,
+        }
+    return analysis
+
+
 def log_public_egress_ip():
     """Log the public IPv4 seen by external services, without exposing credentials."""
     try:
@@ -615,8 +681,14 @@ def main():
             results = {}
             for timeframe in TIMEFRAMES:
                 try:
-                    candles = exchange.fetch_ohlcv(symbol, timeframe=timeframe, limit=100)
-                    results[timeframe] = analyze(candles)
+                    candles = exchange.fetch_ohlcv(
+                        symbol, timeframe=timeframe, limit=1000 if timeframe == "1m" else 100
+                    )
+                    analysis = analyze(candles)
+                    if timeframe == "1m" and symbol == "BTC/USD" and analysis:
+                        session_candles = fetch_utc_session_ohlcv(exchange, symbol)
+                        attach_btc_1m_pro(analysis, candles, symbol, session_candles)
+                    results[timeframe] = analysis
                 except Exception as exc:
                     log.warning("%s %s data error: %s", symbol, timeframe, exc)
             usable = [v for v in results.values() if v]
@@ -639,6 +711,7 @@ def main():
                           "detected_patterns": one_minute.get("detected_patterns", []) if one_minute else [],
                           "advanced_patterns": one_minute.get("advanced_patterns", []) if one_minute else [],
                           "qualified_advanced_patterns": one_minute.get("qualified_advanced_patterns", {}) if one_minute else {},
+                          "btc_1m_pro": one_minute.get("btc_1m_pro", {}) if one_minute else {},
                           "bullish_patterns": one_minute.get("bullish_patterns", []) if one_minute else [],
                           "bearish_patterns": one_minute.get("bearish_patterns", []) if one_minute else [],
                           "candle_color": one_minute.get("candle_color") if one_minute else None,
