@@ -189,6 +189,32 @@ def _fifo_cost_allocation(position, disposed_qty, mutate=False):
     }
 
 
+def _allocate_sale_proceeds_to_lots(fifo_result, gross_proceeds_usd, sell_fee_usd, sell_fee_known, disposed_qty):
+    """Attribute confirmed sale proceeds/fees and net PnL to each FIFO lot."""
+    allocations = copy.deepcopy(fifo_result["allocations"])
+    total_qty = max(float(disposed_qty), 1e-12)
+    all_complete = bool(sell_fee_known) and bool(fifo_result["entry_fee_known"])
+    total_net_profit = 0.0
+    for lot in allocations:
+        share = float(lot["qty_disposed"]) / total_qty
+        gross_share = float(gross_proceeds_usd) * share
+        sell_fee_share = float(sell_fee_usd) * share if sell_fee_known else None
+        entry_fee = lot.get("entry_fee_usd")
+        complete = bool(lot.get("fee_known")) and entry_fee is not None and sell_fee_known
+        net_profit = (
+            gross_share - sell_fee_share - float(lot["entry_cost_usd"]) - float(entry_fee)
+            if complete else None
+        )
+        lot["gross_proceeds_usd"] = gross_share
+        lot["sell_fee_usd"] = sell_fee_share
+        lot["net_profit_usd"] = net_profit
+        if net_profit is None:
+            all_complete = False
+        else:
+            total_net_profit += net_profit
+    return allocations, total_net_profit if all_complete else None
+
+
 def _append_buy_lot(position, *, net_qty, cost_usd, fee_usd, fee_known, order_id, created_at=None):
     """Append one confirmed BUY as a distinct cost-basis lot."""
     # An explicit empty list means this is a brand-new position; a missing
@@ -1136,11 +1162,10 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
                     position["dust_only"] = True
             else:
                 state["positions"].pop(symbol, None)
-            fees_complete = fee_known and entry_fee_known and allocated_entry_fee is not None
-            realized_pnl = (
-                proceeds - fee_usd - entry_cost - allocated_entry_fee
-                if fees_complete else None
+            lot_allocations, realized_pnl = _allocate_sale_proceeds_to_lots(
+                fifo_result, proceeds, fee_usd, fee_known, disposed_qty
             )
+            fees_complete = realized_pnl is not None
             if fee_known:
                 state["fees_paid_usd"] = float(state.get("fees_paid_usd") or 0) + fee_usd
             if realized_pnl is not None:
@@ -1152,7 +1177,7 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
                 "entry_fee_usd": allocated_entry_fee if entry_fee_known else None,
                 "net_profit_usd": realized_pnl, "fee_complete": fees_complete,
                 "accounting_method": "FIFO",
-                "lot_allocations": fifo_result["allocations"],
+                "lot_allocations": lot_allocations,
             })
             state["closed_trades"] = state["closed_trades"][-100:]
         else:
