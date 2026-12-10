@@ -5,7 +5,7 @@ import unittest
 # The decision function is pure; stub the exchange client so tests need no network package.
 sys.modules.setdefault("ccxt", types.ModuleType("ccxt"))
 
-from bot import multi_timeframe_decision, should_process_closed_candle, mark_closed_candle_processed
+from bot import multi_timeframe_decision, should_process_closed_candle, mark_closed_candle_processed, closed_ohlcv_candles
 
 
 class OneMinuteDecisionTests(unittest.TestCase):
@@ -103,6 +103,23 @@ class OneMinuteDecisionTests(unittest.TestCase):
         state = {"last_processed_candle_time": 180}
         self.assertFalse(should_process_closed_candle(state, "BTC/USD", 180))
         self.assertTrue(should_process_closed_candle(state, "BTC/USD", 240))
+
+    def test_closed_candle_filter_keeps_latest_completed_bar(self):
+        candles = [
+            [60_000, 1, 2, 0.5, 1.5, 10],
+            [120_000, 1.5, 2.5, 1, 2, 12],
+            [180_000, 2, 3, 1.5, 2.5, 8],
+        ]
+        closed = closed_ohlcv_candles(candles, timeframe_ms=60_000, now_ms=180_000)
+        self.assertEqual([row[0] for row in closed], [60_000, 120_000])
+
+    def test_closed_candle_filter_does_not_require_an_open_row_at_end(self):
+        candles = [
+            [60_000, 1, 2, 0.5, 1.5, 10],
+            [120_000, 1.5, 2.5, 1, 2, 12],
+        ]
+        closed = closed_ohlcv_candles(candles, timeframe_ms=60_000, now_ms=180_000)
+        self.assertEqual(len(closed), 2)
 
 
 if __name__ == "__main__":
