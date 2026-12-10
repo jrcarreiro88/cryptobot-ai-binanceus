@@ -395,6 +395,11 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
             blockers.append("regime 4h/1h sem direção alinhada")
         if not bullish_setup and not bearish_setup:
             blockers.append("gatilho 5m ou confirmação 15m em conflito")
+        if require_1m_confirmation and btc_1m_pro is not None:
+            if buy_regime and buy_momentum and volume_ok and atr_ok and not one_minute_buy_ok:
+                blockers.append("BTC 1m Pro não confirmou BUY")
+            elif sell_regime and sell_momentum and volume_ok and atr_ok and not one_minute_sell_ok:
+                blockers.append("BTC 1m Pro não confirmou SELL")
         if not buy_momentum and not sell_momentum:
             blockers.append("momentum MACD/RSI 15m não confirmado")
         if not volume_ok:
