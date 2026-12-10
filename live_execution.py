@@ -778,13 +778,30 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
             return
 
         # Prevent a partial exit from leaving an untradeable residual BTC lot.
+        # If the maximum-sized partial would create dust, reduce this order so
+        # the remaining bot-owned lot stays above both exchange minimums.
         # Never borrow or sell manual BTC to complete a bot-owned position.
-        estimated_btc_fee = amount * MIN_ESTIMATED_EXIT_FEE_RATE
-        residual_btc = max(0.0, owned_btc - amount - estimated_btc_fee)
-        residual_value = residual_btc * price
-        if residual_btc > 1e-12 and (residual_btc + 1e-12 < min_amount or residual_value + 1e-8 < min_cost):
-            log.warning("LIVE BLOCK SELL: partial exit would leave untradable bot-owned BTC dust (residual=%.10f, value=%.4f, min_qty=%.10f, min_notional=%.2f); holding position rather than touching manual BTC.", residual_btc, residual_value, min_amount, min_cost)
-            return
+        if amount < owned_btc - 1e-12:
+            estimated_btc_fee = amount * MIN_ESTIMATED_EXIT_FEE_RATE
+            residual_btc = max(0.0, owned_btc - amount - estimated_btc_fee)
+            residual_value = residual_btc * price
+            if residual_btc > 1e-12 and (residual_btc + 1e-12 < min_amount or residual_value + 1e-8 < min_cost):
+                minimum_residual = max(min_amount * 1.05, (min_cost / price) * 1.05)
+                safe_amount = max(0.0, (owned_btc - minimum_residual) / (1.0 + MIN_ESTIMATED_EXIT_FEE_RATE))
+                try:
+                    amount = float(exchange.amount_to_precision(symbol, min(sellable_btc, safe_amount)))
+                except Exception as exc:
+                    log.warning("LIVE BLOCK SELL: cannot size a dust-safe partial exit (%s).", type(exc).__name__)
+                    return
+                estimated_proceeds = amount * price
+                residual_btc = max(0.0, owned_btc - amount - amount * MIN_ESTIMATED_EXIT_FEE_RATE)
+                residual_value = residual_btc * price
+                if (amount + 1e-12 < min_amount or amount <= 0 or estimated_proceeds + 1e-8 < min_cost
+                        or estimated_proceeds > max_order + 1e-8
+                        or residual_btc + 1e-12 < min_amount or residual_value + 1e-8 < min_cost):
+                    log.warning("LIVE BLOCK SELL: no dust-safe partial size meets Binance.US minimums; keeping the full bot-owned position.")
+                    return
+                log.info("LIVE SELL resized to preserve tradable BTC remainder: order_usd=%.4f remaining_btc=%.10f remaining_usd=%.4f.", estimated_proceeds, residual_btc, residual_value)
 
         # Normal exits require at least 2% estimated NET profit after entry/exit fees and slippage.
         # The ATR protective stop remains an emergency exception to avoid holding through a deeper loss.
