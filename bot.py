@@ -17,6 +17,7 @@ import live_execution
 import candlestick_patterns
 import btc_1m_pro
 import turtle_trading
+import turtle_exchange_filters
 
 LIVE_TRADING = os.getenv("LIVE_TRADING", "false").lower() == "true"
 STRATEGY_MODE = os.getenv("STRATEGY_MODE", "turtle").strip().lower()
@@ -723,12 +724,13 @@ def log_public_egress_ip():
 TURTLE_STATE_PATH = Path(os.getenv("TURTLE_STATE_PATH", "/data/turtle_state.json"))
 TURTLE_DAILY_CACHE = []
 TURTLE_DAILY_CACHE_AT = 0.0
+TURTLE_CURRENT_DAILY_OPEN = None
 TURTLE_FEE_RATE = max(0.0, float(os.getenv("TURTLE_FEE_RATE", "0.001")))
 
 
 def run_turtle_cycle(exchange):
     """Run only the isolated Turtle engine; never calls legacy indicators/executor."""
-    global TURTLE_DAILY_CACHE, TURTLE_DAILY_CACHE_AT
+    global TURTLE_DAILY_CACHE, TURTLE_DAILY_CACHE_AT, TURTLE_CURRENT_DAILY_OPEN
     symbol = "BTC/USD"
     now = time.time()
     if now - TURTLE_DAILY_CACHE_AT >= 60 or not TURTLE_DAILY_CACHE:
@@ -739,6 +741,8 @@ def run_turtle_cycle(exchange):
             row for row in fetched
             if int(row[0]) + 86_400_000 <= now_ms
         ]
+        forming = [row for row in fetched if int(row[0]) + 86_400_000 > now_ms]
+        TURTLE_CURRENT_DAILY_OPEN = float(forming[-1][1]) if forming else None
         TURTLE_DAILY_CACHE_AT = now
     daily = TURTLE_DAILY_CACHE
     ticker = exchange.fetch_ticker(symbol)
@@ -756,14 +760,26 @@ def run_turtle_cycle(exchange):
     position = state.get("position")
     cash = float(state.get("cash_usd", START_BALANCE))
     equity = cash + (float(position.get("qty") or 0) * price if position else 0.0)
+    market = exchange.market(symbol)
+    market_rules = turtle_exchange_filters.extract_market_rules(market)
+    min_notional = float(market_rules["min_notional"])
+    if min_notional <= 0:
+        # Missing exchange metadata must not be interpreted as permission to trade.
+        min_notional = float("inf")
+    tick_size = float(market_rules["tick_size"])
+    if tick_size <= 0:
+        log.error("TURTLE: Binance.US PRICE_FILTER tickSize unavailable; refusing simulated entry evaluation.")
+        return
     next_state, intents = turtle_trading.on_price(
         daily, state, price, equity,
         max_order_usd=MAX_POSITION,
         max_exposure_usd=MAX_TOTAL_EXPOSURE,
         risk_fraction=float(os.getenv("TURTLE_RISK_FRACTION", "0.01")),
         fee_rate=TURTLE_FEE_RATE,
-        min_notional_usd=1.0,
+        min_notional_usd=min_notional,
         max_units=4,
+        tick_size=tick_size,
+        bar_open=TURTLE_CURRENT_DAILY_OPEN,
     )
     next_state["last_daily_candle"] = int(daily[-1][0]) if daily else 0
     TURTLE_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
