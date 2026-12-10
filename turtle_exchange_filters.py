@@ -47,6 +47,7 @@ def extract_market_rules(market):
         "step_size": _d(lot.get("stepSize")),
         "min_notional": min_notional if apply_min else Decimal("0"),
         "max_notional": max_notional,
+        "tick_size": _d((filters.get("PRICE_FILTER") or {}).get("tickSize")),
         "market_order_allowed": "MARKET" in (info.get("orderTypes") or []),
         "spot_allowed": info.get("isSpotTradingAllowed", True),
     }
