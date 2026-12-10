@@ -298,6 +298,54 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertTrue(closed["closed_trades"][-1]["fee_complete"])
 
 
+    def test_authorized_dust_topup_is_once_per_position_and_respects_caps(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        self.write_state({
+            "day": today,
+            "day_start_equity": 23.95,
+            "positions": {"BTC/USD": {
+                "qty": 0.00000996, "cost": 0.48, "entry_fee_usd": 0.0048,
+                "entry_fee_known": True, "entry_price": 48192.77,
+                "peak_price": 48544.66, "stop_price": 48356.68, "last_atr": 108.0
+            }},
+            "pending_order": None
+        })
+        exchange = FakeExchange(free_usd=23.45, free_btc=0.00000996,
+                                total_usd=23.45, total_btc=0.00000996)
+        exchange.price = 48000.0
+        live_execution.process_signal(exchange, "BTC/USD", "SELL", 48000.0)
+        self.assertEqual(len(exchange.orders), 1)
+        self.assertEqual(exchange.orders[0][2], "buy")
+        self.assertLessEqual(exchange.orders[0][3] * exchange.price, 5.0 + 1e-8)
+        position = self.read_state()["positions"]["BTC/USD"]
+        self.assertTrue(position["dust_topup_attempted"])
+        self.assertGreater(position["qty"], 0.00001)
+        self.assertGreater(position["cost"], 0.48)
+        self.assertTrue(position["entry_fee_known"])
+
+        # The exchange balance fixture remains below minimum. The persisted
+        # guard must prevent a second purchase for this same position.
+        live_execution.process_signal(exchange, "BTC/USD", "SELL", 48000.0)
+        self.assertEqual(len(exchange.orders), 1)
+        self.assertEqual(exchange.orders[0][2], "buy")
+
+    def test_dust_topup_can_be_disabled(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        self.write_state({
+            "day": today, "day_start_equity": 23.95,
+            "positions": {"BTC/USD": {
+                "qty": 0.00000996, "cost": 0.48, "entry_fee_usd": 0.0048,
+                "entry_fee_known": True, "entry_price": 48192.77
+            }},
+            "pending_order": None
+        })
+        exchange = FakeExchange(free_usd=23.45, free_btc=0.00000996,
+                                total_usd=23.45, total_btc=0.00000996)
+        with patch.dict(os.environ, {"DUST_TOPUP_ENABLED": "false"}):
+            live_execution.process_signal(exchange, "BTC/USD", "SELL", 48000.0)
+        self.assertEqual(exchange.orders, [])
+        self.assertFalse(self.read_state()["positions"]["BTC/USD"].get("dust_topup_attempted", False))
+
     def test_partial_sell_is_resized_to_preserve_tradable_btc_remainder(self):
         today = datetime.now(timezone.utc).date().isoformat()
         self.write_state({
