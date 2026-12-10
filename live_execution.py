@@ -202,6 +202,83 @@ def ensure_bootstrap_funds(exchange):
 
 
 
+
+def _reconcile_authorized_btc_funding_position(state):
+    """Close any bot-tracked BTC inventory included in the user's authorized conversion."""
+    funding = state.get("btc_funding") or {}
+    if not funding.get("complete") or funding.get("position_reconciled"):
+        return False
+
+    positions = state.setdefault("positions", {})
+    position = positions.get("BTC/USD")
+    sold_btc = max(0.0, float(funding.get("sold_btc") or 0))
+    orders = funding.get("orders") or []
+    fees_complete = bool(orders) and all(
+        order.get("fee_known") and order.get("fee_usd") is not None for order in orders
+    )
+    total_exit_fees = sum(float(order.get("fee_usd") or 0) for order in orders) if fees_complete else None
+    total_proceeds = max(0.0, float(funding.get("gross_sold_usd") or 0))
+    reconciliation = {"sold_btc": 0.0, "allocated_proceeds_usd": 0.0,
+                      "allocated_exit_fees_usd": None, "net_realized_pnl_usd": None}
+
+    if position and sold_btc > 0:
+        position_qty = max(0.0, float(position.get("qty") or 0))
+        if position_qty > 0:
+            disposed_qty = min(position_qty, sold_btc)
+            position_ratio = disposed_qty / position_qty
+            sale_ratio = disposed_qty / sold_btc
+            allocated_cost = float(position.get("cost") or 0) * position_ratio
+            entry_fee_known = bool(position.get("entry_fee_known")) and position.get("entry_fee_usd") is not None
+            allocated_entry_fee = float(position.get("entry_fee_usd") or 0) * position_ratio
+            allocated_proceeds = total_proceeds * sale_ratio
+            allocated_exit_fees = total_exit_fees * sale_ratio if fees_complete else None
+            complete = fees_complete and entry_fee_known
+            realized = (allocated_proceeds - allocated_exit_fees - allocated_cost - allocated_entry_fee) if complete else None
+
+            remaining_qty = max(0.0, position_qty - disposed_qty)
+            if remaining_qty <= 1e-12:
+                positions.pop("BTC/USD", None)
+            else:
+                position["qty"] = remaining_qty
+                position["cost"] = max(0.0, float(position.get("cost") or 0) - allocated_cost)
+                if position.get("entry_fee_usd") is not None:
+                    position["entry_fee_usd"] = max(0.0, float(position.get("entry_fee_usd") or 0) - allocated_entry_fee)
+                position["entry_price"] = position["cost"] / remaining_qty if remaining_qty > 0 else 0.0
+
+            if realized is not None:
+                state["realized_pnl_usd"] = float(state.get("realized_pnl_usd") or 0) + realized
+            trade = {
+                "time": datetime.now(timezone.utc).isoformat(),
+                "order_id": "authorized-btc-funding",
+                "source": "user_authorized_btc_funding_reconciliation",
+                "gross_proceeds_usd": allocated_proceeds,
+                "sell_fee_usd": allocated_exit_fees,
+                "entry_cost_usd": allocated_cost,
+                "entry_fee_usd": allocated_entry_fee if entry_fee_known else None,
+                "net_profit_usd": realized,
+                "fee_complete": complete,
+            }
+            state.setdefault("closed_trades", []).append(trade)
+            state["closed_trades"] = state["closed_trades"][-100:]
+            reconciliation = {
+                "sold_btc": disposed_qty,
+                "allocated_proceeds_usd": allocated_proceeds,
+                "allocated_exit_fees_usd": allocated_exit_fees,
+                "net_realized_pnl_usd": realized,
+            }
+
+    funding["position_reconciled"] = True
+    funding["position_reconciliation"] = reconciliation
+    _save(state)
+    log.info(
+        "Authorized BTC funding position reconciliation complete: closed tracked BTC %.10f; "
+        "allocated proceeds USD %.4f; realized PnL %s.",
+        reconciliation["sold_btc"], reconciliation["allocated_proceeds_usd"],
+        "PENDING FEE DATA" if reconciliation["net_realized_pnl_usd"] is None
+        else f"{reconciliation['net_realized_pnl_usd']:.4f} USD"
+    )
+    return True
+
 def ensure_authorized_btc_funding(exchange):
     """Convert the user's newly authorized BTC balance into BTC/USD quote funds once.
 
@@ -221,6 +298,7 @@ def ensure_authorized_btc_funding(exchange):
     state = _read()
     funding = state.setdefault("btc_funding", {})
     if funding.get("complete"):
+        _reconcile_authorized_btc_funding_position(state)
         log.info("User-authorized BTC funding already completed; no further manual BTC will be sold.")
         return False
 
@@ -323,6 +401,7 @@ def ensure_authorized_btc_funding(exchange):
             else "remaining_btc_below_exchange_minimum"
         )
         _save(state)
+        _reconcile_authorized_btc_funding_position(state)
         log.info(
             "User-authorized BTC funding finished: gross USD %.4f, BTC sold %.10f, "
             "fees USD %s; remaining free BTC %.10f is below the tradable minimum or authorization cap.",

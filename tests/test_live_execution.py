@@ -172,6 +172,38 @@ class LiveExecutionTests(unittest.TestCase):
             self.assertFalse(live_execution.ensure_authorized_btc_funding(exchange))
             self.assertEqual(len(exchange.orders), 5)
 
+    def test_completed_authorized_funding_reconciles_existing_bot_position(self):
+        self.write_state({
+            "day": "", "day_start_equity": None,
+            "positions": {"BTC/USD": {
+                "qty": 0.00009, "cost": 4.50, "entry_fee_usd": 0.045,
+                "entry_fee_known": True, "entry_price": 50000.0
+            }},
+            "pending_order": None,
+            "btc_funding": {
+                "complete": True, "authorized_limit_usd": 25.0,
+                "sold_btc": 0.00048, "gross_sold_usd": 23.8628,
+                "fees_usd": 0.0048,
+                "orders": [
+                    {"order_id": "a", "filled_btc": 0.0001, "gross_proceeds_usd": 4.9721, "fee_usd": 0.001, "fee_known": True},
+                    {"order_id": "b", "filled_btc": 0.0001, "gross_proceeds_usd": 4.9721, "fee_usd": 0.001, "fee_known": True},
+                    {"order_id": "c", "filled_btc": 0.0001, "gross_proceeds_usd": 4.9721, "fee_usd": 0.001, "fee_known": True},
+                    {"order_id": "d", "filled_btc": 0.0001, "gross_proceeds_usd": 4.9702, "fee_usd": 0.001, "fee_known": True},
+                    {"order_id": "e", "filled_btc": 0.00008, "gross_proceeds_usd": 3.9763, "fee_usd": 0.0008, "fee_known": True},
+                ],
+                "position_reconciled": False
+            }
+        })
+        with patch.dict(os.environ, {"BTC_FUNDING_LIMIT_USD": "25"}):
+            exchange = FakeExchange(free_usd=23.8, free_btc=0.0000057, total_usd=23.8, total_btc=0.0000057)
+            self.assertFalse(live_execution.ensure_authorized_btc_funding(exchange))
+        state = self.read_state()
+        self.assertNotIn("BTC/USD", state["positions"])
+        self.assertTrue(state["btc_funding"]["position_reconciled"])
+        self.assertEqual(len(exchange.orders), 0)
+        self.assertAlmostEqual(state["realized_pnl_usd"], -0.0716, places=3)
+        self.assertEqual(state["closed_trades"][-1]["source"], "user_authorized_btc_funding_reconciliation")
+
     def test_authorized_btc_funding_is_disabled_without_explicit_limit(self):
         with patch.dict(os.environ, {"BTC_FUNDING_LIMIT_USD": "0"}):
             exchange = FakeExchange(free_usd=0.04, free_btc=0.0005)
