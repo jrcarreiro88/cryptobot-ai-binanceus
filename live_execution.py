@@ -908,6 +908,10 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
         net_qty = max(0.0, filled - fee_btc)
         buy_time = datetime.now(timezone.utc).isoformat()
         if position:
+            # A dust-only remainder has already passed through an emergency
+            # exit. Treat a fresh BUY as a new active position for ATR trailing
+            # state, rather than carrying the old trade's high-water mark.
+            was_dust_only = bool(position.get("dust_only"))
             # Preserve each confirmed fill as its own lot; aggregate fields are
             # derived from those lots and remain available to existing risk logic.
             _append_buy_lot(position, net_qty=net_qty, cost_usd=cost, fee_usd=fee_usd,
@@ -916,13 +920,30 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
             position["dust_only"] = False
             position["dust_exit_blocked_logged"] = False
             position.pop("dust_topup_not_viable_reason", None)
-            position["peak_price"] = max(float(position.get("peak_price") or 0), float(order.get("average") or price))
             atr_for_stop = float(atr or position.get("last_atr") or 0)
-            if atr_for_stop > 0:
-                position["stop_price"] = max(
-                    float(position.get("stop_price") or 0),
-                    float(order.get("average") or price) - 2.0 * atr_for_stop
+            fill_price = float(order.get("average") or price)
+            if was_dust_only:
+                # A dust-only remainder is the residue of a completed/forced
+                # exit, not an active position with a valid trailing high-water
+                # mark. Re-entry must start a fresh ATR stop at this new fill;
+                # otherwise the old peak/stop can liquidate the new BUY instantly.
+                position["peak_price"] = fill_price
+                position["stop_price"] = (
+                    fill_price - 2.0 * atr_for_stop if atr_for_stop > 0 else None
                 )
+                log.info(
+                    "LIVE ATR state reset after dust reactivation: entry=%.2f peak=%.2f stop=%s atr=%.2f.",
+                    fill_price, fill_price,
+                    f"{position['stop_price']:.2f}" if position["stop_price"] is not None else "UNAVAILABLE",
+                    atr_for_stop,
+                )
+            else:
+                position["peak_price"] = max(float(position.get("peak_price") or 0), fill_price)
+                if atr_for_stop > 0:
+                    position["stop_price"] = max(
+                        float(position.get("stop_price") or 0),
+                        fill_price - 2.0 * atr_for_stop
+                    )
             position["last_atr"] = atr_for_stop
             position["last_buy_at"] = buy_time
             position["order_id"] = order_id

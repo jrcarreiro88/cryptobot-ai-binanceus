@@ -123,6 +123,39 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertGreaterEqual(exchange.orders[0][3] * exchange.price, 4.99)
         self.assertIn("BTC/USD", self.read_state()["positions"])
 
+    def test_buy_reactivating_dust_resets_stale_atr_high_water_mark(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        old_time = (datetime.now(timezone.utc) - __import__("datetime").timedelta(seconds=90)).isoformat()
+        self.write_state({
+            "day": today, "day_start_equity": 25.0,
+            "positions": {"BTC/USD": {
+                "qty": 0.00000998, "cost": 0.50, "entry_fee_usd": 0.005,
+                "entry_fee_known": True, "entry_price": 51000.0,
+                "peak_price": 52000.0, "stop_price": 51800.0,
+                "last_atr": 100.0, "last_buy_at": old_time,
+                "dust_only": True, "dust_topup_not_viable": True,
+            }},
+            "pending_order": None,
+        })
+        exchange = FakeExchange(free_usd=20.0, free_btc=0.00000998,
+                                total_usd=20.0, total_btc=0.00000998)
+        exchange.price = 49000.0
+        live_execution.process_signal(exchange, "BTC/USD", "BUY", 49000.0, atr=100.0)
+        position = self.read_state()["positions"]["BTC/USD"]
+        self.assertEqual(len(exchange.orders), 1)
+        self.assertEqual(exchange.orders[0][2], "buy")
+        self.assertFalse(position["dust_only"])
+        self.assertFalse(position["dust_topup_not_viable"])
+        self.assertAlmostEqual(position["peak_price"], 49000.0, places=2)
+        self.assertAlmostEqual(position["stop_price"], 48800.0, places=2)
+
+        # A normal scan just below the new fill must not inherit the prior
+        # trade's stop at 51,800 and immediately liquidate this re-entry.
+        exchange.price = 48900.0
+        live_execution.process_signal(exchange, "BTC/USD", "WAIT", 48900.0, atr=100.0)
+        self.assertEqual(len(exchange.orders), 1)
+        self.assertEqual(self.read_state()["positions"]["BTC/USD"]["qty"], position["qty"])
+
     def test_buy_consolidates_bot_owned_dust_without_losing_cost_basis(self):
         today = datetime.now(timezone.utc).date().isoformat()
         self.write_state({"day": today, "day_start_equity": 5.5,
