@@ -104,6 +104,11 @@ def on_price(daily_candles, state, price, equity_usd, *,
     """
     rows = _validate(daily_candles)
     result_state = deepcopy(state or initial_state())
+    if "last_s1_breakout_profitable" not in result_state:
+        result_state["last_s1_breakout_profitable"] = bool(result_state.get("last_s1_trade_profitable", False))
+    result_state.setdefault("s1_skip_tracker", None)
+    result_state.setdefault("s1_breakout_armed", True)
+    result_state.setdefault("s2_breakout_armed", True)
     intents = []
     if len(rows) < 56:
         return result_state, [{"action": "WAIT", "reason": "Need 56 completed daily candles."}]
