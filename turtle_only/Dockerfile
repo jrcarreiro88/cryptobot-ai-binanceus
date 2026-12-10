@@ -1,7 +1,8 @@
 FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
-COPY requirements.txt ./requirements.txt
+COPY turtle_only/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
-COPY main.py turtle_trading.py turtle_exchange_filters.py ./
+COPY turtle_only/main.py ./main.py
+COPY turtle_only/turtle_trading.py turtle_only/turtle_exchange_filters.py ./
 CMD ["python", "-u", "main.py"]
