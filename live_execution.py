@@ -920,6 +920,14 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
             position["dust_only"] = False
             position["dust_exit_blocked_logged"] = False
             position.pop("dust_topup_not_viable_reason", None)
+            if was_dust_only:
+                # A confirmed BUY starts a new active trade lifecycle. Any
+                # one-time dust consolidation allowance used by the prior
+                # completed lifecycle must not permanently disable it here.
+                position["dust_topup_attempted"] = False
+                position.pop("dust_topup_attempted_at", None)
+                position.pop("dust_topup_order_id", None)
+                log.info("LIVE dust consolidation allowance reset for new position lifecycle after confirmed BUY.")
             atr_for_stop = float(atr or position.get("last_atr") or 0)
             fill_price = float(order.get("average") or price)
             if was_dust_only:
