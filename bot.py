@@ -399,6 +399,7 @@ def analyze(candles):
     # Only completed candles contribute. Group pattern families to avoid duplicate votes.
     detected_patterns = detect_candlestick_patterns(closed)
     advanced_patterns = candlestick_patterns.detect_patterns(closed)
+    qualified_advanced_patterns = candlestick_patterns.qualify_directional_patterns(advanced_patterns)
     bullish_patterns = {
         "bullish_engulfing", "bullish_harami", "piercing_line", "tweezer_bottom",
         "morning_star", "three_white_soldiers", "three_inside_up",
@@ -409,8 +410,8 @@ def analyze(candles):
         "evening_star", "three_black_crows", "three_inside_down",
         "bearish_marubozu", "upper_wick_rejection", "gravestone_doji"
     }
-    bull_hits = sorted(set(detected_patterns) & bullish_patterns)
-    bear_hits = sorted(set(detected_patterns) & bearish_patterns)
+    bull_hits = sorted((set(detected_patterns) & bullish_patterns) | set(qualified_advanced_patterns["bullish"]))
+    bear_hits = sorted((set(detected_patterns) & bearish_patterns) | set(qualified_advanced_patterns["bearish"]))
     score = 0
     pattern = sequence["sequence_pattern"]
     if bull_hits and not bear_hits:
@@ -464,6 +465,7 @@ def analyze(candles):
         "pattern": reading["pattern"],
         "detected_patterns": detected_patterns,
         "advanced_patterns": advanced_patterns,
+        "qualified_advanced_patterns": qualified_advanced_patterns,
         "bullish_patterns": bull_hits,
         "bearish_patterns": bear_hits,
         "candle_color": reading["color"],
@@ -636,6 +638,7 @@ def main():
                           "pattern": one_minute.get("pattern") if one_minute else None,
                           "detected_patterns": one_minute.get("detected_patterns", []) if one_minute else [],
                           "advanced_patterns": one_minute.get("advanced_patterns", []) if one_minute else [],
+                          "qualified_advanced_patterns": one_minute.get("qualified_advanced_patterns", {}) if one_minute else {},
                           "bullish_patterns": one_minute.get("bullish_patterns", []) if one_minute else [],
                           "bearish_patterns": one_minute.get("bearish_patterns", []) if one_minute else [],
                           "candle_color": one_minute.get("candle_color") if one_minute else None,
