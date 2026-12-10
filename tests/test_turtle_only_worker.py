@@ -48,7 +48,7 @@ class FakeExchange:
 class TurtleOnlyWorkerTests(unittest.TestCase):
     def test_live_mode_fails_closed_before_exchange_creation(self):
         with patch.dict(os.environ, {"TURTLE_LIVE_TRADING": "true"}, clear=False):
-            with patch.object(worker.ccxt, "binanceus") as factory:
+            with patch.object(worker.ccxt, "binanceus", create=True) as factory:
                 with self.assertRaisesRegex(RuntimeError, "LIVE bloqueado"):
                     worker.main()
                 factory.assert_not_called()
