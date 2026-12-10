@@ -55,7 +55,8 @@ class BtcOneMinuteProTests(unittest.TestCase):
         self.assertFalse(confirms_direction("BUY", {"signal": "WAIT"}))
         self.assertFalse(confirms_direction("SELL", {"signal": "WAIT"}))
         self.assertFalse(confirms_direction("BUY", {"signal": "SELL"}))
-        self.assertTrue(confirms_direction("BUY", None))
+        self.assertFalse(confirms_direction("BUY", None))
+        self.assertFalse(confirms_direction("SELL", None))
 
     def test_missing_history_waits(self):
         result = evaluate(self.make_bullish_setup()[:219])
