@@ -385,11 +385,11 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
     bullish_patterns = frame.get("bullish_patterns", [])
     bearish_patterns = frame.get("bearish_patterns", [])
 
-    if buy_momentum and buy_trigger and atr_ok and not one_minute_buy_veto:
+    if buy_momentum and buy_trigger and atr_ok and not one_minute_buy_veto and not buy_pattern_veto:
         signal, trend = "BUY", "bullish"
         setup = "continuação EMA9/EMA20" if buy_trend_aligned else "retomada antecipada acima das EMAs"
         reason = ("BUY 1m: MACD positivo, RSI dentro da faixa ampliada, " + setup
-                  + " e ATR disponível; padrão isolado contrário não bloqueia o sinal.")
+                  + " e ATR disponível; candlestick contrário confirmado bloqueia a entrada.")
     elif sell_momentum and sell_trigger and atr_ok and not one_minute_sell_veto and not sell_pattern_veto:
         signal, trend = "SELL", "bearish"
         reason = "SELL 1m: MACD/RSI, EMA9/EMA20 e candle fechado alinhados; ATR 1m disponível."
