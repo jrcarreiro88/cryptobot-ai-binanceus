@@ -338,125 +338,86 @@ def calculate_indicators(closed):
 
 
 def multi_timeframe_decision(results, require_1m_confirmation=False):
-    """Trend-following entry using higher-timeframe regime and lower-timeframe momentum."""
-    required = ("4h", "1h", "15m", "5m")
-    missing = [tf for tf in required if not results.get(tf)]
-    if missing:
-        return {"signal": "WAIT", "reason": "WAIT: dados insuficientes em " + ", ".join(missing),
+    """Use the completed 1-minute candle as the sole entry timeframe."""
+    frame = results.get("1m")
+    if not frame:
+        return {"signal": "WAIT", "reason": "WAIT: dados insuficientes em 1m",
                 "votes": {}, "trend": "unknown"}
 
-    frames = {tf: results[tf] for tf in required}
-    indicators = {tf: frames[tf].get("indicators", {}) for tf in required}
-    trends = {tf: indicators[tf].get("trend", "neutral") for tf in ("4h", "1h")}
-    one_hour, fifteen, five = indicators["1h"], indicators["15m"], indicators["5m"]
-    atr_value = one_hour.get("atr14")
+    ind = frame.get("indicators", {})
+    close = float(frame.get("close") or 0)
+    ema9, ema20 = ind.get("ema9"), ind.get("ema20")
+    histogram, rsi_value = ind.get("macd_histogram"), ind.get("rsi14")
+    atr_value = ind.get("atr14")
     atr_ok = atr_value is not None and float(atr_value or 0) > 0
 
-    # The 4h chart is a directional guard; the 1h chart sets the active regime.
-    buy_regime = trends["1h"] == "bullish" and trends["4h"] != "bearish"
-    sell_regime = trends["1h"] == "bearish" and trends["4h"] != "bullish"
+    buy_momentum = (histogram is not None and rsi_value is not None
+                    and float(histogram) > 0 and 45 <= float(rsi_value) <= 75)
+    sell_momentum = (histogram is not None and rsi_value is not None
+                     and float(histogram) < 0 and 25 <= float(rsi_value) <= 55)
+    buy_trigger = (close > 0 and ema9 is not None and ema20 is not None
+                   and float(ema9) > float(ema20) and close > float(ema20)
+                   and frame.get("bearish_follow_through") is not True)
+    sell_trigger = (close > 0 and ema9 is not None and ema20 is not None
+                    and float(ema9) < float(ema20) and close < float(ema20)
+                    and frame.get("bullish_follow_through") is not True)
 
-    def momentum_ok(ind, side):
-        histogram = ind.get("macd_histogram")
-        rsi_value = ind.get("rsi14")
-        if histogram is None or rsi_value is None:
-            return False
-        rsi_value = float(rsi_value)
-        return (float(histogram) > 0 and 45 <= rsi_value <= 75) if side == "BUY" else (
-            float(histogram) < 0 and 25 <= rsi_value <= 55
-        )
-
-    # 15m confirms direction; 5m triggers with EMA alignment and a completed candle.
-    buy_momentum = momentum_ok(one_hour, "BUY") and momentum_ok(fifteen, "BUY")
-    sell_momentum = momentum_ok(one_hour, "SELL") and momentum_ok(fifteen, "SELL")
-    five_close = float(frames["5m"].get("close") or 0)
-    five_ema9 = five.get("ema9")
-    five_ema20 = five.get("ema20")
-    buy_trigger = (five_close > 0 and five_ema9 is not None and five_ema20 is not None
-                   and float(five_ema9) > float(five_ema20)
-                   and five_close > float(five_ema20)
-                   and frames["5m"].get("bearish_follow_through") is not True)
-    sell_trigger = (five_close > 0 and five_ema9 is not None and five_ema20 is not None
-                    and float(five_ema9) < float(five_ema20)
-                    and five_close < float(five_ema20)
-                    and frames["5m"].get("bullish_follow_through") is not True)
-
-    # Keep the BTC 1m Pro as a veto when it explicitly disagrees, not as a
-    # mandatory trigger: its many volume/ADX/body filters otherwise suppress
-    # nearly every valid multi-timeframe setup.
-    btc_1m_pro = (results.get("1m") or {}).get("btc_1m_pro")
+    # The BTC 1m Pro is an additional veto only; WAIT/absent does not suppress
+    # the general 1m strategy. It never forces an entry.
+    btc_1m_pro = frame.get("btc_1m_pro")
     one_minute_buy_veto = btc_1m_pro is not None and btc_1m_pro.get("signal") == "SELL"
     one_minute_sell_veto = btc_1m_pro is not None and btc_1m_pro.get("signal") == "BUY"
 
-    # Completed-candle pattern confirmation is integrated across 1h/15m/5m.
-    # A context-qualified opposing candle signal vetoes an entry; neutral or
-    # absent patterns do not create a trade and do not block the base strategy.
-    pattern_frames = ("1h", "15m", "5m")
-    patterns_by_timeframe = {
-        tf: {
-            "signal": frames[tf].get("candle_signal", "WAIT"),
-            "bullish": frames[tf].get("bullish_patterns", []),
-            "bearish": frames[tf].get("bearish_patterns", []),
-            "detected": frames[tf].get("advanced_patterns", []),
-        }
-        for tf in pattern_frames
-    }
-    buy_pattern_veto = any(patterns_by_timeframe[tf]["signal"] == "SELL" for tf in pattern_frames)
-    sell_pattern_veto = any(patterns_by_timeframe[tf]["signal"] == "BUY" for tf in pattern_frames)
-    bullish_pattern_confirmations = [
-        tf for tf in pattern_frames if patterns_by_timeframe[tf]["signal"] == "BUY"
-    ]
-    bearish_pattern_confirmations = [
-        tf for tf in pattern_frames if patterns_by_timeframe[tf]["signal"] == "SELL"
-    ]
+    candle_signal = frame.get("candle_signal", "WAIT")
+    buy_pattern_veto = candle_signal == "SELL"
+    sell_pattern_veto = candle_signal == "BUY"
+    bullish_patterns = frame.get("bullish_patterns", [])
+    bearish_patterns = frame.get("bearish_patterns", [])
 
-    if buy_regime and buy_momentum and buy_trigger and atr_ok and not one_minute_buy_veto and not buy_pattern_veto:
+    if buy_momentum and buy_trigger and atr_ok and not one_minute_buy_veto and not buy_pattern_veto:
         signal, trend = "BUY", "bullish"
-        reason = ("BUY: regime 1h/4h favorável, MACD/RSI de 1h e 15m alinhados, "
-                  "EMA9/EMA20 e fechamento de 5m confirmados; ATR disponível.")
-    elif sell_regime and sell_momentum and sell_trigger and atr_ok and not one_minute_sell_veto and not sell_pattern_veto:
+        reason = "BUY 1m: MACD/RSI, EMA9/EMA20 e candle fechado alinhados; ATR 1m disponível."
+    elif sell_momentum and sell_trigger and atr_ok and not one_minute_sell_veto and not sell_pattern_veto:
         signal, trend = "SELL", "bearish"
-        reason = ("SELL: regime 1h/4h favorável, MACD/RSI de 1h e 15m alinhados, "
-                  "EMA9/EMA20 e fechamento de 5m confirmados; ATR disponível.")
+        reason = "SELL 1m: MACD/RSI, EMA9/EMA20 e candle fechado alinhados; ATR 1m disponível."
     else:
         signal, trend = "WAIT", "mixed"
         blockers = []
-        if not buy_regime and not sell_regime:
-            blockers.append("regime 4h/1h sem direção alinhada")
         if not buy_momentum and not sell_momentum:
-            blockers.append("momentum MACD/RSI 1h e 15m não confirmado")
+            blockers.append("momentum MACD/RSI de 1m não confirmado")
         if not buy_trigger and not sell_trigger:
-            blockers.append("gatilho EMA9/EMA20 e fechamento de 5m não confirmado")
+            blockers.append("gatilho EMA9/EMA20 de 1m não confirmado")
         if not atr_ok:
-            blockers.append("ATR 1h indisponível; entrada bloqueada sem proteção")
+            blockers.append("ATR 1m indisponível; entrada bloqueada")
         if one_minute_buy_veto or one_minute_sell_veto:
             blockers.append("BTC 1m Pro sinalizou direção contrária")
         if buy_pattern_veto or sell_pattern_veto:
-            blockers.append("padrão de candlestick confirmado em direção contrária em 1h/15m/5m")
+            blockers.append("padrão de candlestick de 1m confirmado em direção contrária")
         reason = "WAIT: " + ("; ".join(blockers) if blockers else "confirmações incompletas.")
 
-    decision = {
+    return {
         "signal": signal,
         "reason": reason,
-        "votes": {side: [tf for tf in required if frames[tf].get("candle_signal") == side]
+        "votes": {side: (["1m"] if candle_signal == side else [])
                   for side in ("BUY", "SELL")},
         "trend": trend,
-        "timeframe_trends": trends,
-        "volume_confirmed": any(indicators[tf].get("volume_confirmed") for tf in ("5m", "15m")),
-        "candlestick_patterns_by_timeframe": patterns_by_timeframe,
-        "bullish_pattern_confirmations": bullish_pattern_confirmations,
-        "bearish_pattern_confirmations": bearish_pattern_confirmations,
+        "timeframe_trends": {"1m": ind.get("trend", "neutral")},
+        "volume_confirmed": bool(ind.get("volume_confirmed")),
+        "candlestick_patterns_by_timeframe": {
+            "1m": {"signal": candle_signal, "bullish": bullish_patterns,
+                   "bearish": bearish_patterns, "detected": frame.get("advanced_patterns", [])}
+        },
+        "bullish_pattern_confirmations": ["1m"] if candle_signal == "BUY" else [],
+        "bearish_pattern_confirmations": ["1m"] if candle_signal == "SELL" else [],
         "candlestick_pattern_veto": {"BUY": buy_pattern_veto, "SELL": sell_pattern_veto},
-        "atr_1h": atr_value,
-        "one_minute_confirmation_required": require_1m_confirmation,
+        "atr_1m": atr_value,
+        "one_minute_confirmation_required": True,
         "one_minute_confirmed": not (
             (signal == "BUY" and one_minute_buy_veto)
             or (signal == "SELL" and one_minute_sell_veto)
         ),
+        **({"btc_1m_pro": btc_1m_pro} if btc_1m_pro is not None else {}),
     }
-    if btc_1m_pro is not None:
-        decision["btc_1m_pro"] = btc_1m_pro
-    return decision
 
 
 def analyze(candles):
@@ -790,7 +751,7 @@ def main():
             if LIVE_TRADING:
                 if LIVE_TRADE_PERMISSION_OK:
                     try:
-                        live_execution.process_signal(exchange, symbol, signal_name, price, atr=(results.get("1h") or {}).get("indicators", {}).get("atr14"))
+                        live_execution.process_signal(exchange, symbol, signal_name, price, atr=(results.get("1m") or {}).get("indicators", {}).get("atr14"))
                     except Exception as exc:
                         error_text = str(exc)
                         if "-2015" in error_text and "Invalid API-key, IP, or permissions for action" in error_text:
