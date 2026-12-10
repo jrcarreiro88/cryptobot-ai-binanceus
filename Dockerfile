@@ -1,4 +1,5 @@
 FROM python:3.12-slim
+# Use the dashboard Flask app as the web entrypoint (not bot:app).
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY requirements.txt .
