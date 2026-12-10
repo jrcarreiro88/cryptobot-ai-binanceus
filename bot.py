@@ -346,7 +346,7 @@ def calculate_indicators(closed):
         "atr14": atr_value, "adx14": adx_value, "volume_sma20": volume_avg,
         "volume_ratio": volume_ratio, "volume_confirmed": bool(volume_ratio is not None and volume_ratio >= 1.15),
         "vwap20": vwap_value, "bollinger_mid": bb_mid,
-        "bollinger_upper": bb_upper, "bollinger_lower": bb_lower, "bollinger_mult": BB_MULT, "close": last,
+        "bollinger_upper": bb_upper, "bollinger_lower": bb_lower, "bollinger_mult": BB_MULT, "close": last, "previous_close": closes[-2] if len(closes) >= 2 else None,
         "close_above_vwap": bool(vwap_value is not None and last > vwap_value),
     }
 
@@ -382,7 +382,7 @@ def calculate_cci(closed, period=14, average_period=3, average_type=1):
 
 
 def multi_timeframe_decision(results, require_1m_confirmation=False):
-    """Combine CCI(14)/SMA(3) with Bollinger(20, BB_MULT) for BTC/USD spot."""
+    """Use CCI(14)/SMA(3) with a two-path pullback/reversal entry for BTC/USD spot."""
     frame = results.get("1m")
     if not frame:
         return {"signal": "WAIT", "reason": "WAIT: dados insuficientes em 1m",
@@ -390,9 +390,12 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
 
     ind = frame.get("indicators", {})
     cci_average = ind.get("cci_average")
+    cci_previous = ind.get("cci_average_prev")
     close = frame.get("close", ind.get("close"))
+    previous_close = frame.get("previous_close")
     lower = ind.get("bollinger_lower")
     upper = ind.get("bollinger_upper")
+    middle = ind.get("bollinger_mid")
     if cci_average is None or close is None or lower is None or upper is None:
         return {"signal": "WAIT", "reason": "WAIT: CCI ou bandas de Bollinger indisponíveis",
                 "votes": {"BUY": [], "SELL": []}, "trend": "unknown"}
@@ -401,15 +404,24 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
     close, lower, upper = float(close), float(lower), float(upper)
     lower_touch = close <= lower
     upper_touch = close >= upper
+    cci_recovering = cci_previous is not None and cci_average > float(cci_previous)
+    price_recovering = previous_close is not None and close > float(previous_close)
 
-    # Selective long entry: CCI must be deeply oversold AND price must touch
-    # the lower Bollinger band. This avoids buying on CCI alone.
-    if cci_average <= -170.0 and lower_touch:
+    # Entry path A: a confirmed oversold pullback at the lower Bollinger band.
+    # Entry path B: CCI has recovered from -100 or lower AND the latest closed
+    # candle has turned upward. This avoids requiring two rare extremes together.
+    oversold_band_entry = cci_average <= -100.0 and lower_touch
+    recovering_entry = cci_average <= -100.0 and cci_recovering and price_recovering
+    if oversold_band_entry or recovering_entry:
         signal, trend = "BUY", "bullish"
-        reason = (f"BUY CCI+Bollinger: CCI média {cci_average:.2f} <= -170 "
-                  f"e fechamento {close:.2f} tocou/rompeu banda inferior {lower:.2f}.")
+        if oversold_band_entry:
+            reason = (f"BUY pullback: CCI média {cci_average:.2f} <= -100 "
+                      f"e fechamento {close:.2f} tocou/rompeu banda inferior {lower:.2f}.")
+        else:
+            reason = (f"BUY recuperação: CCI média {cci_average:.2f} <= -100, "
+                      "CCI e preço subindo no candle fechado.")
     # Exit a long on the CCI target OR an upper-band extension. The live
-    # execution layer still enforces net-profit target and emergency ATR stop.
+    # execution layer still enforces the net-profit target and emergency ATR stop.
     elif cci_average >= 100.0 or upper_touch:
         signal, trend = "SELL", "bearish"
         trigger = "CCI >= +100" if cci_average >= 100.0 else "preço na banda superior"
@@ -417,10 +429,10 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
     else:
         signal, trend = "WAIT", "neutral"
         blockers = []
-        if cci_average > -170.0:
-            blockers.append(f"CCI {cci_average:.2f} ainda não chegou a -170")
-        if not lower_touch:
-            blockers.append(f"preço {close:.2f} acima da banda inferior {lower:.2f}")
+        if cci_average > -100.0:
+            blockers.append(f"CCI {cci_average:.2f} acima da zona de compra -100")
+        elif not lower_touch and not (cci_recovering and price_recovering):
+            blockers.append("aguardando toque na banda inferior ou recuperação confirmada de CCI/preço")
         reason = "WAIT CCI+Bollinger: " + "; ".join(blockers) + "."
 
     return {
@@ -431,17 +443,18 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
         "volume_confirmed": bool(ind.get("volume_confirmed")),
         "cci": {"value": ind.get("cci14"), "average": cci_average,
                 "average_type": ind.get("cci_average_type", "SMA"),
-                "long_entry": -170.0, "long_exit": 100.0,
+                "long_entry": -100.0, "long_exit": 100.0,
                 "short_entry": 170.0, "short_exit": -100.0,
                 "short_trading_supported": False},
-        "bollinger": {"mid": ind.get("bollinger_mid"), "upper": upper,
+        "bollinger": {"mid": middle, "upper": upper,
                       "lower": lower, "multiplier": ind.get("bollinger_mult", BB_MULT),
                       "period": 20, "lower_touched": lower_touch,
-                      "upper_touched": upper_touch},
+                      "upper_touched": upper_touch,
+                      "cci_recovering": cci_recovering,
+                      "price_recovering": price_recovering},
         "atr_1m": ind.get("atr14"),
         "one_minute_confirmation_required": False, "one_minute_confirmed": True,
     }
-
 
 def closed_ohlcv_candles(candles, timeframe_ms=60_000, now_ms=None):
     """Keep only candles whose full interval has ended; never drop a closed last row."""

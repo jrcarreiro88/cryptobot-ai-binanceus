@@ -8,22 +8,31 @@ from bot import calculate_cci, multi_timeframe_decision, should_process_closed_c
 
 
 class CciStrategyTests(unittest.TestCase):
-    def make_results(self, average):
-        return {"1m": {"close": 97.0 if average <= -170 else (103.0 if average >= 100 else 100.0), "indicators": {
-            "cci14": average, "cci_average": average,
+    def make_results(self, average, previous=None, previous_close=None, close=None):
+        if close is None:
+            close = 97.0 if average <= -100 else (103.0 if average >= 100 else 100.0)
+        return {"1m": {"close": close, "previous_close": previous_close, "indicators": {
+            "cci14": average, "cci_average": average, "cci_average_prev": previous,
             "cci_average_type": "SMA", "atr14": 1.0,
             "bollinger_mid": 100.0, "bollinger_lower": 98.0,
             "bollinger_upper": 102.0, "bollinger_mult": 2.6,
             "volume_confirmed": False, "trend": "neutral"
         }}}
 
-    def test_buy_requires_cci_oversold_and_lower_bollinger_touch(self):
-        self.assertEqual(multi_timeframe_decision(self.make_results(-170))["signal"], "BUY")
+    def test_buy_on_cci_oversold_lower_band_touch(self):
+        self.assertEqual(multi_timeframe_decision(self.make_results(-100))["signal"], "BUY")
         self.assertEqual(multi_timeframe_decision(self.make_results(-190))["signal"], "BUY")
 
-    def test_cci_oversold_without_lower_band_touch_waits(self):
-        results = self.make_results(-180)
-        results["1m"]["close"] = 99.0
+    def test_buy_on_confirmed_cci_and_price_recovery(self):
+        results = self.make_results(-120, previous=-145, previous_close=99.0, close=100.0)
+        self.assertEqual(multi_timeframe_decision(results)["signal"], "BUY")
+
+    def test_no_buy_on_cci_recovery_without_price_confirmation(self):
+        results = self.make_results(-120, previous=-145, previous_close=101.0, close=100.0)
+        self.assertEqual(multi_timeframe_decision(results)["signal"], "WAIT")
+
+    def test_cci_oversold_without_band_touch_or_recovery_waits(self):
+        results = self.make_results(-120, previous=-110, previous_close=100.0, close=100.0)
         self.assertEqual(multi_timeframe_decision(results)["signal"], "WAIT")
 
     def test_sell_to_exit_long_at_cci_target(self):
@@ -36,7 +45,7 @@ class CciStrategyTests(unittest.TestCase):
         self.assertEqual(multi_timeframe_decision(results)["signal"], "SELL")
 
     def test_wait_between_entry_and_exit_levels(self):
-        self.assertEqual(multi_timeframe_decision(self.make_results(-169.99))["signal"], "WAIT")
+        self.assertEqual(multi_timeframe_decision(self.make_results(-99.99))["signal"], "WAIT")
         self.assertEqual(multi_timeframe_decision(self.make_results(99.99))["signal"], "WAIT")
 
     def test_no_short_orders_on_spot(self):
