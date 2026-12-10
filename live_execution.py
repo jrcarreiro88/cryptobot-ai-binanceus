@@ -769,6 +769,8 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
                 "stop_price": max(float(position.get("stop_price") or 0), float(order.get("average") or price) - 2.0 * float(atr or position.get("last_atr") or 0)) if float(atr or position.get("last_atr") or 0) > 0 else position.get("stop_price"),
                 "last_atr": float(atr or position.get("last_atr") or 0),
                 "last_buy_at": datetime.now(timezone.utc).isoformat(),
+                "dust_only": False,
+                "dust_topup_not_viable": False,
                 "order_id": order_id
             }
         else:
@@ -886,7 +888,7 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
             log.info("LIVE BLOCK SELL: quantity cannot be represented at Binance.US precision (%s).", type(exc).__name__)
             return
         estimated_proceeds = amount * price
-        if amount + 1e-12 < min_amount or amount <= 0 or estimated_proceeds > max_order + 1e-8:
+        if amount + 1e-12 < min_amount or amount <= 0 or amount > sellable_btc + 1e-12 or estimated_proceeds > max_order + 1e-8:
             log.info("LIVE BLOCK SELL: no valid bot-owned BTC quantity within the USD %.2f per-order cap.", max_order)
             return
         if estimated_proceeds + 1e-8 < min_cost:
@@ -934,6 +936,7 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
                         - fallback_amount * MIN_ESTIMATED_EXIT_FEE_RATE
                     )
                     if (fallback_amount + 1e-12 < min_amount or fallback_amount <= 0
+                            or fallback_amount > sellable_btc + 1e-12
                             or fallback_proceeds + 1e-8 < min_cost
                             or fallback_proceeds > max_order + 1e-8
                             or fallback_residual <= 1e-12):
