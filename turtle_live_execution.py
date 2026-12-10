@@ -67,6 +67,9 @@ class TurtleLiveExecutor:
         delta = result["fill_delta"]
         if delta:
             self._apply_fill(pending, order, delta)
+            if result.get("pending") is not None:
+                result["pending"]["applied_cost_usd"] = pending.get("applied_cost_usd", 0.0)
+                result["pending"]["applied_fee_usd"] = pending.get("applied_fee_usd", 0.0)
         self.state["pending_order"] = result.get("pending")
         self.state.setdefault("orders", []).append({
             "client_order_id": pending["client_order_id"],
@@ -159,6 +162,9 @@ class TurtleLiveExecutor:
         result = reconcile_order_snapshot(pending, order)
         if result["fill_delta"]:
             self._apply_fill(pending, order, result["fill_delta"])
+            if result.get("pending") is not None:
+                result["pending"]["applied_cost_usd"] = pending.get("applied_cost_usd", 0.0)
+                result["pending"]["applied_fee_usd"] = pending.get("applied_fee_usd", 0.0)
         self.state["pending_order"] = result.get("pending")
         self._save()
         return result
