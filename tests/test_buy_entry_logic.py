@@ -40,6 +40,8 @@ class BuyEntryLogicTests(unittest.TestCase):
         result = bot.multi_timeframe_decision({"1m": frame})
         self.assertEqual(result["signal"], "BUY")
         self.assertIn("EMA9 ascendente", result["reason"])
+        self.assertIn("sem padrão bearish forte", result["reason"])
+        self.assertNotIn("bloqueia a entrada", result["reason"])
 
     def test_strong_bearish_reversal_still_vetoes_buy(self):
         frame = self.make_frame(
