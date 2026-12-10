@@ -10,7 +10,7 @@ from bot import calculate_cci, multi_timeframe_decision, should_process_closed_c
 class CciStrategyTests(unittest.TestCase):
     def make_results(self, average, previous=None, previous_close=None, close=None):
         if close is None:
-            close = 97.0 if average <= -170 else (103.0 if average >= 100 else 100.0)
+            close = 97.0 if average <= -100 else (103.0 if average >= 100 else 100.0)
         return {"1m": {"close": close, "previous_close": previous_close, "indicators": {
             "cci14": average, "cci_average": average, "cci_average_prev": previous,
             "cci_average_type": "SMA", "atr14": 1.0,
