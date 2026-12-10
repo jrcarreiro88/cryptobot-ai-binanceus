@@ -272,7 +272,9 @@ class LiveExecutionTests(unittest.TestCase):
         live_execution.process_signal(exchange, "BTC/USD", "WAIT", 49700.0, atr=100.0)
         self.assertEqual(len(exchange.orders), 2)
         self.assertEqual(exchange.orders[-1][2], "sell")
-        self.assertIn("BTC/USD", self.read_state()["positions"])
+        closed_state = self.read_state()
+        self.assertNotIn("BTC/USD", closed_state["positions"])
+        self.assertLess(closed_state["realized_pnl_usd"], 0)
 
     def test_daily_loss_limit_blocks_new_buys(self):
         today = datetime.now(timezone.utc).date().isoformat()
