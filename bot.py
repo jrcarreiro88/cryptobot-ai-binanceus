@@ -399,8 +399,12 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
     return {
         "signal": signal,
         "reason": reason,
-        "votes": {side: (["1m"] if candle_signal == side else [])
+        # Votes shown in the dashboard must describe the FINAL strategy decision,
+        # not only the candlestick-pattern sub-signal. Keep pattern votes separately.
+        "votes": {side: (["1m"] if signal == side else [])
                   for side in ("BUY", "SELL")},
+        "pattern_votes": {side: (["1m"] if candle_signal == side else [])
+                          for side in ("BUY", "SELL")},
         "trend": trend,
         "timeframe_trends": {"1m": ind.get("trend", "neutral")},
         "volume_confirmed": bool(ind.get("volume_confirmed")),
