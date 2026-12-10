@@ -648,6 +648,19 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
     limits = market.get("limits") or {}
     min_cost = float(((limits.get("cost") or {}).get("min")) or 1.0)
 
+    # Monitor the net-profit take-profit on every worker scan, independently
+    # of the strategy signal. The SELL branch below performs the exact fee and
+    # slippage-adjusted check before submitting any market order.
+    if position and not force_exit and signal != "SELL":
+        entry_price = float(position.get("entry_price") or 0)
+        if entry_price > 0 and price > entry_price:
+            log.info(
+                "LIVE TAKE-PROFIT MONITOR BTC/USD: price %.2f is above entry %.2f; "
+                "checking the 2%% net target independently of signal %s.",
+                price, entry_price, signal
+            )
+            signal = "SELL"
+
     if signal == "BUY":
         if loss_stop:
             log.warning("LIVE BLOCK BUY: daily loss circuit breaker reached.")
@@ -752,7 +765,7 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
             log.info("LIVE BLOCK SELL: bot-owned quantity below Binance.US market minimum.")
             return
 
-        # Normal exits require at least 10% estimated NET profit after entry/exit fees and slippage.
+        # Normal exits require at least 2% estimated NET profit after entry/exit fees and slippage.
         # The ATR protective stop remains an emergency exception to avoid holding through a deeper loss.
         if not position.get("entry_fee_known") or position.get("entry_fee_usd") is None:
             log.warning("LIVE BLOCK SELL: entry commission is unknown; refusing to sell until cost basis is reconciled.")
@@ -769,13 +782,13 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
         estimated_exit_fee_rate = max(MIN_ESTIMATED_EXIT_FEE_RATE, observed_entry_fee_rate * SELL_FEE_SAFETY_MULTIPLIER)
         estimated_net_proceeds = estimated_proceeds * (1.0 - estimated_exit_fee_rate) * (1.0 - SELL_SLIPPAGE_BUFFER_RATE)
         required_cost_basis = allocated_cost + allocated_entry_fee
-        minimum_net_profit = required_cost_basis * 0.10
+        minimum_net_profit = required_cost_basis * 0.02
         required_net_proceeds = required_cost_basis + minimum_net_profit
         if estimated_net_proceeds + 1e-8 < required_net_proceeds and not force_exit:
             target_price = required_net_proceeds / max(amount * (1.0 - estimated_exit_fee_rate) * (1.0 - SELL_SLIPPAGE_BUFFER_RATE), 1e-12)
             estimated_profit = estimated_net_proceeds - required_cost_basis
             log.warning(
-                "LIVE BLOCK SELL: net profit below 10%% target. estimated_net=%.4f cost_basis=%.4f "
+                "LIVE BLOCK SELL: net profit below 2%% target. estimated_net=%.4f cost_basis=%.4f "
                 "estimated_profit=%.4f required_profit=%.4f target_price=%.2f current=%.2f.",
                 estimated_net_proceeds, required_cost_basis, estimated_profit,
                 minimum_net_profit, target_price, price
@@ -784,7 +797,7 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
         if force_exit and estimated_net_proceeds + 1e-8 < required_net_proceeds:
             log.warning(
                 "LIVE ATR STOP OVERRIDE: emergency protective exit; estimated net profit %.4f "
-                "is below the normal 10%% target %.4f.",
+                "is below the normal 2%% target %.4f.",
                 estimated_net_proceeds - required_cost_basis, minimum_net_profit
             )
 
