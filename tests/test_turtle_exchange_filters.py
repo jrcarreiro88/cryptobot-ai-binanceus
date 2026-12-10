@@ -55,5 +55,44 @@ class BinanceUsFilterTests(unittest.TestCase):
         self.assertIn("SYMBOL_NOT_TRADING", result["reasons"])
 
 
+    def test_fetches_account_filters_by_exchange_market_id(self):
+        class FakeExchange:
+            def market(self, symbol):
+                self.requested_symbol = symbol
+                return {"id": "BTCUSD"}
+
+            def private_get_my_filters(self, params):
+                self.params = params
+                return {
+                    "exchangeFilters": [{"filterType": "EXCHANGE_MAX_NUM_ORDERS", "maxNumOrders": 1000}],
+                    "symbolFilters": [{"filterType": "PRICE_FILTER", "tickSize": "0.01"}],
+                    "assetFilters": [{"filterType": "MAX_ASSET", "asset": "USD", "limit": "25"}],
+                    "rateLimits": [],
+                }
+
+        from turtle_exchange_filters import fetch_account_filters
+        exchange = FakeExchange()
+        result = fetch_account_filters(exchange)
+        self.assertEqual(exchange.params, {"symbol": "BTCUSD"})
+        self.assertEqual(result["asset_filters"][0]["filterType"], "MAX_ASSET")
+
+    def test_fails_closed_when_account_filter_response_is_incomplete(self):
+        class FakeExchange:
+            def market(self, symbol):
+                return {"id": "BTCUSD"}
+
+            def private_get_my_filters(self, params):
+                return {"assetFilters": []}
+
+        from turtle_exchange_filters import fetch_account_filters
+        with self.assertRaises(RuntimeError):
+            fetch_account_filters(FakeExchange())
+
+    def test_fails_closed_when_private_endpoint_is_unavailable(self):
+        from turtle_exchange_filters import fetch_account_filters
+        with self.assertRaises(RuntimeError):
+            fetch_account_filters(object())
+
+
 if __name__ == "__main__":
     unittest.main()
