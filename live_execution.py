@@ -1,9 +1,9 @@
 """Guarded live execution for Binance.US Spot BTC/USD.
 
 Hard limits are enforced in this module, not just in configuration:
-- no trading order may exceed USD 10;
+- no live trading order may exceed USD 5;
 - aggregate BTC exposure may not exceed USD 25;
-- sells are limited to bot-owned BTC inventory, USD 10 per trading order, and BTC/USD only.
+- sells are limited to bot-owned BTC inventory, USD 5 per trading order, and BTC/USD only.
 Pending or ambiguous orders block subsequent orders pending manual reconciliation.
 """
 import json
@@ -14,7 +14,7 @@ from pathlib import Path
 
 log = logging.getLogger("cryptobot.live")
 STATE = Path(os.getenv("LIVE_STATE_PATH", "/data/live_state.json"))
-HARD_MAX_ORDER_USD = 10.00
+HARD_MAX_ORDER_USD = 5.00
 BOOTSTRAP_MAX_ORDER_USD = 5.00
 BTC_FUNDING_MAX_ORDER_USD = 5.00
 HARD_MAX_EXPOSURE_USD = 25.00
@@ -708,7 +708,7 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
         _save(state)
         order, order_id, filled, cost, fee_usd, fee_btc, fee_known = _submit_and_confirm(exchange, symbol, "buy", amount, price)
         if cost > max_order + 1e-8:
-            raise RuntimeError("Confirmed BUY cost exceeded the USD 10 hard cap; pending order retained.")
+            raise RuntimeError("Confirmed BUY cost exceeded the USD 5 hard cap; pending order retained.")
         net_qty = max(0.0, filled - fee_btc)
         if position:
             old_qty = float(position.get("qty") or 0)
@@ -757,7 +757,7 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
         free_btc = float((balance.get("free") or {}).get("BTC") or 0)
         owned_btc = max(0.0, float(position.get("qty") or 0))
         # Keep a 0.1% quantity cushion because exchange precision rounding can
-        # otherwise round a sell slightly above the USD 10 per-order ceiling.
+        # otherwise round a sell slightly above the USD 5 per-order ceiling.
         sellable_btc = min(free_btc, owned_btc, (max_order / price) * 0.999)
         amount_limits = (limits.get("amount") or {})
         min_amount = float(amount_limits.get("min") or 0.00001)
@@ -776,6 +776,32 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
         if estimated_proceeds + 1e-8 < min_cost:
             log.info("LIVE BLOCK SELL: bot-owned quantity below Binance.US market minimum.")
             return
+
+        # Prevent a partial exit from leaving an untradeable residual BTC lot.
+        # If the maximum-sized partial would create dust, reduce this order so
+        # the remaining bot-owned lot stays above both exchange minimums.
+        # Never borrow or sell manual BTC to complete a bot-owned position.
+        if amount < owned_btc - 1e-12:
+            estimated_btc_fee = amount * MIN_ESTIMATED_EXIT_FEE_RATE
+            residual_btc = max(0.0, owned_btc - amount - estimated_btc_fee)
+            residual_value = residual_btc * price
+            if residual_btc > 1e-12 and (residual_btc + 1e-12 < min_amount or residual_value + 1e-8 < min_cost):
+                minimum_residual = max(min_amount * 1.05, (min_cost / price) * 1.05)
+                safe_amount = max(0.0, (owned_btc - minimum_residual) / (1.0 + MIN_ESTIMATED_EXIT_FEE_RATE))
+                try:
+                    amount = float(exchange.amount_to_precision(symbol, min(sellable_btc, safe_amount)))
+                except Exception as exc:
+                    log.warning("LIVE BLOCK SELL: cannot size a dust-safe partial exit (%s).", type(exc).__name__)
+                    return
+                estimated_proceeds = amount * price
+                residual_btc = max(0.0, owned_btc - amount - amount * MIN_ESTIMATED_EXIT_FEE_RATE)
+                residual_value = residual_btc * price
+                if (amount + 1e-12 < min_amount or amount <= 0 or estimated_proceeds + 1e-8 < min_cost
+                        or estimated_proceeds > max_order + 1e-8
+                        or residual_btc + 1e-12 < min_amount or residual_value + 1e-8 < min_cost):
+                    log.warning("LIVE BLOCK SELL: no dust-safe partial size meets Binance.US minimums; keeping the full bot-owned position.")
+                    return
+                log.info("LIVE SELL resized to preserve tradable BTC remainder: order_usd=%.4f remaining_btc=%.10f remaining_usd=%.4f.", estimated_proceeds, residual_btc, residual_value)
 
         # Normal exits require at least 2% estimated NET profit after entry/exit fees and slippage.
         # The ATR protective stop remains an emergency exception to avoid holding through a deeper loss.
@@ -820,7 +846,7 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
         _save(state)
         order, order_id, filled, proceeds, fee_usd, fee_btc, fee_known = _submit_and_confirm(exchange, symbol, "sell", amount, price)
         if proceeds > max_order + 1e-8:
-            raise RuntimeError("Confirmed SELL proceeds exceeded the USD 10 hard cap; pending order retained.")
+            raise RuntimeError("Confirmed SELL proceeds exceeded the USD 5 hard cap; pending order retained.")
         if position:
             disposed_qty = filled + fee_btc
             ratio = min(1.0, disposed_qty / max(float(position["qty"]), 1e-12))
