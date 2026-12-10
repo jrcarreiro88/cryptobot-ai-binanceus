@@ -338,8 +338,8 @@ def calculate_indicators(closed):
 
 
 def multi_timeframe_decision(results):
-    """Require aligned 4h/1h trend, 15m setup, 5m confirmation and 1m execution."""
-    required = ("4h", "1h", "15m", "5m", "1m")
+    """Trend-following entry: 4h/1h regime, 15m momentum and 5m trigger."""
+    required = ("4h", "1h", "15m", "5m")
     missing = [tf for tf in required if not results.get(tf)]
     if missing:
         return {"signal": "WAIT", "reason": "WAIT: dados insuficientes em " + ", ".join(missing),
@@ -347,61 +347,69 @@ def multi_timeframe_decision(results):
     frames = {tf: results[tf] for tf in required}
     indicators = {tf: frames[tf].get("indicators", {}) for tf in required}
     trends = {tf: indicators[tf].get("trend", "neutral") for tf in ("4h", "1h")}
-    # BTC 1M Pro is an additional entry gate when attached to the BTC/USD 1m analysis.
-    # Other symbols retain their existing multi-timeframe logic.
-    btc_pro = frames["1m"].get("btc_1m_pro")
-    # The 4h/1h frames are directional guards, not mandatory exact matches:
-    # neutral is allowed, but a clearly opposite higher-timeframe trend blocks entry.
-    buy_trend_ok = all(trends[tf] != "bearish" for tf in ("4h", "1h"))
-    sell_trend_ok = all(trends[tf] != "bullish" for tf in ("4h", "1h"))
-    # 5m + 1m must agree for execution; 15m may be neutral but cannot oppose.
+    one_hour = indicators["1h"]
+    fifteen = indicators["15m"]
+    volume_ok = any(indicators[tf].get("volume_confirmed") for tf in ("5m", "15m"))
+    atr_value = one_hour.get("atr14")
+    atr_ok = atr_value is not None and float(atr_value or 0) > 0
+
+    # Spot-only system: BUY opens BTC; SELL only exits bot-owned BTC.
+    # Higher timeframes define regime. The 15m frame confirms momentum;
+    # a closed 5m candle provides the execution trigger. The 1m Pro study
+    # remains diagnostic, not a mandatory gate that can veto every trade.
+    buy_regime = trends["1h"] == "bullish" and trends["4h"] != "bearish"
+    sell_regime = trends["1h"] == "bearish" and trends["4h"] != "bullish"
+    buy_momentum = all(
+        indicators[tf].get("macd_histogram") is not None
+        and indicators[tf]["macd_histogram"] > 0
+        and 45 <= float(indicators[tf].get("rsi14") or 0) <= 72
+        for tf in ("1h", "15m")
+    )
+    sell_momentum = all(
+        indicators[tf].get("macd_histogram") is not None
+        and indicators[tf]["macd_histogram"] < 0
+        and 28 <= float(indicators[tf].get("rsi14") or 100) <= 60
+        for tf in ("1h", "15m")
+    )
     bullish_setup = (frames["5m"]["candle_signal"] == "BUY"
-                     and frames["1m"]["candle_signal"] == "BUY"
-                     and frames["15m"]["candle_signal"] != "SELL"
-                     and btc_1m_pro.confirms_direction("BUY", btc_pro))
+                     and frames["15m"]["candle_signal"] != "SELL")
     bearish_setup = (frames["5m"]["candle_signal"] == "SELL"
-                     and frames["1m"]["candle_signal"] == "SELL"
-                     and frames["15m"]["candle_signal"] != "BUY"
-                     and btc_1m_pro.confirms_direction("SELL", btc_pro))
-    # Require a volume expansion on at least one execution frame, not both.
-    buy_confirm = any(indicators[tf].get("volume_confirmed") for tf in ("5m", "1m"))
-    sell_confirm = buy_confirm
-    buy_momentum = any((indicators[tf].get("macd_histogram") is not None
-                        and indicators[tf]["macd_histogram"] > 0
-                        and 40 <= (indicators[tf].get("rsi14") or 0) <= 72)
-                       for tf in ("5m", "1m"))
-    sell_momentum = any((indicators[tf].get("macd_histogram") is not None
-                         and indicators[tf]["macd_histogram"] < 0
-                         and 28 <= (indicators[tf].get("rsi14") or 100) <= 60)
-                        for tf in ("5m", "1m"))
-    if buy_trend_ok and bullish_setup and buy_confirm and buy_momentum:
-        signal, reason, trend = "BUY", "BUY confirmado: 5m/1m alinhados, 15m sem oposição, tendência superior sem sinal contrário, BTC 1M Pro, volume e momentum confirmados.", "bullish"
-    elif sell_trend_ok and bearish_setup and sell_confirm and sell_momentum:
-        signal, reason, trend = "SELL", "SELL confirmado: 5m/1m alinhados, 15m sem oposição, tendência superior sem sinal contrário, BTC 1M Pro, volume e momentum confirmados.", "bearish"
+                     and frames["15m"]["candle_signal"] != "BUY")
+
+    if buy_regime and bullish_setup and buy_momentum and volume_ok and atr_ok:
+        signal, trend = "BUY", "bullish"
+        reason = ("BUY: tendência 1h alinhada com 4h, momentum 1h/15m confirmado, "
+                  "gatilho 5m, volume e ATR disponíveis; stop móvel por ATR ativo.")
+    elif sell_regime and bearish_setup and sell_momentum and volume_ok and atr_ok:
+        signal, trend = "SELL", "bearish"
+        reason = ("SELL: tendência 1h alinhada com 4h, momentum 1h/15m confirmado, "
+                  "gatilho 5m, volume e ATR disponíveis.")
     else:
         signal, trend = "WAIT", "mixed"
         blockers = []
-        if not buy_trend_ok and not sell_trend_ok:
-            blockers.append("tendências superiores 4h/1h em conflito: " + str(trends))
+        if not buy_regime and not sell_regime:
+            blockers.append("regime 4h/1h sem direção alinhada")
         if not bullish_setup and not bearish_setup:
-            blockers.append("setup de execução precisa de 5m/1m alinhados e 15m sem oposição: " + ", ".join(
-                f"{tf}={frames[tf].get('candle_signal', 'WAIT')}" for tf in ("15m", "5m", "1m")
-            ))
-        if btc_pro is None:
-            blockers.append("BTC 1M Pro ausente; confirmação obrigatória não recebida")
-        elif btc_pro.get("signal") not in ("BUY", "SELL"):
-            blockers.append("BTC 1M Pro: " + btc_pro.get("reason", "sem confirmação"))
-        if not buy_confirm:
-            blockers.append("volume não confirmado em 5m nem 1m")
+            blockers.append("gatilho 5m ou confirmação 15m em conflito")
         if not buy_momentum and not sell_momentum:
-            blockers.append("MACD/RSI sem confirmação direcional em 5m ou 1m")
-        reason = "WAIT: " + ("; ".join(blockers) if blockers else
-                             "confirmações combinadas ainda incompletas.")
-    decision = {"signal": signal, "reason": reason, "votes": {
-        side: [tf for tf in required if frames[tf]["candle_signal"] == side]
-        for side in ("BUY", "SELL")}, "trend": trend,
+            blockers.append("momentum MACD/RSI 1h e 15m não confirmado")
+        if not volume_ok:
+            blockers.append("volume não confirmado em 5m nem 15m")
+        if not atr_ok:
+            blockers.append("ATR 1h indisponível; entrada bloqueada sem proteção")
+        reason = "WAIT: " + ("; ".join(blockers) if blockers else "confirmações incompletas.")
+
+    btc_pro = (results.get("1m") or {}).get("btc_1m_pro")
+    decision = {
+        "signal": signal,
+        "reason": reason,
+        "votes": {side: [tf for tf in required if frames[tf]["candle_signal"] == side]
+                  for side in ("BUY", "SELL")},
+        "trend": trend,
         "timeframe_trends": trends,
-        "volume_confirmed": buy_confirm if signal == "BUY" else sell_confirm if signal == "SELL" else False}
+        "volume_confirmed": volume_ok,
+        "atr_1h": atr_value,
+    }
     if btc_pro is not None:
         decision["btc_1m_pro"] = btc_pro
     return decision
