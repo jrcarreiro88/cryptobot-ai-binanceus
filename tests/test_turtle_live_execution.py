@@ -26,6 +26,7 @@ class FakeExchange:
         self.orders = {}
         self.raise_on_create = False
         self.create_calls = 0
+        self.partial_first = False
 
     def market(self, symbol):
         return market()
@@ -40,11 +41,13 @@ class FakeExchange:
         self.create_calls += 1
         if self.raise_on_create:
             raise TimeoutError("simulated network timeout")
+        filled = amount / 2 if self.partial_first else amount
         order = {
             "id": "order-1", "clientOrderId": params["newClientOrderId"],
-            "symbol": symbol, "side": side, "status": "closed",
-            "amount": amount, "filled": amount, "average": 50000,
-            "fees": [{"cost": amount * 50000 * 0.001, "currency": "USD"}],
+            "symbol": symbol, "side": side, "status": "open" if self.partial_first else "closed",
+            "amount": amount, "filled": filled, "average": 50000,
+            "cost": filled * 50000,
+            "fees": [{"cost": filled * 50000 * 0.001, "currency": "USD"}],
         }
         self.orders[params["newClientOrderId"]] = order
         return order
@@ -79,6 +82,30 @@ class TurtleLiveExecutorTests(unittest.TestCase):
         self.assertAlmostEqual(self.executor.state["base_qty"], 0.0002)
         self.assertAlmostEqual(self.executor.state["quote_cash"], -10.01)
         self.assertIsNone(self.executor.state["pending_order"])
+
+    def test_partial_fill_then_restart_reconciles_only_the_unapplied_delta(self):
+        self.exchange.partial_first = True
+        result = self.executor.submit_market_order("buy", 0.0002, 50000, candle_id=123, intent={"action": "BUY"})
+        self.assertFalse(result["terminal"])
+        self.assertAlmostEqual(self.executor.state["base_qty"], 0.0001)
+        self.assertAlmostEqual(self.executor.state["quote_cash"], -5.005)
+        saved_pending = self.executor.state["pending_order"]
+        self.assertAlmostEqual(saved_pending["applied_cost_usd"], 5.0)
+        self.assertAlmostEqual(saved_pending["applied_fee_usd"], 0.005)
+
+        client_id = saved_pending["client_order_id"]
+        self.exchange.orders[client_id].update({
+            "status": "closed", "filled": 0.0002, "cost": 10.0,
+            "fees": [{"cost": 0.01, "currency": "USD"}],
+        })
+        restarted = TurtleLiveExecutor(self.exchange, self.path)
+        recovered = restarted.recover_pending()
+        self.assertTrue(recovered["terminal"])
+        self.assertAlmostEqual(restarted.state["base_qty"], 0.0002)
+        self.assertAlmostEqual(restarted.state["quote_cash"], -10.01)
+        self.assertIsNone(restarted.state["pending_order"])
+        restarted.recover_pending()
+        self.assertAlmostEqual(restarted.state["base_qty"], 0.0002)
 
     def test_account_max_asset_filter_blocks_without_order(self):
         with self.assertRaisesRegex(RuntimeError, "MAX_ASSET"):
