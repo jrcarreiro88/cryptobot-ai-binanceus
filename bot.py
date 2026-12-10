@@ -13,6 +13,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 log = logging.getLogger("cryptobot")
 
 import live_execution
+import candlestick_patterns
 
 LIVE_TRADING = os.getenv("LIVE_TRADING", "false").lower() == "true"
 VALIDATE_PRIVATE_API = os.getenv("VALIDATE_PRIVATE_API", "false").lower() == "true"
@@ -397,6 +398,7 @@ def analyze(candles):
 
     # Only completed candles contribute. Group pattern families to avoid duplicate votes.
     detected_patterns = detect_candlestick_patterns(closed)
+    advanced_patterns = candlestick_patterns.detect_patterns(closed)
     bullish_patterns = {
         "bullish_engulfing", "bullish_harami", "piercing_line", "tweezer_bottom",
         "morning_star", "three_white_soldiers", "three_inside_up",
@@ -461,6 +463,7 @@ def analyze(candles):
         "rsi": current_rsi,
         "pattern": reading["pattern"],
         "detected_patterns": detected_patterns,
+        "advanced_patterns": advanced_patterns,
         "bullish_patterns": bull_hits,
         "bearish_patterns": bear_hits,
         "candle_color": reading["color"],
@@ -632,6 +635,7 @@ def main():
                           "signal_candle_time": one_minute.get("candle_time") if one_minute else None,
                           "pattern": one_minute.get("pattern") if one_minute else None,
                           "detected_patterns": one_minute.get("detected_patterns", []) if one_minute else [],
+                          "advanced_patterns": one_minute.get("advanced_patterns", []) if one_minute else [],
                           "bullish_patterns": one_minute.get("bullish_patterns", []) if one_minute else [],
                           "bearish_patterns": one_minute.get("bearish_patterns", []) if one_minute else [],
                           "candle_color": one_minute.get("candle_color") if one_minute else None,

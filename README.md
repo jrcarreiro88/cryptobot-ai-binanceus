@@ -38,3 +38,7 @@ Use the Dockerfile builder and mount a persistent volume at /data. The live orde
 - An ambiguous or partially filled order requires manual reconciliation; the bot intentionally does not retry it automatically.
 
 Do not enable LIVE_TRADING=true until the private API check succeeds and the remaining operational risks are reviewed.
+
+## Candlestick research and analysis
+
+See [CANDLESTICKS_REFERENCE.md](CANDLESTICKS_REFERENCE.md) for the expanded Portuguese reference. The candlestick_patterns module recognizes additional one- to five-candle formations for explanation only; these hits do not independently trigger live orders. Its synthetic unit tests are not a substitute for historical, out-of-sample BTC/USD validation.
