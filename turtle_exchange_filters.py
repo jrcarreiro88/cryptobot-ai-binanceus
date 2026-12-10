@@ -23,7 +23,10 @@ def _filters(market):
 def extract_market_rules(market):
     info = (market or {}).get("info") or {}
     filters = _filters(market)
-    lot = filters.get("MARKET_LOT_SIZE") or filters.get("LOT_SIZE") or {}
+    market_lot = filters.get("MARKET_LOT_SIZE") or {}
+    lot = market_lot
+    if not lot or (_d(lot.get("stepSize")) == 0 and _d(lot.get("minQty")) == 0 and _d(lot.get("maxQty")) == 0):
+        lot = filters.get("LOT_SIZE") or {}
     min_notional = Decimal("0")
     apply_min = False
     mn = filters.get("MIN_NOTIONAL") or {}
