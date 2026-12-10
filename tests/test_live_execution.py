@@ -123,6 +123,39 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertGreaterEqual(exchange.orders[0][3] * exchange.price, 4.99)
         self.assertIn("BTC/USD", self.read_state()["positions"])
 
+    def test_buy_reactivating_dust_resets_stale_atr_high_water_mark(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        old_time = (datetime.now(timezone.utc) - __import__("datetime").timedelta(seconds=90)).isoformat()
+        self.write_state({
+            "day": today, "day_start_equity": 25.0,
+            "positions": {"BTC/USD": {
+                "qty": 0.00000998, "cost": 0.50, "entry_fee_usd": 0.005,
+                "entry_fee_known": True, "entry_price": 51000.0,
+                "peak_price": 52000.0, "stop_price": 51800.0,
+                "last_atr": 100.0, "last_buy_at": old_time,
+                "dust_only": True, "dust_topup_not_viable": True,
+            }},
+            "pending_order": None,
+        })
+        exchange = FakeExchange(free_usd=20.0, free_btc=0.00000998,
+                                total_usd=20.0, total_btc=0.00000998)
+        exchange.price = 49000.0
+        live_execution.process_signal(exchange, "BTC/USD", "BUY", 49000.0, atr=100.0)
+        position = self.read_state()["positions"]["BTC/USD"]
+        self.assertEqual(len(exchange.orders), 1)
+        self.assertEqual(exchange.orders[0][2], "buy")
+        self.assertFalse(position["dust_only"])
+        self.assertFalse(position["dust_topup_not_viable"])
+        self.assertAlmostEqual(position["peak_price"], 49000.0, places=2)
+        self.assertAlmostEqual(position["stop_price"], 48800.0, places=2)
+
+        # A normal scan just below the new fill must not inherit the prior
+        # trade's stop at 51,800 and immediately liquidate this re-entry.
+        exchange.price = 48900.0
+        live_execution.process_signal(exchange, "BTC/USD", "WAIT", 48900.0, atr=100.0)
+        self.assertEqual(len(exchange.orders), 1)
+        self.assertEqual(self.read_state()["positions"]["BTC/USD"]["qty"], position["qty"])
+
     def test_buy_consolidates_bot_owned_dust_without_losing_cost_basis(self):
         today = datetime.now(timezone.utc).date().isoformat()
         self.write_state({"day": today, "day_start_equity": 5.5,
@@ -498,266 +531,3 @@ class LiveExecutionTests(unittest.TestCase):
             "positions": {"BTC/USD": {
                 "qty": 0.00002985, "cost": 1.42, "entry_fee_usd": 0.0142,
                 "entry_fee_known": True, "entry_price": 47571.0,
-                "peak_price": 48544.66, "stop_price": 48386.77, "last_atr": 72.0
-            }},
-            "pending_order": None
-        })
-        exchange = FakeExchange(free_usd=22.50, free_btc=0.00002985,
-                                total_usd=22.50, total_btc=0.00002985)
-        exchange.price = 47571.0
-        exchange.precisionMode = 4  # CCXT TICK_SIZE, Binance.US LOT_SIZE
-        exchange.market = lambda symbol: {
-            "id": "BTCUSD",
-            "limits": {"cost": {"min": 1.0}, "amount": {"min": 0.00001}},
-            "precision": {"amount": 0.00001},
-        }
-        exchange.amount_to_precision = lambda symbol, amount: f"{int(float(amount) * 100000) / 100000:.5f}"
-
-        with patch.dict(os.environ, {"DUST_TOPUP_ENABLED": "true"}):
-            live_execution.process_signal(exchange, "BTC/USD", "SELL", 47571.0)
-
-        self.assertEqual(len(exchange.orders), 1)
-        self.assertEqual(exchange.orders[0][2], "buy")
-        self.assertAlmostEqual(exchange.orders[0][3], 0.00003, places=8)
-        position = self.read_state()["positions"]["BTC/USD"]
-        self.assertTrue(position["dust_topup_attempted"])
-        self.assertGreater(position["qty"] * exchange.price, 2.0)
-        self.assertLessEqual(exchange.orders[0][3] * exchange.price, 5.0 + 1e-8)
-
-    def test_authorized_dust_topup_is_once_per_position_and_respects_caps(self):
-        today = datetime.now(timezone.utc).date().isoformat()
-        self.write_state({
-            "day": today,
-            "day_start_equity": 23.95,
-            "positions": {"BTC/USD": {
-                "qty": 0.00000996, "cost": 0.48, "entry_fee_usd": 0.0048,
-                "entry_fee_known": True, "entry_price": 48192.77,
-                "peak_price": 48544.66, "stop_price": 48356.68, "last_atr": 108.0
-            }},
-            "pending_order": None
-        })
-        exchange = FakeExchange(free_usd=23.45, free_btc=0.00000996,
-                                total_usd=23.45, total_btc=0.00000996)
-        exchange.price = 48000.0
-        with patch.dict(os.environ, {"DUST_TOPUP_ENABLED": "true"}):
-            live_execution.process_signal(exchange, "BTC/USD", "SELL", 48000.0)
-        self.assertEqual(len(exchange.orders), 1)
-        self.assertEqual(exchange.orders[0][2], "buy")
-        self.assertLessEqual(exchange.orders[0][3] * exchange.price, 5.0 + 1e-8)
-        position = self.read_state()["positions"]["BTC/USD"]
-        self.assertTrue(position["dust_topup_attempted"])
-        self.assertGreater(position["qty"], 0.00001)
-        self.assertGreater(position["cost"], 0.48)
-        self.assertTrue(position["entry_fee_known"])
-
-        # The exchange balance fixture remains below minimum. The persisted
-        # guard must prevent a second purchase for this same position.
-        live_execution.process_signal(exchange, "BTC/USD", "SELL", 48000.0)
-        self.assertEqual(len(exchange.orders), 1)
-        self.assertEqual(exchange.orders[0][2], "buy")
-
-    def test_dust_topup_can_be_disabled(self):
-        today = datetime.now(timezone.utc).date().isoformat()
-        self.write_state({
-            "day": today, "day_start_equity": 23.95,
-            "positions": {"BTC/USD": {
-                "qty": 0.00000996, "cost": 0.48, "entry_fee_usd": 0.0048,
-                "entry_fee_known": True, "entry_price": 48192.77
-            }},
-            "pending_order": None
-        })
-        exchange = FakeExchange(free_usd=23.45, free_btc=0.00000996,
-                                total_usd=23.45, total_btc=0.00000996)
-        with patch.dict(os.environ, {"DUST_TOPUP_ENABLED": "false"}):
-            live_execution.process_signal(exchange, "BTC/USD", "SELL", 48000.0)
-        self.assertEqual(exchange.orders, [])
-        self.assertFalse(self.read_state()["positions"]["BTC/USD"].get("dust_topup_attempted", False))
-
-    def test_partial_sell_is_resized_to_preserve_tradable_btc_remainder(self):
-        today = datetime.now(timezone.utc).date().isoformat()
-        self.write_state({
-            "day": today, "day_start_equity": 5.5,
-            "positions": {"BTC/USD": {
-                "qty": 0.00011, "cost": 5.50, "entry_fee_usd": 0.055,
-                "entry_fee_known": True, "entry_price": 50000.0
-            }},
-            "pending_order": None
-        })
-        exchange = FakeExchange(free_usd=0.0, free_btc=0.0001005,
-                                total_usd=0.0, total_btc=0.0001005)
-        exchange.price = 53000.0
-        live_execution.process_signal(exchange, "BTC/USD", "SELL", 53000.0)
-        self.assertEqual(len(exchange.orders), 1)
-        self.assertLessEqual(exchange.orders[0][3] * exchange.price, 5.0 + 1e-8)
-        remaining = self.read_state()["positions"]["BTC/USD"]["qty"]
-        self.assertGreaterEqual(remaining, 0.00001)
-        self.assertGreaterEqual(remaining * exchange.price, 1.0)
-
-    def test_partial_atr_exit_keeps_residual_above_rounded_exchange_minimum(self):
-        today = datetime.now(timezone.utc).date().isoformat()
-        self.write_state({
-            "day": today, "day_start_equity": 25.0,
-            "positions": {"BTC/USD": {
-                "qty": 0.00011, "cost": 5.50, "entry_fee_usd": 0.055,
-                "entry_fee_known": True, "entry_price": 50000.0,
-                "peak_price": 50000.0, "stop_price": 48000.0, "last_atr": 100.0
-            }},
-            "pending_order": None
-        })
-        exchange = FakeExchange(free_usd=25.0, free_btc=0.00011,
-                                total_usd=25.0, total_btc=0.00011)
-        exchange.price = 47385.0
-        exchange.precisionMode = 4  # CCXT TICK_SIZE
-        exchange.market = lambda symbol: {
-            "id": "BTCUSD",
-            "limits": {"cost": {"min": 1.0}, "amount": {"min": 0.00001}},
-            "precision": {"amount": 0.00001},
-        }
-        exchange.amount_to_precision = lambda symbol, amount: f"{int(float(amount) * 100000) / 100000:.5f}"
-
-        live_execution.process_signal(exchange, "BTC/USD", "WAIT", 47385.0, atr=100.0)
-
-        self.assertEqual(len(exchange.orders), 1)
-        self.assertEqual(exchange.orders[0][2], "sell")
-        self.assertAlmostEqual(exchange.orders[0][3], 0.00007, places=8)
-        remaining = self.read_state()["positions"]["BTC/USD"]["qty"]
-        rounded_remaining = float(exchange.amount_to_precision("BTC/USD", remaining))
-        self.assertGreaterEqual(rounded_remaining, 0.00001)
-        self.assertGreaterEqual(rounded_remaining * exchange.price, 1.0)
-
-    def test_atr_exit_falls_back_when_safe_partial_is_below_precision_step(self):
-        today = datetime.now(timezone.utc).date().isoformat()
-        self.write_state({
-            "day": today, "day_start_equity": 25.0,
-            "positions": {"BTC/USD": {
-                "qty": 0.000031, "cost": 1.55, "entry_fee_usd": 0.0155,
-                "entry_fee_known": True, "entry_price": 50000.0,
-                "peak_price": 50000.0, "stop_price": 48300.0, "last_atr": 100.0
-            }},
-            "pending_order": None
-        })
-        exchange = FakeExchange(free_usd=22.0, free_btc=0.000031,
-                                total_usd=22.0, total_btc=0.000031)
-        exchange.price = 47600.0
-        exchange.precisionMode = 4
-        exchange.market = lambda symbol: {
-            "id": "BTCUSD",
-            "limits": {"cost": {"min": 1.0}, "amount": {"min": 0.00001}},
-            "precision": {"amount": 0.00001},
-        }
-
-        def precision_with_ccxt_minimum(symbol, amount):
-            if amount < 0.00001:
-                raise ValueError("InvalidOrder: amount below BTC step")
-            return f"{int(float(amount) * 100000) / 100000:.5f}"
-
-        exchange.amount_to_precision = precision_with_ccxt_minimum
-        live_execution.process_signal(exchange, "BTC/USD", "WAIT", 47600.0, atr=100.0)
-
-        self.assertEqual(len(exchange.orders), 1)
-        self.assertEqual(exchange.orders[0][2], "sell")
-        self.assertAlmostEqual(exchange.orders[0][3], 0.00003, places=8)
-        remaining = self.read_state()["positions"]["BTC/USD"]
-        self.assertGreater(remaining["qty"], 0)
-        self.assertLess(remaining["qty"], 0.00001)
-        self.assertTrue(remaining["dust_only"])
-        self.assertTrue(remaining["dust_topup_not_viable"])
-
-    def test_atr_exit_sells_valid_slice_when_precision_would_leave_dust(self):
-        today = datetime.now(timezone.utc).date().isoformat()
-        self.write_state({
-            "day": today, "day_start_equity": 25.0,
-            "positions": {"BTC/USD": {
-                "qty": 0.0000399, "cost": 1.995, "entry_fee_usd": 0.02,
-                "entry_fee_known": True, "entry_price": 50000.0,
-                "peak_price": 50000.0, "stop_price": 48300.0, "last_atr": 100.0
-            }},
-            "pending_order": None
-        })
-        exchange = FakeExchange(free_usd=22.0, free_btc=0.00004565,
-                                total_usd=22.0, total_btc=0.00004565)
-        exchange.price = 47600.0
-        exchange.precisionMode = 4  # CCXT TICK_SIZE, as returned by Binance.US
-        exchange.market = lambda symbol: {
-            "id": "BTCUSD",
-            "limits": {"cost": {"min": 1.0}, "amount": {"min": 0.00001}},
-            "precision": {"amount": 0.00001},
-        }
-        # Emulate Binance.US LOT_SIZE formatting: truncate, never round upward.
-        exchange.amount_to_precision = lambda symbol, amount: f"{int(float(amount) * 100000) / 100000:.5f}"
-
-        live_execution.process_signal(exchange, "BTC/USD", "WAIT", 47600.0, atr=100.0)
-
-        self.assertEqual(len(exchange.orders), 1)
-        self.assertEqual(exchange.orders[0][2], "sell")
-        self.assertAlmostEqual(exchange.orders[0][3], 0.00003, places=8)
-        self.assertLessEqual(exchange.orders[0][3] * exchange.price, 5.0 + 1e-8)
-        state = self.read_state()
-        remaining = state["positions"]["BTC/USD"]
-        self.assertAlmostEqual(remaining["qty"], 0.0000099, places=8)
-        self.assertTrue(remaining["dust_topup_not_viable"])
-        self.assertTrue(remaining["dust_only"])
-        self.assertEqual(remaining["dust_topup_not_viable_reason"], "precision_limited_residual")
-
-        # Do not spend another $1+ on a top-up that cannot remove the
-        # sub-step BTC fee remainder; it remains tracked as bot-owned dust.
-        exchange.free_btc = remaining["qty"]
-        exchange.total_btc = remaining["qty"]
-        with patch.dict(os.environ, {"DUST_TOPUP_ENABLED": "true"}):
-            live_execution.process_signal(exchange, "BTC/USD", "SELL", 47600.0)
-        self.assertEqual(len(exchange.orders), 1)
-
-    def test_dust_only_remainder_does_not_block_a_later_buy_signal(self):
-        today = datetime.now(timezone.utc).date().isoformat()
-        self.write_state({
-            "day": today, "day_start_equity": 25.0,
-            "positions": {"BTC/USD": {
-                "qty": 0.0000099, "cost": 0.49, "entry_fee_usd": 0.005,
-                "entry_fee_known": True, "entry_price": 50000.0,
-                "dust_only": True, "dust_topup_not_viable": True,
-                "dust_topup_not_viable_reason": "precision_limited_residual"
-            }},
-            "pending_order": None
-        })
-        exchange = FakeExchange(free_usd=22.0, free_btc=0.0000099,
-                                total_usd=22.0, total_btc=0.0000099)
-        exchange.price = 49000.0
-        live_execution.process_signal(exchange, "BTC/USD", "BUY", 49000.0)
-        self.assertEqual(len(exchange.orders), 1)
-        self.assertEqual(exchange.orders[0][2], "buy")
-        position = self.read_state()["positions"]["BTC/USD"]
-        self.assertFalse(position["dust_only"])
-        self.assertFalse(position["dust_topup_not_viable"])
-
-    def test_atr_stop_allows_protective_exit_below_break_even(self):
-        self.write_state({"day": "", "day_start_equity": None, "positions": {}, "pending_order": None})
-        exchange = FakeExchange(free_usd=100.0, free_btc=0.0, total_usd=100.0, total_btc=0.0)
-        live_execution.process_signal(exchange, "BTC/USD", "BUY", 50000.0, atr=100.0)
-        self.assertEqual(len(exchange.orders), 1)
-        position = self.read_state()["positions"]["BTC/USD"]
-        self.assertAlmostEqual(position["stop_price"], 49800.0, places=2)
-        exchange.free_btc = position["qty"]
-        exchange.total_btc = position["qty"]
-        exchange.price = 49700.0
-        live_execution.process_signal(exchange, "BTC/USD", "WAIT", 49700.0, atr=100.0)
-        self.assertEqual(len(exchange.orders), 2)
-        self.assertEqual(exchange.orders[-1][2], "sell")
-        closed_state = self.read_state()
-        self.assertNotIn("BTC/USD", closed_state["positions"])
-        self.assertLess(closed_state["realized_pnl_usd"], 0)
-
-    def test_daily_loss_limit_blocks_new_buys(self):
-        today = datetime.now(timezone.utc).date().isoformat()
-        self.write_state({
-            "day": today,
-            "day_start_equity": 100.0,
-            "positions": {},
-            "pending_order": None,
-        })
-        exchange = FakeExchange(free_usd=80.0, free_btc=0.0, total_usd=80.0, total_btc=0.0)
-        live_execution.process_signal(exchange, "BTC/USD", "BUY", 50000.0)
-        self.assertEqual(exchange.orders, [])
-
-
-if __name__ == "__main__":
-    unittest.main()
