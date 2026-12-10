@@ -38,7 +38,7 @@ class FakeExchange:
         return f"{float(price):.2f}"
 
     def amount_to_precision(self, symbol, amount):
-        return f"{float(amount):.8f}"
+        return f"{int(float(amount) * 100000000) / 100000000:.8f}"
 
     def request(self, *args):
         self.requests.append(args)
