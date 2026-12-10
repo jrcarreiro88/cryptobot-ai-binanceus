@@ -666,12 +666,22 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
             log.warning("LIVE BLOCK BUY: daily loss circuit breaker reached.")
             return
         if position:
-            existing_qty = float(position.get("qty") or 0)
-            min_amount = float(((limits.get("amount") or {}).get("min")) or 0.00001)
-            if existing_qty >= min_amount:
-                log.info("LIVE HOLD: BTC/USD position already tracked.")
-                return
-            log.info("LIVE BUY: adding to bot-owned BTC dust below exchange minimum.")
+            # Permit controlled scale-ins on fresh BUY signals, but never more
+            # often than once per minute. Exposure and available-cash caps below
+            # remain authoritative; a position alone is not a reason to ignore
+            # every later valid entry signal.
+            last_buy_text = position.get("last_buy_at")
+            if last_buy_text:
+                try:
+                    last_buy = datetime.fromisoformat(str(last_buy_text).replace("Z", "+00:00"))
+                    elapsed = (datetime.now(timezone.utc) - last_buy).total_seconds()
+                    if elapsed < 60:
+                        log.info("LIVE HOLD: scale-in cooldown %.1fs remaining.", max(0.0, 60.0 - elapsed))
+                        return
+                except (TypeError, ValueError):
+                    log.warning("LIVE HOLD: invalid last_buy_at state; refusing scale-in until reconciled.")
+                    return
+            log.info("LIVE BUY: controlled scale-in allowed; checking cash and exposure caps.")
         free_usd = float((balance.get("free") or {}).get("USD") or 0)
         remaining_exposure = max(0.0, max_exposure - exposure)
         spend = min(max_order, free_usd, remaining_exposure)
@@ -716,6 +726,7 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
                 "peak_price": max(float(position.get("peak_price") or 0), float(order.get("average") or price)),
                 "stop_price": max(float(position.get("stop_price") or 0), float(order.get("average") or price) - 2.0 * float(atr or position.get("last_atr") or 0)) if float(atr or position.get("last_atr") or 0) > 0 else position.get("stop_price"),
                 "last_atr": float(atr or position.get("last_atr") or 0),
+                "last_buy_at": datetime.now(timezone.utc).isoformat(),
                 "order_id": order_id
             }
         else:
@@ -727,6 +738,7 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
                 "peak_price": float(order.get("average") or price),
                 "stop_price": float(order.get("average") or price) - 2.0 * float(atr) if float(atr or 0) > 0 else None,
                 "last_atr": float(atr or 0),
+                "last_buy_at": datetime.now(timezone.utc).isoformat(),
                 "order_id": order_id
             }
         if fee_known:
