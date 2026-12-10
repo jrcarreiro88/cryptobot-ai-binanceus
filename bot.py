@@ -23,9 +23,9 @@ LIVE_TRADING = os.getenv("LIVE_TRADING", "false").lower() == "true"
 STRATEGY_MODE = os.getenv("STRATEGY_MODE", "turtle").strip().lower()
 if STRATEGY_MODE not in {"turtle", "legacy"}:
     raise RuntimeError("STRATEGY_MODE must be turtle or legacy.")
-if STRATEGY_MODE == "turtle" and LIVE_TRADING:
-    raise RuntimeError("Turtle is isolated in PAPER mode only. Disable LIVE_TRADING until the dedicated Turtle live executor is reviewed and tested.")
 VALIDATE_PRIVATE_API = os.getenv("VALIDATE_PRIVATE_API", "false").lower() == "true"
+if STRATEGY_MODE == "turtle" and (LIVE_TRADING or VALIDATE_PRIVATE_API):
+    raise RuntimeError("Turtle live/private validation is not enabled: the dedicated executor is not yet integrated with strategy-state, protective-stop and account-balance reconciliation. No legacy executor or funding routine will be called.")
 if LIVE_TRADING and os.getenv("PAPER_TRADING", "false").lower() == "true":
     raise RuntimeError("Set PAPER_TRADING=false when LIVE_TRADING=true.")
 if not LIVE_TRADING and os.getenv("PAPER_TRADING", "true").lower() != "true":
