@@ -15,6 +15,7 @@ log = logging.getLogger("cryptobot")
 import live_execution
 import candlestick_patterns
 import btc_1m_pro
+from market_data import diagnose_ohlcv
 
 LIVE_TRADING = os.getenv("LIVE_TRADING", "false").lower() == "true"
 VALIDATE_PRIVATE_API = os.getenv("VALIDATE_PRIVATE_API", "false").lower() == "true"
@@ -728,6 +729,23 @@ def main():
                     candles = exchange.fetch_ohlcv(
                         symbol, timeframe=timeframe, limit=1000 if timeframe == "1m" else 100
                     )
+                    feed = diagnose_ohlcv(candles, timeframe)
+                    if symbol == "BTC/USD":
+                        log.info(
+                            "OHLCV Binance.US %s market_id=%s timeframe=%s bars=%s "
+                            "zero_volume_last100=%s nonzero_volume_last100=%s "
+                            "gaps_last100=%s latest_age_sec=%.1f valid=%s",
+                            symbol, exchange.market(symbol).get("id"), timeframe,
+                            feed["bars"], feed["zero_volume_bars"],
+                            feed["nonzero_volume_bars"], feed["missing_intervals"],
+                            feed["latest_age_seconds"], feed["valid"]
+                        )
+                    if not feed["valid"]:
+                        log.warning(
+                            "Rejecting invalid/stale OHLCV for %s %s: %s",
+                            symbol, timeframe, feed["problems"]
+                        )
+                        continue
                     analysis = analyze(candles)
                     if timeframe == "1m" and symbol == "BTC/USD" and analysis:
                         session_candles = fetch_utc_session_ohlcv(exchange, symbol)
