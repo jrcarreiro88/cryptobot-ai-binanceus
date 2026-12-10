@@ -51,11 +51,37 @@ def state():
         live_state = json.loads(LIVE_STATE_PATH.read_text())
     except (OSError, json.JSONDecodeError):
         live_state = {}
+    live_positions = live_state.get("positions", {})
+    btc_price = float(market.get("prices", {}).get("BTC/USD") or 0)
+    unrealized_pnl = 0.0
+    for pos in live_positions.values():
+        qty = float(pos.get("qty") or 0)
+        cost = float(pos.get("cost") or 0)
+        entry_fee = pos.get("entry_fee_usd")
+        if entry_fee is None:
+            unrealized_pnl = None
+            break
+        unrealized_pnl += qty * btc_price - cost - float(entry_fee or 0)
+    realized_pnl = live_state.get("realized_pnl_usd")
+    fees_paid = live_state.get("fees_paid_usd")
+    fee_incomplete = any(not trade.get("fee_complete", False)
+                         for trade in live_state.get("closed_trades", []))
+    if live_state.get("bootstrap", {}).get("fee_known") is False:
+        fee_incomplete = True
+    total_pnl = (float(realized_pnl or 0) + float(unrealized_pnl or 0)
+                 if unrealized_pnl is not None else None)
     market["live"] = {
-        "positions": live_state.get("positions", {}),
+        "positions": live_positions,
         "pending_order": live_state.get("pending_order"),
         "day": live_state.get("day"),
         "day_start_equity": live_state.get("day_start_equity"),
+        "realized_pnl_usd": realized_pnl,
+        "unrealized_pnl_usd": unrealized_pnl,
+        "total_pnl_usd": total_pnl,
+        "fees_paid_usd": fees_paid,
+        "fees_incomplete": fee_incomplete,
+        "closed_trades": live_state.get("closed_trades", [])[-20:],
+        "bootstrap": live_state.get("bootstrap", {}),
     }
     market["worker"] = {
         "running": bool(WORKER_THREAD and WORKER_THREAD.is_alive()),
