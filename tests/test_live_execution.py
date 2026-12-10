@@ -122,6 +122,21 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertLessEqual(exchange.orders[0][3] * exchange.price, 5.0 + 1e-8)
         self.assertIn("BTC/USD", self.read_state()["positions"])
 
+    def test_buy_consolidates_bot_owned_dust_without_losing_cost_basis(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        self.write_state({"day": today, "day_start_equity": 100.0,
+                          "positions": {"BTC/USD": {"qty": 0.00000998, "cost": 0.50,
+                          "entry_fee_usd": 0.01, "entry_fee_known": True}},
+                          "pending_order": None})
+        exchange = FakeExchange(free_usd=5.0, free_btc=0.00000998, total_usd=5.0, total_btc=0.00000998)
+        live_execution.process_signal(exchange, "BTC/USD", "BUY", 50000.0)
+        position = self.read_state()["positions"]["BTC/USD"]
+        self.assertEqual(len(exchange.orders), 1)
+        self.assertAlmostEqual(position["qty"], 0.00010998, places=8)
+        self.assertAlmostEqual(position["cost"], 5.50, places=6)
+        self.assertAlmostEqual(position["entry_fee_usd"], 0.06, places=6)
+        self.assertTrue(position["entry_fee_known"])
+
     def test_buy_respects_five_dollar_order_cap(self):
         self.write_state({"day": "", "day_start_equity": None, "positions": {}, "pending_order": None})
         exchange = FakeExchange(free_usd=100.0, free_btc=0.0, total_usd=100.0, total_btc=0.0)
