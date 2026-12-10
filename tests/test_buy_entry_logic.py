@@ -33,6 +33,7 @@ class BuyEntryLogicTests(unittest.TestCase):
 
     def test_weak_bearish_candle_no_longer_vetoes_valid_rebound_buy(self):
         frame = self.make_frame(
+            close=101.5,
             candle_signal="SELL",
             bearish_patterns=["upper_wick_rejection"],
         )
@@ -47,10 +48,10 @@ class BuyEntryLogicTests(unittest.TestCase):
         )
         result = bot.multi_timeframe_decision({"1m": frame})
         self.assertEqual(result["signal"], "WAIT")
-        self.assertIn("candlestick contrário", result["reason"])
+        self.assertIn("direção contrária", result["reason"])
 
     def test_rebound_requires_rising_ema9_and_closed_candle_follow_through(self):
-        frame = self.make_frame()
+        frame = self.make_frame(close=101.5)
         frame["indicators"]["ema9_prev"] = 102.0
         result = bot.multi_timeframe_decision({"1m": frame})
         self.assertEqual(result["signal"], "WAIT")
