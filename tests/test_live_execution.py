@@ -423,6 +423,7 @@ class LiveExecutionTests(unittest.TestCase):
             "limits": {"cost": {"min": 1.0}, "amount": {"min": 0.00001}},
             "precision": {"amount": 5},
         }
+        # Emulate CCXT LOT_SIZE formatting: truncate, never round upward.
         exchange.amount_to_precision = lambda symbol, amount: f"{int(float(amount) * 100000) / 100000:.5f}"
 
         live_execution.process_signal(exchange, "BTC/USD", "WAIT", 47600.0, atr=100.0)
