@@ -719,7 +719,10 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
                     log.warning("LIVE HOLD: invalid last_buy_at state; refusing scale-in until reconciled.")
                     return
             entry_price_guard = float(position.get("entry_price") or 0)
-            if entry_price_guard > 0 and price >= entry_price_guard:
+            if entry_price_guard <= 0:
+                log.warning("LIVE BLOCK BUY: bot position average entry is unknown; refusing an unverified scale-in.")
+                return
+            if price >= entry_price_guard:
                 log.info(
                     "LIVE BLOCK BUY: refusing to average up; current price %.2f is not below "
                     "bot position average entry %.2f.",
