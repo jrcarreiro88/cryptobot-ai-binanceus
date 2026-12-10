@@ -133,6 +133,11 @@ class TurtleOnlyWorkerTests(unittest.TestCase):
                 worker.STATE_PATH = original
 
 
+
+    def test_worker_image_packages_live_executor_and_recovery_modules(self):
+        dockerfile = (Path(__file__).resolve().parents[1] / "turtle_only" / "Dockerfile").read_text()
+        self.assertIn("COPY turtle_live_execution.py turtle_order_recovery.py ./", dockerfile)
+
     def test_private_api_check_reports_missing_credentials_without_connecting(self):
         with patch.dict(os.environ, {"BINANCE_API_KEY": "", "BINANCE_API_SECRET": ""}, clear=False):
             with patch.object(worker.ccxt, "binanceus", create=True) as factory:
