@@ -194,8 +194,10 @@ def evaluate(closed_candles, session_candles=None, adx_min=22.0, volume_factor=1
             "confirmed": True,
         }
 
-    cross_up = ema9[prev] <= ema21[prev] and ema9[i] > ema21[i]
-    cross_down = ema9[prev] >= ema21[prev] and ema9[i] < ema21[i]
+    # Use the confirmed EMA relationship, not only a crossover on this exact candle.
+    # This avoids missing a valid trend continuation one candle after the cross.
+    cross_up = ema9[i] > ema21[i]
+    cross_down = ema9[i] < ema21[i]
     strong_trend = adx14[i] > float(adx_min)
     good_volatility = atr14[i] > atr_avg
     strong_volume = volume_avg > 0 and volumes[i] > volume_avg * float(volume_factor)
@@ -204,7 +206,7 @@ def evaluate(closed_candles, session_candles=None, adx_min=22.0, volume_factor=1
     rsi_sell = 25.0 < rsi9[i] < 47.0
 
     buy_checks = {
-        "ema_cross_up": cross_up,
+        "ema9_above_ema21": cross_up,
         "close_above_vwap": closes[i] > vwap,
         "close_above_ema200": closes[i] > ema200[i],
         "adx_above_min": strong_trend,
@@ -214,7 +216,7 @@ def evaluate(closed_candles, session_candles=None, adx_min=22.0, volume_factor=1
         "rsi_between_53_and_75": rsi_buy,
     }
     sell_checks = {
-        "ema_cross_down": cross_down,
+        "ema9_below_ema21": cross_down,
         "close_below_vwap": closes[i] < vwap,
         "close_below_ema200": closes[i] < ema200[i],
         "adx_above_min": strong_trend,
@@ -226,23 +228,23 @@ def evaluate(closed_candles, session_candles=None, adx_min=22.0, volume_factor=1
     if all(buy_checks.values()):
         signal = "BUY"
         reason = (
-            "BTC 1M Pro BUY confirmado no fechamento: cruzamento EMA9/21, "
+            "BTC 1M Pro BUY confirmado no fechamento: EMA9 acima da EMA21, "
             "VWAP, EMA200, ADX, ATR, volume, candle e RSI alinhados."
         )
     elif all(sell_checks.values()):
         signal = "SELL"
         reason = (
-            "BTC 1M Pro SELL confirmado no fechamento: cruzamento EMA9/21, "
+            "BTC 1M Pro SELL confirmado no fechamento: EMA9 abaixo da EMA21, "
             "VWAP, EMA200, ADX, ATR, volume, candle e RSI alinhados."
         )
     else:
         signal = "WAIT"
-        if cross_up:
+        if ema9[i] > ema21[i]:
             failed = [name for name, ok in buy_checks.items() if not ok]
-        elif cross_down:
+        elif ema9[i] < ema21[i]:
             failed = [name for name, ok in sell_checks.items() if not ok]
         else:
-            failed = ["ema9_21_crossover"]
+            failed = ["ema9_equal_ema21"]
         reason = (
             "BTC 1M Pro WAIT: sem cruzamento confirmado ou filtros incompletos ("
             + ", ".join(failed[:5]) + ")."
