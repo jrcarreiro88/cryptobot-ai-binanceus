@@ -3,5 +3,5 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY bot.py candlestick_patterns.py live_execution.py dashboard.py dashboard.html ./
+COPY bot.py btc_1m_pro.py candlestick_patterns.py live_execution.py dashboard.py dashboard.html ./
 CMD ["sh", "-c", "gunicorn --workers 1 --threads 8 --bind 0.0.0.0:${PORT:-8080} dashboard:app"]
