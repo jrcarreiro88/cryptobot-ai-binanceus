@@ -41,6 +41,8 @@ STATE_PATH = Path(os.getenv("STATE_PATH", "/data/state.json"))
 EVENT_PATH = Path(os.getenv("EVENT_PATH", "/data/events.jsonl"))
 LIVE_TRADE_PERMISSION_OK = False
 LIVE_TRADE_PERMISSION_ERROR = None
+WORKER_HEARTBEAT_AT = None
+WORKER_STARTED_AT = None
 running = True
 
 def stop(*_):
@@ -686,6 +688,7 @@ def log_public_egress_ip():
 def main():
     exchange_config = {
         "enableRateLimit": True,
+        "timeout": 15000,
         "options": {"defaultType": "spot", "fetchCurrencies": False},
     }
     if LIVE_TRADING or VALIDATE_PRIVATE_API:
@@ -749,7 +752,12 @@ def main():
     state = load_state()
     log.info("CryptoBot worker started | exchange=Binance.US | mode=%s | symbols=%s | timeframes=%s",
              "LIVE" if LIVE_TRADING else "PAPER", SYMBOLS, TIMEFRAMES)
+    global WORKER_HEARTBEAT_AT, WORKER_STARTED_AT
+    WORKER_STARTED_AT = datetime.now(timezone.utc).isoformat()
     while running:
+        WORKER_HEARTBEAT_AT = datetime.now(timezone.utc).isoformat()
+        # Pace every scan, including early-continue paths, to avoid tight API polling.
+        time.sleep(SCAN_SECONDS)
         if LIVE_TRADING and not LIVE_TRADE_PERMISSION_OK and time.monotonic() >= next_trade_permission_check:
             next_trade_permission_check = time.monotonic() + 300
             try:
@@ -895,7 +903,6 @@ def main():
                               "message": "Venda simulada de " + symbol})
             mark_closed_candle_processed(state, symbol, candle_time)
             save_state(state)
-        time.sleep(SCAN_SECONDS)
 
 if __name__ == "__main__":
     try:

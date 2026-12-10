@@ -914,6 +914,7 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
                             fee_known=fee_known, order_id=order_id, created_at=buy_time)
             position["dust_topup_not_viable"] = False
             position["dust_only"] = False
+            position["dust_exit_blocked_logged"] = False
             position.pop("dust_topup_not_viable_reason", None)
             position["peak_price"] = max(float(position.get("peak_price") or 0), float(order.get("average") or price))
             atr_for_stop = float(atr or position.get("last_atr") or 0)
@@ -1029,6 +1030,7 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
                                 fee_known=fee_known, order_id=order_id, created_at=topup_time)
                 position["last_buy_at"] = topup_time
                 position["dust_topup_order_id"] = order_id
+                position["dust_exit_blocked_logged"] = False
                 if fee_known:
                     state["fees_paid_usd"] = float(state.get("fees_paid_usd") or 0) + fee_usd
                 state["pending_order"] = None
@@ -1040,8 +1042,12 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
                 )
                 return
 
-            log.info("LIVE BLOCK SELL: bot-owned free BTC %.10f is below exchange minimum %.10f; "
-                     "authorized top-up unavailable or already attempted.", sellable_btc, min_amount)
+            if not position.get("dust_exit_blocked_logged"):
+                log.warning("LIVE SELL remains blocked by exchange minimum: bot-owned BTC %.10f is below %.10f; "
+                            "authorized top-up is unavailable or already attempted. Position remains tracked; "
+                            "no manual BTC is used.", sellable_btc, min_amount)
+                position["dust_exit_blocked_logged"] = True
+                _save(state)
             return
         if amount + 1e-12 < min_amount or amount <= 0 or amount > sellable_btc + 1e-12 or estimated_proceeds > max_order + 1e-8:
             log.info("LIVE BLOCK SELL: no valid bot-owned BTC quantity within the USD %.2f per-order cap.", max_order)
