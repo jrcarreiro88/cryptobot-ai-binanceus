@@ -400,7 +400,6 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
 
     if buy_momentum and buy_trigger and atr_ok and not one_minute_buy_veto and not buy_pattern_veto:
         signal, trend = "BUY", "bullish"
-        setup = ("continuação EMA9/EMA20" if buy_trend_aligned else ("retomada antecipada acima das EMAs" if buy_early_reclaim else "retomada com EMA9 ascendente"))
         reason = ("BUY 1m pullback: preço em zona de desconto (VWAP/EMA20), RSI controlado, "
                   "reversão confirmada acima da EMA9, MACD positivo e ATR disponível.")
     elif sell_momentum and sell_trigger and atr_ok and not one_minute_sell_veto and not sell_pattern_veto:
