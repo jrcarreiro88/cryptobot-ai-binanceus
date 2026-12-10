@@ -332,7 +332,9 @@ def calculate_indicators(closed):
     last = closes[-1]
     trend = "bullish" if ema20 and ema50 and ema20[-1] > ema50[-1] and last > ema20[-1] else (
         "bearish" if ema20 and ema50 and ema20[-1] < ema50[-1] and last < ema20[-1] else "neutral")
+    cci = calculate_cci(closed, period=14, average_period=3, average_type=1)
     return {
+        **cci,
         "ema9": ema9[-1] if ema9 else None, "ema9_prev": ema9[-2] if len(ema9) >= 2 else None, "ema20": ema20[-1] if ema20 else None,
         "ema21": ema21[-1] if ema21 else None, "ema50": ema50[-1] if ema50 else None,
         "trend": trend, "rsi14": rsi_value, "macd": macd_line,
@@ -346,6 +348,36 @@ def calculate_indicators(closed):
     }
 
 
+def calculate_cci(closed, period=14, average_period=3, average_type=1):
+    """CCI(14) over typical price, smoothed by SMA(3) or EMA(3)."""
+    typical = [(float(c[2]) + float(c[3]) + float(c[4])) / 3.0 for c in closed]
+    cci_values = []
+    for end in range(period, len(typical) + 1):
+        window = typical[end - period:end]
+        mean = sum(window) / period
+        mean_deviation = sum(abs(value - mean) for value in window) / period
+        value = (window[-1] - mean) / (0.015 * mean_deviation) if mean_deviation > 0 else 0.0
+        cci_values.append(value)
+    if len(cci_values) < average_period:
+        return {"cci14": None, "cci_average": None, "cci_average_prev": None}
+    if average_type == 2:
+        alpha = 2.0 / (average_period + 1.0)
+        smoothed = [sum(cci_values[:average_period]) / average_period]
+        for value in cci_values[average_period:]:
+            smoothed.append(alpha * value + (1.0 - alpha) * smoothed[-1])
+    else:
+        smoothed = [sum(cci_values[i-average_period+1:i+1]) / average_period
+                    for i in range(average_period - 1, len(cci_values))]
+    return {
+        "cci14": cci_values[-1],
+        "cci_average": smoothed[-1],
+        "cci_average_prev": smoothed[-2] if len(smoothed) >= 2 else None,
+        "cci_average_type": "EMA" if average_type == 2 else "SMA",
+        "cci_entry_long": -170.0, "cci_exit_long": 100.0,
+        "cci_entry_short": 170.0, "cci_exit_short": -100.0,
+    }
+
+
 def multi_timeframe_decision(results, require_1m_confirmation=False):
     """Use the completed 1-minute candle as the sole entry timeframe."""
     frame = results.get("1m")
@@ -354,7 +386,35 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
                 "votes": {}, "trend": "unknown"}
 
     ind = frame.get("indicators", {})
-    close = float(frame.get("close") or 0)
+    cci_average = ind.get("cci_average")
+    if cci_average is None:
+        return {"signal": "WAIT", "reason": "WAIT: média do CCI ainda indisponível",
+                "votes": {"BUY": [], "SELL": []}, "trend": "unknown"}
+    cci_average = float(cci_average)
+    if cci_average <= -170.0:
+        signal, trend = "BUY", "bullish"
+        reason = f"BUY CCI: média do CCI ({cci_average:.2f}) <= -170."
+    elif cci_average >= 100.0:
+        signal, trend = "SELL", "bearish"
+        reason = f"SELL CCI: média do CCI ({cci_average:.2f}) >= +100; saída da posição comprada."
+    else:
+        signal, trend = "WAIT", "neutral"
+        reason = f"WAIT CCI: média do CCI ({cci_average:.2f}) entre -170 e +100."
+    return {
+        "signal": signal, "reason": reason,
+        "votes": {side: (["1m"] if signal == side else []) for side in ("BUY", "SELL")},
+        "pattern_votes": {"BUY": [], "SELL": []}, "trend": trend,
+        "timeframe_trends": {"1m": ind.get("trend", "neutral")},
+        "volume_confirmed": bool(ind.get("volume_confirmed")),
+        "cci": {"value": ind.get("cci14"), "average": cci_average,
+                "average_type": ind.get("cci_average_type", "SMA"),
+                "long_entry": -170.0, "long_exit": 100.0,
+                "short_entry": 170.0, "short_exit": -100.0,
+                "short_trading_supported": False},
+        "atr_1m": ind.get("atr14"),
+        "one_minute_confirmation_required": False, "one_minute_confirmed": True,
+    }
+
     ema9, ema20 = ind.get("ema9"), ind.get("ema20")
     histogram, rsi_value = ind.get("macd_histogram"), ind.get("rsi14")
     atr_value = ind.get("atr14")
