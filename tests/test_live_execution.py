@@ -337,6 +337,8 @@ class LiveExecutionTests(unittest.TestCase):
         bought = self.read_state()["positions"]["BTC/USD"]
         self.assertAlmostEqual(bought["entry_fee_usd"], 0.05)
         self.assertTrue(bought["entry_fee_known"])
+        self.assertEqual(len(bought["lots"]), 1)
+        self.assertEqual(bought["lots"][0]["buy_order_id"], "test-order-1")
         exchange.free_btc = bought["qty"]
         exchange.total_btc = bought["qty"]
         exchange.free_usd = 90.0
