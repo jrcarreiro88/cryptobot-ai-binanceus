@@ -16,9 +16,16 @@ log = logging.getLogger("cryptobot")
 import live_execution
 import candlestick_patterns
 import btc_1m_pro
+import turtle_trading
+import turtle_exchange_filters
 
 LIVE_TRADING = os.getenv("LIVE_TRADING", "false").lower() == "true"
+STRATEGY_MODE = os.getenv("STRATEGY_MODE", "turtle").strip().lower()
+if STRATEGY_MODE not in {"turtle", "legacy"}:
+    raise RuntimeError("STRATEGY_MODE must be turtle or legacy.")
 VALIDATE_PRIVATE_API = os.getenv("VALIDATE_PRIVATE_API", "false").lower() == "true"
+if STRATEGY_MODE == "turtle" and (LIVE_TRADING or VALIDATE_PRIVATE_API):
+    raise RuntimeError("Turtle live/private validation is not enabled: the dedicated executor is not yet integrated with strategy-state, protective-stop and account-balance reconciliation. No legacy executor or funding routine will be called.")
 if LIVE_TRADING and os.getenv("PAPER_TRADING", "false").lower() == "true":
     raise RuntimeError("Set PAPER_TRADING=false when LIVE_TRADING=true.")
 if not LIVE_TRADING and os.getenv("PAPER_TRADING", "true").lower() != "true":
@@ -712,6 +719,87 @@ def log_public_egress_ip():
         log.warning("Could not determine Railway public egress IP: %s", type(exc).__name__)
 
 
+
+# ---------------- Independent Turtle worker (Spot / long-only) ----------------
+TURTLE_STATE_PATH = Path(os.getenv("TURTLE_STATE_PATH", "/data/turtle_state.json"))
+TURTLE_DAILY_CACHE = []
+TURTLE_DAILY_CACHE_AT = 0.0
+TURTLE_CURRENT_DAILY_OPEN = None
+TURTLE_FEE_RATE = max(0.0, float(os.getenv("TURTLE_FEE_RATE", "0.001")))
+
+
+def run_turtle_cycle(exchange):
+    """Run only the isolated Turtle engine; never calls legacy indicators/executor."""
+    global TURTLE_DAILY_CACHE, TURTLE_DAILY_CACHE_AT, TURTLE_CURRENT_DAILY_OPEN
+    symbol = "BTC/USD"
+    now = time.time()
+    if now - TURTLE_DAILY_CACHE_AT >= 60 or not TURTLE_DAILY_CACHE:
+        fetched = exchange.fetch_ohlcv(symbol, timeframe="1d", limit=100)
+        now_ms = int(now * 1000)
+        # Binance daily candles are UTC-aligned; discard the currently forming day.
+        TURTLE_DAILY_CACHE = [
+            row for row in fetched
+            if int(row[0]) + 86_400_000 <= now_ms
+        ]
+        forming = [row for row in fetched if int(row[0]) + 86_400_000 > now_ms]
+        TURTLE_CURRENT_DAILY_OPEN = float(forming[-1][1]) if forming else None
+        TURTLE_DAILY_CACHE_AT = now
+    daily = TURTLE_DAILY_CACHE
+    ticker = exchange.fetch_ticker(symbol)
+    price = float(ticker.get("last") or 0)
+    if price <= 0:
+        log.warning("TURTLE: invalid BTC/USD ticker; no simulated action.")
+        return
+    try:
+        state = json.loads(TURTLE_STATE_PATH.read_text())
+    except FileNotFoundError:
+        state = turtle_trading.initial_state(START_BALANCE)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("Turtle state is corrupt; refusing to continue.") from exc
+
+    position = state.get("position")
+    cash = float(state.get("cash_usd", START_BALANCE))
+    equity = cash + (float(position.get("qty") or 0) * price if position else 0.0)
+    market = exchange.market(symbol)
+    market_rules = turtle_exchange_filters.extract_market_rules(market)
+    min_notional = float(market_rules["min_notional"])
+    if min_notional <= 0:
+        # Missing exchange metadata must not be interpreted as permission to trade.
+        min_notional = float("inf")
+    tick_size = float(market_rules["tick_size"])
+    if tick_size <= 0:
+        log.error("TURTLE: Binance.US PRICE_FILTER tickSize unavailable; refusing simulated entry evaluation.")
+        return
+    next_state, intents = turtle_trading.on_price(
+        daily, state, price, equity,
+        max_order_usd=MAX_POSITION,
+        max_exposure_usd=MAX_TOTAL_EXPOSURE,
+        risk_fraction=float(os.getenv("TURTLE_RISK_FRACTION", "0.01")),
+        fee_rate=TURTLE_FEE_RATE,
+        min_notional_usd=min_notional,
+        max_units=4,
+        tick_size=tick_size,
+        bar_open=TURTLE_CURRENT_DAILY_OPEN,
+    )
+    next_state["last_daily_candle"] = int(daily[-1][0]) if daily else 0
+    TURTLE_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = TURTLE_STATE_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(next_state, indent=2))
+    tmp.replace(TURTLE_STATE_PATH)
+    for intent in intents:
+        log.info("TURTLE PAPER %s", json.dumps(intent, sort_keys=True))
+        record_event({
+            "type": "turtle_" + str(intent.get("action", "event")).lower(),
+            "strategy": "TURTLE",
+            "symbol": symbol,
+            "price": price,
+            "intent": intent,
+            "equity_usd": equity,
+            "message": "Turtle isolado (paper): " + str(intent.get("action", "WAIT")),
+        })
+
+
+
 def main():
     exchange_config = {
         "enableRateLimit": True,
@@ -798,6 +886,12 @@ def main():
                 LIVE_TRADE_PERMISSION_OK = False
                 LIVE_TRADE_PERMISSION_ERROR = "{}: {}".format(type(exc).__name__, exc)
                 log.error("LIVE trading authorization still blocked: %s", LIVE_TRADE_PERMISSION_ERROR)
+        if STRATEGY_MODE == "turtle":
+            try:
+                run_turtle_cycle(exchange)
+            except Exception:
+                log.exception("TURTLE cycle failed; worker remains active and no legacy strategy is invoked.")
+            continue
         today = datetime.now(timezone.utc).date().isoformat()
         if state.get("day") != today:
             state["day"], state["daily_pnl"] = today, 0.0

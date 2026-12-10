@@ -42,3 +42,17 @@ Do not enable LIVE_TRADING=true until the private API check succeeds and the rem
 ## Candlestick research and analysis
 
 See [CANDLESTICKS_REFERENCE.md](CANDLESTICKS_REFERENCE.md) for the expanded Portuguese reference. The candlestick_patterns module recognizes additional one- to five-candle formations for explanation only; these hits do not independently trigger live orders. Its synthetic unit tests are not a substitute for historical, out-of-sample BTC/USD validation.
+
+
+## Isolated Turtle mode (Binance.US Spot)
+
+The default STRATEGY_MODE=turtle routes the worker through turtle_trading.py only. It uses completed UTC daily candles plus the live BTC/USD ticker; the legacy 1m CCI/Bollinger/candlestick signals and the legacy 2% take-profit executor are not called in this mode. Turtle paper state is persisted separately at /data/turtle_state.json (override with TURTLE_STATE_PATH).
+
+Implemented in the isolated paper engine:
+- System 1: 20-day breakout, 10-day channel exit, skip after a profitable S1 trade, and a 55-day S1 failsafe breakout.
+- System 2: 55-day breakout and 20-day channel exit.
+- Original 20-day Wilder-smoothed True Range (N), initial 2N stop, 1%-of-equity N-based unit sizing, 0.5N add-on steps, and up to four units.
+- Entry triggers require one exchange tick beyond the prior completed-day channel; a gap beyond the channel uses the current UTC daily open.\n- Market quantity, step size, tick size, min/max notional and account-specific MAX_ASSET validation helpers are covered by unit tests; runtime paper cycle reads the public market filters.\n- Paper commissions are estimated with TURTLE_FEE_RATE (default 0.1%).
+- Existing hard paper limits remain USD 5 per order and USD 25 total exposure.
+
+Safety boundary: STRATEGY_MODE=turtle refuses to start when LIVE_TRADING=true. This branch does not yet contain a dedicated integrated Turtle live-order executor or live exchange recovery loop, nor a multi-year out-of-sample backtest. The pending-order recovery module is currently a tested state-machine primitive only; it is not wired to order submission. Do not enable live trading or deploy this branch as a real-money strategy. STRATEGY_MODE=legacy retains the previous strategy and its existing behavior.
