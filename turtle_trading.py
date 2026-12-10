@@ -81,7 +81,7 @@ def initial_state(starting_cash=25.0):
         # System 1's skip rule is evaluated against the outcome of the prior
         # 20-day breakout, including a breakout that was skipped.
         "last_s1_breakout_profitable": False,
-        "s1_skip_tracker": None,
+        "s1_skip_tracker": None, "s1_breakout_armed": True, "s2_breakout_armed": True,
         "realized_pnl_usd": 0.0, "fees_paid_usd": 0.0,
         "trades": [], "events": []
     }
@@ -203,15 +203,23 @@ def on_price(daily_candles, state, price, equity_usd, *,
     threshold55 = high55 + tick_size
     open_price = float(bar_open) if bar_open is not None else None
 
-    s2_triggered = price >= threshold55 or (open_price is not None and open_price >= threshold55)
-    s1_triggered = price >= threshold20 or (open_price is not None and open_price >= threshold20)
+    s2_above = price >= threshold55 or (open_price is not None and open_price >= threshold55)
+    s1_above = price >= threshold20 or (open_price is not None and open_price >= threshold20)
+    if not s1_above:
+        result_state["s1_breakout_armed"] = True
+    if not s2_above:
+        result_state["s2_breakout_armed"] = True
+    s2_triggered = s2_above and bool(result_state.get("s2_breakout_armed", True))
+    s1_triggered = s1_above and bool(result_state.get("s1_breakout_armed", True))
     entry_price_20 = open_price if open_price is not None and open_price >= threshold20 else price
     entry_price_55 = open_price if open_price is not None and open_price >= threshold55 else price
 
     chosen = None
     if s2_triggered:
+        result_state["s2_breakout_armed"] = False
         chosen = ("S2", entry_price_55, "SYSTEM_2_55_DAY_BREAKOUT", low20)
     elif s1_triggered:
+        result_state["s1_breakout_armed"] = False
         if result_state.get("last_s1_breakout_profitable") and not result_state.get("s1_skip_tracker"):
             result_state["s1_skip_tracker"] = {
                 "entry_price": entry_price_20,
