@@ -17,6 +17,9 @@ STATE = Path(os.getenv("LIVE_STATE_PATH", "/data/live_state.json"))
 HARD_MAX_ORDER_USD = 5.00
 HARD_MAX_EXPOSURE_USD = 25.00
 HARD_DAILY_LOSS_LIMIT_USD = 10.00
+MIN_ESTIMATED_EXIT_FEE_RATE = 0.001
+SELL_FEE_SAFETY_MULTIPLIER = 1.25
+SELL_SLIPPAGE_BUFFER_RATE = 0.002
 
 
 def _configured_cap(name, hard_cap):
@@ -476,6 +479,27 @@ def process_signal(exchange, symbol, signal, reference_price):
             return
         if estimated_proceeds + 1e-8 < min_cost:
             log.info("LIVE BLOCK SELL: bot-owned quantity below Binance.US market minimum.")
+            return
+
+        # Require known entry commission and a conservative fee/slippage-adjusted break-even.
+        if not position.get("entry_fee_known") or position.get("entry_fee_usd") is None:
+            log.warning("LIVE BLOCK SELL: entry commission is unknown; refusing to sell until cost basis is reconciled.")
+            return
+        owned_cost = float(position.get("cost") or 0)
+        entry_fee_total = float(position.get("entry_fee_usd") or 0)
+        if owned_btc <= 0 or owned_cost <= 0:
+            log.warning("LIVE BLOCK SELL: invalid bot-owned cost basis; refusing market exit.")
+            return
+        allocated_ratio = min(1.0, amount / owned_btc)
+        allocated_cost = owned_cost * allocated_ratio
+        allocated_entry_fee = entry_fee_total * allocated_ratio
+        observed_entry_fee_rate = entry_fee_total / owned_cost
+        estimated_exit_fee_rate = max(MIN_ESTIMATED_EXIT_FEE_RATE, observed_entry_fee_rate * SELL_FEE_SAFETY_MULTIPLIER)
+        estimated_net_proceeds = estimated_proceeds * (1.0 - estimated_exit_fee_rate) * (1.0 - SELL_SLIPPAGE_BUFFER_RATE)
+        required_to_break_even = allocated_cost + allocated_entry_fee
+        if estimated_net_proceeds <= required_to_break_even + 1e-8:
+            break_even_price = required_to_break_even / max(amount * (1.0 - estimated_exit_fee_rate) * (1.0 - SELL_SLIPPAGE_BUFFER_RATE), 1e-12)
+            log.warning("LIVE BLOCK SELL: below fee/slippage-adjusted break-even. estimated_net=%.4f required=%.4f minimum_price=%.2f current=%.2f.", estimated_net_proceeds, required_to_break_even, break_even_price, price)
             return
 
         state["pending_order"] = {
