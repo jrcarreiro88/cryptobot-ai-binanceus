@@ -157,6 +157,28 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertAlmostEqual(state["fees_paid_usd"], 0.05)
         self.assertEqual(exchange.orders, [])
 
+    def test_authorized_btc_funding_converts_balance_in_five_dollar_chunks_and_only_once(self):
+        with patch.dict(os.environ, {"BTC_FUNDING_LIMIT_USD": "25"}):
+            exchange = FakeExchange(free_usd=0.04, free_btc=0.0005, total_usd=0.04, total_btc=0.0005)
+            self.assertTrue(live_execution.ensure_authorized_btc_funding(exchange))
+            self.assertEqual(len(exchange.orders), 5)
+            self.assertTrue(all(order[2] == "sell" for order in exchange.orders))
+            self.assertTrue(all(order[3] * exchange.price <= 5.0 + 1e-8 for order in exchange.orders))
+            total_gross = sum(order[3] * exchange.price for order in exchange.orders)
+            self.assertLessEqual(total_gross, 25.0 + 1e-8)
+            funding = self.read_state()["btc_funding"]
+            self.assertTrue(funding["complete"])
+            self.assertAlmostEqual(funding["gross_sold_usd"], total_gross, places=6)
+            self.assertFalse(live_execution.ensure_authorized_btc_funding(exchange))
+            self.assertEqual(len(exchange.orders), 5)
+
+    def test_authorized_btc_funding_is_disabled_without_explicit_limit(self):
+        with patch.dict(os.environ, {"BTC_FUNDING_LIMIT_USD": "0"}):
+            exchange = FakeExchange(free_usd=0.04, free_btc=0.0005)
+            self.assertFalse(live_execution.ensure_authorized_btc_funding(exchange))
+            self.assertEqual(exchange.orders, [])
+            self.assertFalse(self.state_path.exists())
+
     def test_bootstrap_sells_at_most_five_dollars_once(self):
         exchange = FakeExchange(free_usd=0.0, free_btc=0.0002, total_usd=0.0, total_btc=0.0002)
         self.assertTrue(live_execution.ensure_bootstrap_funds(exchange))

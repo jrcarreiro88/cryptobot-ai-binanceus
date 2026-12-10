@@ -201,6 +201,142 @@ def ensure_bootstrap_funds(exchange):
     return True
 
 
+
+def ensure_authorized_btc_funding(exchange):
+    """Convert the user's newly authorized BTC balance into BTC/USD quote funds once.
+
+    Each market SELL is limited to USD 5 and the aggregate conversion is capped
+    at USD 25. Ambiguous orders remain pending and stop all further execution.
+    """
+    try:
+        configured_limit = float(os.getenv("BTC_FUNDING_LIMIT_USD", "0"))
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError("Invalid BTC_FUNDING_LIMIT_USD; refusing BTC conversion.") from exc
+    if configured_limit <= 0:
+        log.info("Additional BTC funding is not enabled; no manual BTC will be sold.")
+        return False
+
+    authorized_limit = min(configured_limit, HARD_MAX_EXPOSURE_USD)
+    symbol = "BTC/USD"
+    state = _read()
+    funding = state.setdefault("btc_funding", {})
+    if funding.get("complete"):
+        log.info("User-authorized BTC funding already completed; no further manual BTC will be sold.")
+        return False
+
+    saved_limit = float(funding.get("authorized_limit_usd") or authorized_limit)
+    authorized_limit = min(authorized_limit, saved_limit, HARD_MAX_EXPOSURE_USD)
+    funding.setdefault("authorized_limit_usd", authorized_limit)
+    funding.setdefault("gross_sold_usd", 0.0)
+    funding.setdefault("sold_btc", 0.0)
+    funding.setdefault("fees_usd", 0.0)
+    funding.setdefault("orders", [])
+    _save(state)
+
+    market = exchange.market(symbol)
+    limits = market.get("limits") or {}
+    min_cost = float(((limits.get("cost") or {}).get("min")) or 1.0)
+    min_amount = float(((limits.get("amount") or {}).get("min")) or 0.00001)
+    balance = _balance(exchange)
+    remaining_btc = float((balance.get("free") or {}).get("BTC") or 0)
+    sold_any = False
+    attempts = 0
+
+    while attempts < 25:
+        attempts += 1
+        remaining_budget = max(0.0, authorized_limit - float(funding.get("gross_sold_usd") or 0))
+        ticker = exchange.fetch_ticker(symbol)
+        price = float(ticker.get("last") or 0)
+        if price <= 0:
+            log.warning("Authorized BTC funding paused: invalid BTC/USD price; no order sent.")
+            break
+
+        balance = _balance(exchange)
+        reported_btc = float((balance.get("free") or {}).get("BTC") or 0)
+        remaining_btc = min(remaining_btc, reported_btc)
+        available_value = remaining_btc * price
+        if remaining_budget + 1e-8 < min_cost or available_value + 1e-8 < min_cost:
+            break
+
+        # Leave a small price-movement cushion so market execution stays below
+        # both the per-order ceiling and the user's aggregate authorization.
+        target_notional = min(HARD_MAX_ORDER_USD, remaining_budget, available_value) * 0.999
+        raw_amount = min(remaining_btc, target_notional / price)
+        try:
+            amount_text = exchange.amount_to_precision(symbol, raw_amount)
+            amount = float(amount_text)
+        except Exception as exc:
+            log.warning("Authorized BTC funding paused by quantity precision (%s).", type(exc).__name__)
+            break
+        estimated_notional = amount * price
+        if (amount < min_amount or amount <= 0 or estimated_notional + 1e-8 < min_cost
+                or estimated_notional > HARD_MAX_ORDER_USD + 1e-8
+                or estimated_notional > remaining_budget + 1e-8):
+            log.info("Authorized BTC funding complete or below exchange minimum; no further BTC order sent.")
+            break
+
+        state["pending_order"] = {
+            "symbol": symbol, "side": "sell", "amount": amount,
+            "max_usd": HARD_MAX_ORDER_USD, "purpose": "user_authorized_btc_funding",
+            "created_at": datetime.now(timezone.utc).isoformat()
+        }
+        _save(state)
+        order, order_id, filled, proceeds, fee_usd, fee_btc, fee_known = _submit_and_confirm(
+            exchange, symbol, "sell", amount, price
+        )
+        if proceeds > HARD_MAX_ORDER_USD + 1e-8:
+            raise RuntimeError("BTC funding SELL proceeds exceeded the USD 5 per-order hard cap; pending order retained.")
+        if float(funding.get("gross_sold_usd") or 0) + proceeds > authorized_limit + 1e-8:
+            raise RuntimeError("BTC funding exceeded the user's aggregate authorization; pending order retained.")
+
+        funding["gross_sold_usd"] = float(funding.get("gross_sold_usd") or 0) + proceeds
+        funding["sold_btc"] = float(funding.get("sold_btc") or 0) + filled
+        if fee_known:
+            funding["fees_usd"] = float(funding.get("fees_usd") or 0) + fee_usd
+            state["fees_paid_usd"] = float(state.get("fees_paid_usd") or 0) + fee_usd
+        funding.setdefault("orders", []).append({
+            "order_id": order_id, "filled_btc": filled, "gross_proceeds_usd": proceeds,
+            "fee_usd": fee_usd if fee_known else None, "fee_known": fee_known,
+            "time": datetime.now(timezone.utc).isoformat()
+        })
+        funding["orders"] = funding["orders"][-25:]
+        state["pending_order"] = None
+        _save(state)
+        remaining_btc = max(0.0, remaining_btc - filled - fee_btc)
+        sold_any = True
+        log.warning(
+            "User-authorized BTC funding SELL confirmed: BTC %.10f gross USD %.4f fee %s "
+            "aggregate gross USD %.4f/%.2f order_id=%s",
+            filled, proceeds, f"{fee_usd:.4f} USD" if fee_known else "PENDING",
+            float(funding["gross_sold_usd"]), authorized_limit, order_id
+        )
+
+    final_balance = _balance(exchange)
+    final_price = float(exchange.fetch_ticker(symbol).get("last") or 0)
+    final_btc = float((final_balance.get("free") or {}).get("BTC") or 0)
+    remaining_budget = max(0.0, authorized_limit - float(funding.get("gross_sold_usd") or 0))
+    if remaining_budget + 1e-8 < min_cost or final_btc * final_price + 1e-8 < min_cost:
+        funding["complete"] = True
+        funding["completed_at"] = datetime.now(timezone.utc).isoformat()
+        funding["completion_reason"] = (
+            "authorized_limit_reached" if remaining_budget + 1e-8 < min_cost
+            else "remaining_btc_below_exchange_minimum"
+        )
+        _save(state)
+        log.info(
+            "User-authorized BTC funding finished: gross USD %.4f, BTC sold %.10f, "
+            "fees USD %s; remaining free BTC %.10f is below the tradable minimum or authorization cap.",
+            float(funding.get("gross_sold_usd") or 0), float(funding.get("sold_btc") or 0),
+            f"{float(funding.get('fees_usd') or 0):.4f}" if funding.get("fees_usd") is not None else "PENDING",
+            final_btc
+        )
+    else:
+        funding["complete"] = False
+        funding["last_attempt_at"] = datetime.now(timezone.utc).isoformat()
+        _save(state)
+        log.warning("Authorized BTC funding paused with tradable BTC remaining; it may resume on next worker start.")
+    return sold_any
+
 def validate_trade_permission(exchange):
     """Validate TRADE permission with a non-executing test BUY sized from free USD."""
     symbol = "BTC/USD"

@@ -551,6 +551,9 @@ def main():
         # in existing BTC to seed the bot's USD balance. This is one-time and
         # protected by durable pending/completed state in live_execution.py.
         live_execution.ensure_bootstrap_funds(exchange)
+        # New explicit user authorization: use remaining BTC as BTC/USD trading capital.
+        # Conversion is capped at USD 25 total and USD 5 per individual order.
+        live_execution.ensure_authorized_btc_funding(exchange)
     global LIVE_TRADE_PERMISSION_OK, LIVE_TRADE_PERMISSION_ERROR
     LIVE_TRADE_PERMISSION_OK = not LIVE_TRADING
     LIVE_TRADE_PERMISSION_ERROR = None
