@@ -123,6 +123,19 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertEqual(len(exchange.orders), 1)
         self.assertLessEqual(exchange.orders[0][3] * 50000.0, 5.0 + 1e-8)
 
+    def test_existing_bootstrap_state_reconciles_fee_without_selling_again(self):
+        self.write_state({"day": "", "day_start_equity": None, "positions": {},
+                          "pending_order": None,
+                          "bootstrap": {"complete": True, "order_id": "test-order-1",
+                                        "proceeds_usd": 5.0}})
+        exchange = FakeExchange(free_usd=5.0, free_btc=0.0, total_usd=5.0, total_btc=0.0)
+        self.assertFalse(live_execution.ensure_bootstrap_funds(exchange))
+        state = self.read_state()
+        self.assertTrue(state["bootstrap"]["fee_known"])
+        self.assertAlmostEqual(state["bootstrap"]["fee_usd"], 0.05)
+        self.assertAlmostEqual(state["fees_paid_usd"], 0.05)
+        self.assertEqual(exchange.orders, [])
+
     def test_bootstrap_sells_at_most_five_dollars_once(self):
         exchange = FakeExchange(free_usd=0.0, free_btc=0.0002, total_usd=0.0, total_btc=0.0002)
         self.assertTrue(live_execution.ensure_bootstrap_funds(exchange))
