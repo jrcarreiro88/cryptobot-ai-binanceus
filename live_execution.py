@@ -189,16 +189,20 @@ def _fifo_cost_allocation(position, disposed_qty, mutate=False):
     }
 
 
-def _allocate_sale_proceeds_to_lots(fifo_result, gross_proceeds_usd, sell_fee_usd, sell_fee_known, disposed_qty):
-    """Attribute confirmed sale proceeds/fees and net PnL to each FIFO lot."""
+def _allocate_sale_proceeds_to_lots(fifo_result, gross_proceeds_usd, sell_fee_usd, sell_fee_known, sold_qty, disposed_qty):
+    """Attribute gross proceeds to sold BTC and commissions to all disposed BTC."""
     allocations = copy.deepcopy(fifo_result["allocations"])
-    total_qty = max(float(disposed_qty), 1e-12)
+    total_disposed = max(float(disposed_qty), 1e-12)
+    total_sold = max(float(sold_qty), 1e-12)
+    remaining_sold = max(0.0, float(sold_qty))
     all_complete = bool(sell_fee_known) and bool(fifo_result["entry_fee_known"])
     total_net_profit = 0.0
     for lot in allocations:
-        share = float(lot["qty_disposed"]) / total_qty
-        gross_share = float(gross_proceeds_usd) * share
-        sell_fee_share = float(sell_fee_usd) * share if sell_fee_known else None
+        lot_qty = float(lot["qty_disposed"])
+        sold_from_lot = min(lot_qty, remaining_sold)
+        remaining_sold -= sold_from_lot
+        gross_share = float(gross_proceeds_usd) * (sold_from_lot / total_sold)
+        sell_fee_share = float(sell_fee_usd) * (lot_qty / total_disposed) if sell_fee_known else None
         entry_fee = lot.get("entry_fee_usd")
         complete = bool(lot.get("fee_known")) and entry_fee is not None and sell_fee_known
         net_profit = (
@@ -1163,7 +1167,7 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
             else:
                 state["positions"].pop(symbol, None)
             lot_allocations, realized_pnl = _allocate_sale_proceeds_to_lots(
-                fifo_result, proceeds, fee_usd, fee_known, disposed_qty
+                fifo_result, proceeds, fee_usd, fee_known, filled, disposed_qty
             )
             fees_complete = realized_pnl is not None
             if fee_known:
