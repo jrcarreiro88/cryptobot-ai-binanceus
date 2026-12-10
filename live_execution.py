@@ -912,6 +912,13 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
                 if (amount + 1e-12 < min_amount or amount <= 0 or estimated_proceeds + 1e-8 < min_cost
                         or estimated_proceeds > max_order + 1e-8
                         or residual_btc + 1e-12 < min_amount or residual_value + 1e-8 < min_cost):
+                    if not force_exit:
+                        log.warning(
+                            "LIVE BLOCK SELL: refusing a normal partial exit that would leave dust; "
+                            "owned=%.10f free=%.10f sellable=%.10f rounded=%.10f.",
+                            owned_btc, free_btc, sellable_btc, amount
+                        )
+                        return
                     # If every safe partial leaves an untradeable remainder,
                     # do not strand the entire position during an emergency
                     # ATR exit. Sell only the exchange-valid, bot-owned slice
