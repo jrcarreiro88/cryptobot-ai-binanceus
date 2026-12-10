@@ -961,7 +961,17 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
         sellable_btc = min(free_btc, owned_btc, (max_order / price) * 0.999)
         amount_limits = (limits.get("amount") or {})
         min_amount = float(amount_limits.get("min") or 0.00001)
-        if sellable_btc + 1e-12 < min_amount:
+        try:
+            # CCXT truncates SELL quantities to the exchange step. Check the
+            # actual orderable amount, not just the raw BTC balance: a balance
+            # can exceed min_amount while its truncated notional is below min_cost.
+            amount = float(exchange.amount_to_precision(symbol, sellable_btc))
+        except Exception as exc:
+            log.info("LIVE BLOCK SELL: quantity cannot be represented at Binance.US precision (%s).", type(exc).__name__)
+            return
+        estimated_proceeds = amount * price
+        if (sellable_btc + 1e-12 < min_amount or amount + 1e-12 < min_amount
+                or amount <= 0 or estimated_proceeds + 1e-8 < min_cost):
             # One user-authorized, per-position top-up can make this bot-owned
             # lot tradable. The order itself must meet exchange minimums and
             # stay within the same USD 5 order / USD 25 exposure hard caps.
@@ -1027,12 +1037,6 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
             log.info("LIVE BLOCK SELL: bot-owned free BTC %.10f is below exchange minimum %.10f; "
                      "authorized top-up unavailable or already attempted.", sellable_btc, min_amount)
             return
-        try:
-            amount = float(exchange.amount_to_precision(symbol, sellable_btc))
-        except Exception as exc:
-            log.info("LIVE BLOCK SELL: quantity cannot be represented at Binance.US precision (%s).", type(exc).__name__)
-            return
-        estimated_proceeds = amount * price
         if amount + 1e-12 < min_amount or amount <= 0 or amount > sellable_btc + 1e-12 or estimated_proceeds > max_order + 1e-8:
             log.info("LIVE BLOCK SELL: no valid bot-owned BTC quantity within the USD %.2f per-order cap.", max_order)
             return
