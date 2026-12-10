@@ -1,4 +1,9 @@
+import sys
+import types
 import unittest
+
+# bot.py only needs ccxt when main() creates the exchange; strategy tests do not.
+sys.modules.setdefault("ccxt", types.ModuleType("ccxt"))
 
 import bot
 
