@@ -748,6 +748,10 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
             raise RuntimeError("Confirmed BUY cost exceeded the USD 5 hard cap; pending order retained.")
         net_qty = max(0.0, filled - fee_btc)
         if position:
+            # A fresh confirmed scale-in can make a previously untradeable
+            # precision remainder large enough to trade again.
+            position["dust_topup_not_viable"] = False
+            position.pop("dust_topup_not_viable_reason", None)
             old_qty = float(position.get("qty") or 0)
             old_cost = float(position.get("cost") or 0)
             old_fee_known = bool(position.get("entry_fee_known")) and position.get("entry_fee_usd") is not None
@@ -802,7 +806,7 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
             # One user-authorized, per-position top-up can make this bot-owned
             # lot tradable. The order itself must meet exchange minimums and
             # stay within the same USD 5 order / USD 25 exposure hard caps.
-            if os.getenv("DUST_TOPUP_ENABLED", "false").lower() == "true" and not position.get("dust_topup_attempted"):
+            if (os.getenv("DUST_TOPUP_ENABLED", "false").lower() == "true"\n                    and not position.get("dust_topup_attempted")\n                    and not position.get("dust_topup_not_viable")):
                 topup_cap = min(max_order, HARD_MAX_ORDER_USD)
                 free_usd = float((balance.get("free") or {}).get("USD") or 0)
                 target_amount = max(min_amount * 1.05, (min_cost * 1.05) / price)
@@ -908,9 +912,40 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
                 if (amount + 1e-12 < min_amount or amount <= 0 or estimated_proceeds + 1e-8 < min_cost
                         or estimated_proceeds > max_order + 1e-8
                         or residual_btc + 1e-12 < min_amount or residual_value + 1e-8 < min_cost):
-                    log.warning("LIVE BLOCK SELL: no dust-safe partial size meets Binance.US minimums; keeping the full bot-owned position.")
-                    return
-                log.info("LIVE SELL resized to preserve tradable BTC remainder: order_usd=%.4f remaining_btc=%.10f remaining_usd=%.4f.", estimated_proceeds, residual_btc, residual_value)
+                    # If every safe partial leaves an untradeable remainder,
+                    # do not strand the entire position during an emergency
+                    # ATR exit. Sell only the exchange-valid, bot-owned slice
+                    # and explicitly track the residual dust. Never round up
+                    # beyond bot-owned inventory or consume manual BTC.
+                    fallback_amount = float(exchange.amount_to_precision(symbol, sellable_btc))
+                    fallback_proceeds = fallback_amount * price
+                    fallback_residual = max(
+                        0.0, owned_btc - fallback_amount
+                        - fallback_amount * MIN_ESTIMATED_EXIT_FEE_RATE
+                    )
+                    if (fallback_amount + 1e-12 < min_amount or fallback_amount <= 0
+                            or fallback_proceeds + 1e-8 < min_cost
+                            or fallback_proceeds > max_order + 1e-8
+                            or fallback_residual <= 1e-12):
+                        log.warning(
+                            "LIVE BLOCK SELL: no valid bot-owned slice; owned=%.10f free=%.10f "
+                            "sellable=%.10f rounded=%.10f residual=%.10f.",
+                            owned_btc, free_btc, sellable_btc, fallback_amount, fallback_residual
+                        )
+                        return
+                    amount = fallback_amount
+                    estimated_proceeds = fallback_proceeds
+                    residual_btc = fallback_residual
+                    residual_value = residual_btc * price
+                    position["dust_topup_not_viable"] = True
+                    position["dust_topup_not_viable_reason"] = "precision_limited_residual"
+                    log.warning(
+                        "LIVE SELL proceeding with maximum valid bot-owned slice; precision dust "
+                        "will remain tracked (sold_usd=%.4f residual_btc=%.10f residual_usd=%.4f).",
+                        estimated_proceeds, residual_btc, residual_value
+                    )
+                else:
+                    log.info("LIVE SELL resized to preserve tradable BTC remainder: order_usd=%.4f remaining_btc=%.10f remaining_usd=%.4f.", estimated_proceeds, residual_btc, residual_value)
 
         # Normal exits require at least 2% estimated NET profit after entry/exit fees and slippage.
         # The ATR protective stop remains an emergency exception to avoid holding through a deeper loss.
