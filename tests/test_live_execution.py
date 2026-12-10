@@ -298,7 +298,7 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertTrue(closed["closed_trades"][-1]["fee_complete"])
 
 
-    def test_partial_sell_is_blocked_when_it_would_leave_untradable_dust(self):
+    def test_partial_sell_is_resized_to_preserve_tradable_btc_remainder(self):
         today = datetime.now(timezone.utc).date().isoformat()
         self.write_state({
             "day": today, "day_start_equity": 5.5,
@@ -310,9 +310,13 @@ class LiveExecutionTests(unittest.TestCase):
         })
         exchange = FakeExchange(free_usd=0.0, free_btc=0.0001005,
                                 total_usd=0.0, total_btc=0.0001005)
-        live_execution.process_signal(exchange, "BTC/USD", "SELL", 50000.0)
-        self.assertEqual(exchange.orders, [])
-        self.assertAlmostEqual(self.read_state()["positions"]["BTC/USD"]["qty"], 0.00011)
+        exchange.price = 53000.0
+        live_execution.process_signal(exchange, "BTC/USD", "SELL", 53000.0)
+        self.assertEqual(len(exchange.orders), 1)
+        self.assertLessEqual(exchange.orders[0][3] * exchange.price, 5.0 + 1e-8)
+        remaining = self.read_state()["positions"]["BTC/USD"]["qty"]
+        self.assertGreaterEqual(remaining, 0.00001)
+        self.assertGreaterEqual(remaining * exchange.price, 1.0)
 
     def test_atr_stop_allows_protective_exit_below_break_even(self):
         self.write_state({"day": "", "day_start_equity": None, "positions": {}, "pending_order": None})
