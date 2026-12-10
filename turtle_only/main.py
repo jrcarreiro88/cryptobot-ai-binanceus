@@ -65,8 +65,22 @@ def check_private_api():
             if not isinstance(value, (int, float, str)):
                 raise RuntimeError("Invalid account asset value.")
             float(value)
-        LOG.info("BINANCE_PRIVATE_API status=AUTHENTICATED_READ_ONLY assets=USD,BTC")
-        return "AUTHENTICATED_READ_ONLY"
+
+        # Binance.US GET /api/v3/account reports account-level permissions.
+        # This is a signed read-only request; it never places an order.
+        account_info = private_exchange.private_get_account()
+        can_trade = account_info.get("canTrade")
+        can_withdraw = account_info.get("canWithdraw")
+        if not isinstance(can_trade, bool) or not isinstance(can_withdraw, bool):
+            raise RuntimeError("Account permissions missing from authenticated response.")
+        status = "AUTHENTICATED_TRADE_ENABLED" if can_trade else "AUTHENTICATED_READ_ONLY"
+        LOG.info(
+            "BINANCE_PRIVATE_API status=%s can_trade=%s can_withdraw=%s",
+            status, can_trade, can_withdraw
+        )
+        if can_withdraw:
+            LOG.warning("BINANCE_PRIVATE_API security_warning=WITHDRAWALS_ENABLED; LIVE must remain disabled.")
+        return status
     except Exception as exc:
         # Exception messages may contain request details; log only the class.
         LOG.error("BINANCE_PRIVATE_API status=FAILED error_type=%s", type(exc).__name__)
