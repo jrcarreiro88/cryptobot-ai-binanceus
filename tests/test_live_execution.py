@@ -313,7 +313,8 @@ class LiveExecutionTests(unittest.TestCase):
         exchange = FakeExchange(free_usd=23.45, free_btc=0.00000996,
                                 total_usd=23.45, total_btc=0.00000996)
         exchange.price = 48000.0
-        live_execution.process_signal(exchange, "BTC/USD", "SELL", 48000.0)
+        with patch.dict(os.environ, {"DUST_TOPUP_ENABLED": "true"}):
+            live_execution.process_signal(exchange, "BTC/USD", "SELL", 48000.0)
         self.assertEqual(len(exchange.orders), 1)
         self.assertEqual(exchange.orders[0][2], "buy")
         self.assertLessEqual(exchange.orders[0][3] * exchange.price, 5.0 + 1e-8)
