@@ -576,7 +576,7 @@ def _submit_and_confirm(exchange, symbol, side, amount, price):
     return order, order_id, filled, cost, fee_usd, fee_btc, fee_known
 
 
-def process_signal(exchange, symbol, signal, reference_price):
+def process_signal(exchange, symbol, signal, reference_price, atr=None):
     if os.getenv("LIVE_TRADING", "false").lower() != "true":
         raise RuntimeError("Live execution called while LIVE_TRADING is not true.")
     if symbol != "BTC/USD":
@@ -619,7 +619,33 @@ def process_signal(exchange, symbol, signal, reference_price):
     )
 
     position = state["positions"].get(symbol)
-    limits = market.get("limits") or {}
+    force_exit = False
+    # Volatility-adjusted protective exit: initial 2 ATR stop, then a 2.5 ATR
+    # trailing stop from the highest observed price. Stops never move down.
+    if position:
+        try:
+            atr_value = float(atr or 0)
+        except (TypeError, ValueError):
+            atr_value = 0.0
+        if atr_value > 0:
+            entry_price = float(position.get("entry_price") or price)
+            peak_price = max(float(position.get("peak_price") or entry_price), price)
+            prior_stop = float(position.get("stop_price") or (entry_price - 2.0 * atr_value))
+            trailing_stop = peak_price - 2.5 * atr_value
+            stop_price = max(prior_stop, trailing_stop)
+            position["peak_price"] = peak_price
+            position["stop_price"] = stop_price
+            position["last_atr"] = atr_value
+            _save(state)
+            if price <= stop_price:
+                force_exit = True
+                signal = "SELL"
+                log.warning(
+                    "ATR PROTECTIVE EXIT BTC/USD: price=%.2f stop=%.2f peak=%.2f atr=%.2f; "
+                    "loss-making exits are permitted by this protective stop.",
+                    price, stop_price, peak_price, atr_value
+                )
+    limits = market.get("limits") or {
     min_cost = float(((limits.get("cost") or {}).get("min")) or 1.0)
 
     if signal == "BUY":
@@ -674,6 +700,9 @@ def process_signal(exchange, symbol, signal, reference_price):
                 "entry_fee_usd": old_fee + fee_usd if combined_fee_known else None,
                 "entry_fee_known": combined_fee_known,
                 "entry_price": combined_cost / combined_qty if combined_qty > 0 else float(order.get("average") or price),
+                "peak_price": max(float(position.get("peak_price") or 0), float(order.get("average") or price)),
+                "stop_price": max(float(position.get("stop_price") or 0), float(order.get("average") or price) - 2.0 * float(atr or position.get("last_atr") or 0)) if float(atr or position.get("last_atr") or 0) > 0 else position.get("stop_price"),
+                "last_atr": float(atr or position.get("last_atr") or 0),
                 "order_id": order_id
             }
         else:
@@ -682,6 +711,9 @@ def process_signal(exchange, symbol, signal, reference_price):
                 "entry_fee_usd": fee_usd if fee_known else None,
                 "entry_fee_known": fee_known,
                 "entry_price": float(order.get("average") or price),
+                "peak_price": float(order.get("average") or price),
+                "stop_price": float(order.get("average") or price) - 2.0 * float(atr) if float(atr or 0) > 0 else None,
+                "last_atr": float(atr or 0),
                 "order_id": order_id
             }
         if fee_known:
@@ -736,10 +768,12 @@ def process_signal(exchange, symbol, signal, reference_price):
         estimated_exit_fee_rate = max(MIN_ESTIMATED_EXIT_FEE_RATE, observed_entry_fee_rate * SELL_FEE_SAFETY_MULTIPLIER)
         estimated_net_proceeds = estimated_proceeds * (1.0 - estimated_exit_fee_rate) * (1.0 - SELL_SLIPPAGE_BUFFER_RATE)
         required_to_break_even = allocated_cost + allocated_entry_fee
-        if estimated_net_proceeds <= required_to_break_even + 1e-8:
+        if estimated_net_proceeds <= required_to_break_even + 1e-8 and not force_exit:
             break_even_price = required_to_break_even / max(amount * (1.0 - estimated_exit_fee_rate) * (1.0 - SELL_SLIPPAGE_BUFFER_RATE), 1e-12)
             log.warning("LIVE BLOCK SELL: below fee/slippage-adjusted break-even. estimated_net=%.4f required=%.4f minimum_price=%.2f current=%.2f.", estimated_net_proceeds, required_to_break_even, break_even_price, price)
             return
+        if force_exit and estimated_net_proceeds <= required_to_break_even + 1e-8:
+            log.warning("LIVE ATR STOP OVERRIDE: accepting protected loss exit despite break-even guard.")
 
         state["pending_order"] = {
             "symbol": symbol, "side": "sell", "amount": amount,
