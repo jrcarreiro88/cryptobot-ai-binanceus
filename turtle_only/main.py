@@ -1,15 +1,15 @@
 """Standalone Turtle-only worker entrypoint.
 
-The first isolated release intentionally runs paper mode only. It has no imports
-from the legacy bot or legacy order executor. Live mode is blocked at startup
-until actual-balance reconciliation and exchange-side protective orders are
-integrated and validated.
+The isolated release intentionally runs paper mode only. Live mode remains
+fail-closed until exchange balance reconciliation, fill accounting and native
+protective orders have been integrated and independently tested.
 """
 import json
 import logging
 import os
 import signal
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import ccxt
@@ -20,11 +20,12 @@ import turtle_trading
 LOG = logging.getLogger("turtle-only")
 SYMBOL = "BTC/USD"
 STATE_PATH = Path(os.getenv("TURTLE_STATE_PATH", "/data/turtle_only_state.json"))
-STARTING_CASH = float(os.getenv("TURTLE_STARTING_CASH_USD", "100"))
+STARTING_CASH = min(25.0, max(0.0, float(os.getenv("TURTLE_STARTING_CASH_USD", "25"))))
 FEE_RATE = float(os.getenv("TURTLE_FEE_RATE", "0.001"))
-RISK_FRACTION = float(os.getenv("TURTLE_RISK_FRACTION", "0.01"))
-MAX_ORDER_USD = float(os.getenv("TURTLE_MAX_ORDER_USD", "5"))
-MAX_EXPOSURE_USD = float(os.getenv("TURTLE_MAX_EXPOSURE_USD", "25"))
+RISK_FRACTION = min(0.01, max(0.0, float(os.getenv("TURTLE_RISK_FRACTION", "0.01"))))
+MAX_ORDER_USD = min(5.0, max(0.0, float(os.getenv("TURTLE_MAX_ORDER_USD", "5"))))
+MAX_EXPOSURE_USD = min(25.0, max(0.0, float(os.getenv("TURTLE_MAX_EXPOSURE_USD", "25"))))
+MAX_DAILY_LOSS_USD = min(10.0, max(0.0, float(os.getenv("TURTLE_MAX_DAILY_LOSS_USD", "10"))))
 POLL_SECONDS = max(5, int(os.getenv("TURTLE_POLL_SECONDS", "30")))
 STOP = False
 
@@ -41,6 +42,19 @@ def _load_state():
         state = turtle_trading.initial_state(STARTING_CASH)
     if not isinstance(state, dict) or state.get("version") != 2:
         raise RuntimeError("Turtle state invalid or incompatible; refusing to continue.")
+
+    # Migrate only a demonstrably untouched paper ledger. Never rewrite a
+    # position, trade history, realized PnL or fees to make the balance look new.
+    pristine = (
+        state.get("position") is None
+        and not state.get("trades")
+        and abs(float(state.get("realized_pnl_usd", 0.0))) < 1e-9
+        and abs(float(state.get("fees_paid_usd", 0.0))) < 1e-9
+    )
+    if pristine and not state.get("paper_starting_cash_migrated"):
+        state["cash_usd"] = STARTING_CASH
+        state["paper_starting_cash_migrated"] = True
+    state.setdefault("daily_guard", None)
     return state
 
 
@@ -49,6 +63,10 @@ def _save_state(state):
     temp = STATE_PATH.with_suffix(".tmp")
     temp.write_text(json.dumps(state, indent=2, sort_keys=True))
     os.replace(temp, STATE_PATH)
+
+
+def _utc_day():
+    return datetime.now(timezone.utc).date().isoformat()
 
 
 def run_once(exchange):
@@ -67,13 +85,29 @@ def run_once(exchange):
     rules = turtle_exchange_filters.extract_market_rules(market)
     if rules["tick_size"] <= 0 or rules["min_notional"] <= 0:
         raise RuntimeError("Filtros públicos de mercado incompletos; ciclo bloqueado.")
+
     state = _load_state()
     position = state.get("position")
     cash = float(state.get("cash_usd", 0))
-    equity = cash + (float(position.get("qty", 0)) * price if position else 0)
+    equity = cash + (float(position.get("qty", 0)) * price if position else 0.0)
+
+    day = _utc_day()
+    guard = state.get("daily_guard")
+    if not isinstance(guard, dict) or guard.get("day") != day:
+        guard = {"day": day, "start_equity_usd": equity, "halted": False}
+    start_equity = float(guard["start_equity_usd"])
+    daily_pnl = equity - start_equity
+    if MAX_DAILY_LOSS_USD > 0 and daily_pnl <= -MAX_DAILY_LOSS_USD:
+        guard["halted"] = True
+        guard["halt_reason"] = "MAX_DAILY_LOSS"
+    state["daily_guard"] = guard
+
+    # When the daily loss breaker trips, keep evaluating risk-reducing exits,
+    # but set the buy budget to zero so no new entry or add-on can be opened.
+    allowed_order_budget = 0.0 if guard.get("halted") else MAX_ORDER_USD
     next_state, intents = turtle_trading.on_price(
         completed, state, price, equity,
-        max_order_usd=MAX_ORDER_USD,
+        max_order_usd=allowed_order_budget,
         max_exposure_usd=MAX_EXPOSURE_USD,
         risk_fraction=RISK_FRACTION,
         fee_rate=FEE_RATE,
@@ -83,18 +117,23 @@ def run_once(exchange):
         bar_open=float(forming[-1][1]) if forming else None,
     )
     next_state["last_daily_candle"] = int(completed[-1][0])
+    next_state["daily_guard"] = guard
     _save_state(next_state)
     for intent in intents:
         LOG.info("TURTLE_PAPER %s", json.dumps(intent, sort_keys=True))
-    LOG.info("Ciclo concluído | preço=%.2f | equity_paper=%.2f | posição=%s",
-             price, equity, bool(next_state.get("position")))
+    LOG.info(
+        "Ciclo concluído | preço=%.2f | equity_paper=%.2f | caixa=%.2f | "
+        "PnL_dia=%.2f | limite_dia=%.2f | trava=%s | posição=%s",
+        price, equity, cash, daily_pnl, MAX_DAILY_LOSS_USD,
+        bool(guard.get("halted")), bool(next_state.get("position"))
+    )
 
 
 def main():
     if os.getenv("TURTLE_LIVE_TRADING", "false").strip().lower() == "true":
         raise RuntimeError(
-            "LIVE bloqueado: o executor ainda não está integrado ao ciclo Turtle "
-            "com reconciliação de saldos/fills e ordens protetivas nativas. "
+            "LIVE bloqueado: faltam reconciliação de saldo real, integração "
+            "transacional de fills/taxas e ordens protetivas nativas testadas. "
             "Nenhuma ordem real será enviada."
         )
     if os.getenv("TURTLE_PAPER_TRADING", "true").strip().lower() != "true":
@@ -103,7 +142,11 @@ def main():
     exchange.load_markets()
     if SYMBOL not in exchange.markets:
         raise RuntimeError("BTC/USD não está disponível no catálogo Spot Binance.US.")
-    LOG.info("Turtle-only iniciado em PAPER; nenhum executor legado é carregado.")
+    LOG.info(
+        "Turtle-only iniciado em PAPER | capital=%.2f | ordem_max=%.2f | "
+        "exposição_max=%.2f | perda_diária_max=%.2f | LIVE bloqueado",
+        STARTING_CASH, MAX_ORDER_USD, MAX_EXPOSURE_USD, MAX_DAILY_LOSS_USD
+    )
     while not STOP:
         try:
             run_once(exchange)
