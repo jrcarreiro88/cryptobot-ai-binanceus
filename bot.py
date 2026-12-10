@@ -298,7 +298,7 @@ def calculate_indicators(closed):
         adx_sm = wilder(dx, 14)
         adx_value = adx_sm[-1] if adx_sm else (sum(dx[-14:]) / len(dx[-14:]) if dx else None)
 
-    macd_line = signal_line = macd_hist = None
+    macd_line = signal_line = macd_hist = macd_hist_prev = None
     fast_ema, slow_ema = ema_series(closes, 12), ema_series(closes, 26)
     if fast_ema and slow_ema:
         # Align both EMA series to their common trailing window.
@@ -309,6 +309,8 @@ def calculate_indicators(closed):
             macd_line = macd_values[-1]
             signal_line = signal_values[-1]
             macd_hist = macd_line - signal_line
+            if len(signal_values) >= 2:
+                macd_hist_prev = macd_values[-2] - signal_values[-2]
 
     bb_mid = sum(closes[-20:]) / 20.0 if len(closes) >= 20 else None
     bb_upper = bb_lower = None
@@ -333,6 +335,7 @@ def calculate_indicators(closed):
         "ema21": ema21[-1] if ema21 else None, "ema50": ema50[-1] if ema50 else None,
         "trend": trend, "rsi14": rsi_value, "macd": macd_line,
         "macd_signal": signal_line, "macd_histogram": macd_hist,
+        "macd_histogram_prev": macd_hist_prev,
         "atr14": atr_value, "adx14": adx_value, "volume_sma20": volume_avg,
         "volume_ratio": volume_ratio, "volume_confirmed": bool(volume_ratio is not None and volume_ratio >= 1.15),
         "vwap20": vwap_value, "bollinger_mid": bb_mid,
@@ -358,17 +361,26 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
     # Buy pullbacks, not strength after an extended rally. A valid entry must
     # be near/below VWAP or within 0.20 ATR of EMA20, then reclaim a rising EMA9
     # on a completed bullish follow-through candle.
+    histogram_prev = ind.get("macd_histogram_prev")
+    histogram_rising = (histogram is not None and histogram_prev is not None
+                        and float(histogram) > float(histogram_prev))
+    histogram_falling = (histogram is not None and histogram_prev is not None
+                         and float(histogram) < float(histogram_prev))
+    # Allow an early momentum turn instead of waiting for MACD to cross zero.
+    # The pullback/reclaim and strong-opposite-pattern vetoes still prevent chasing.
     buy_momentum = (histogram is not None and rsi_value is not None
-                    and float(histogram) > 0 and 38 <= float(rsi_value) <= 58)
+                    and (float(histogram) > 0 or histogram_rising)
+                    and 35 <= float(rsi_value) <= 65)
     sell_momentum = (histogram is not None and rsi_value is not None
-                     and float(histogram) < 0 and 25 <= float(rsi_value) <= 55)
+                     and (float(histogram) < 0 or histogram_falling)
+                     and 20 <= float(rsi_value) <= 65)
     ema9_prev = ind.get("ema9_prev")
     bullish_follow_through = frame.get("bullish_follow_through") is True
     vwap_value = ind.get("vwap20")
     atr_number = float(atr_value or 0)
     near_or_below_vwap = (vwap_value is not None and close <= float(vwap_value) * 1.001)
     near_ema20_pullback = (ema20 is not None and atr_number > 0
-                           and close <= float(ema20) + 0.20 * atr_number)
+                           and close <= float(ema20) + 0.35 * atr_number)
     pullback_zone = near_or_below_vwap or near_ema20_pullback
     buy_rebound = (ema9 is not None and ema9_prev is not None
                    and close > float(ema9) and float(ema9) > float(ema9_prev)

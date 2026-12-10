@@ -58,6 +58,14 @@ class BuyEntryLogicTests(unittest.TestCase):
         result = bot.multi_timeframe_decision({"1m": frame})
         self.assertEqual(result["signal"], "WAIT")
 
+    def test_early_rising_macd_turn_and_wider_rsi_window_can_trigger_pullback_buy(self):
+        frame = self.make_frame(close=102.3)
+        frame["indicators"]["macd_histogram"] = -0.10
+        frame["indicators"]["macd_histogram_prev"] = -0.20
+        frame["indicators"]["rsi14"] = 62.0
+        result = bot.multi_timeframe_decision({"1m": frame})
+        self.assertEqual(result["signal"], "BUY")
+
     def test_btc_pro_sell_confirmation_still_blocks_buy(self):
         frame = self.make_frame(btc_1m_pro={"signal": "SELL", "ready": True})
         result = bot.multi_timeframe_decision({"1m": frame})

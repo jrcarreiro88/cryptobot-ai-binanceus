@@ -506,6 +506,38 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertGreaterEqual(remaining, 0.00001)
         self.assertGreaterEqual(remaining * exchange.price, 1.0)
 
+    def test_partial_atr_exit_keeps_residual_above_rounded_exchange_minimum(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        self.write_state({
+            "day": today, "day_start_equity": 25.0,
+            "positions": {"BTC/USD": {
+                "qty": 0.00011, "cost": 5.50, "entry_fee_usd": 0.055,
+                "entry_fee_known": True, "entry_price": 50000.0,
+                "peak_price": 50000.0, "stop_price": 48000.0, "last_atr": 100.0
+            }},
+            "pending_order": None
+        })
+        exchange = FakeExchange(free_usd=25.0, free_btc=0.00011,
+                                total_usd=25.0, total_btc=0.00011)
+        exchange.price = 47385.0
+        exchange.precisionMode = 4  # CCXT TICK_SIZE
+        exchange.market = lambda symbol: {
+            "id": "BTCUSD",
+            "limits": {"cost": {"min": 1.0}, "amount": {"min": 0.00001}},
+            "precision": {"amount": 0.00001},
+        }
+        exchange.amount_to_precision = lambda symbol, amount: f"{int(float(amount) * 100000) / 100000:.5f}"
+
+        live_execution.process_signal(exchange, "BTC/USD", "WAIT", 47385.0, atr=100.0)
+
+        self.assertEqual(len(exchange.orders), 1)
+        self.assertEqual(exchange.orders[0][2], "sell")
+        self.assertAlmostEqual(exchange.orders[0][3], 0.00007, places=8)
+        remaining = self.read_state()["positions"]["BTC/USD"]["qty"]
+        rounded_remaining = float(exchange.amount_to_precision("BTC/USD", remaining))
+        self.assertGreaterEqual(rounded_remaining, 0.00001)
+        self.assertGreaterEqual(rounded_remaining * exchange.price, 1.0)
+
     def test_atr_exit_sells_valid_slice_when_precision_would_leave_dust(self):
         today = datetime.now(timezone.utc).date().isoformat()
         self.write_state({
@@ -520,12 +552,13 @@ class LiveExecutionTests(unittest.TestCase):
         exchange = FakeExchange(free_usd=22.0, free_btc=0.00004565,
                                 total_usd=22.0, total_btc=0.00004565)
         exchange.price = 47600.0
+        exchange.precisionMode = 4  # CCXT TICK_SIZE, as returned by Binance.US
         exchange.market = lambda symbol: {
             "id": "BTCUSD",
             "limits": {"cost": {"min": 1.0}, "amount": {"min": 0.00001}},
-            "precision": {"amount": 5},
+            "precision": {"amount": 0.00001},
         }
-        # Emulate CCXT LOT_SIZE formatting: truncate, never round upward.
+        # Emulate Binance.US LOT_SIZE formatting: truncate, never round upward.
         exchange.amount_to_precision = lambda symbol, amount: f"{int(float(amount) * 100000) / 100000:.5f}"
 
         live_execution.process_signal(exchange, "BTC/USD", "WAIT", 47600.0, atr=100.0)

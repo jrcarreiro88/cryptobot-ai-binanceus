@@ -1049,7 +1049,27 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
             residual_btc = max(0.0, owned_btc - amount - estimated_btc_fee)
             residual_value = residual_btc * price
             if residual_btc > 1e-12 and (residual_btc + 1e-12 < min_amount or residual_value + 1e-8 < min_cost):
-                minimum_residual = max(min_amount * 1.05, (min_cost / price) * 1.05)
+                minimum_residual_raw = max(min_amount * 1.05, (min_cost / price) * 1.05)
+                try:
+                    # Round the residual UP to a real exchange amount step.
+                    # Otherwise the next SELL truncates it down (e.g. 0.00002985
+                    # -> 0.00002 BTC) and can fall below Binance.US min notional.
+                    minimum_residual = _amount_to_precision_ceil(
+                        exchange, symbol, minimum_residual_raw, market
+                    )
+                except Exception as exc:
+                    log.warning(
+                        "LIVE BLOCK SELL: cannot calculate a precision-safe residual (%s); no order sent.",
+                        type(exc).__name__
+                    )
+                    return
+                if (minimum_residual + 1e-12 < min_amount
+                        or minimum_residual * price + 1e-8 < min_cost):
+                    log.warning(
+                        "LIVE BLOCK SELL: rounded residual %.10f BTC cannot meet exchange minimum; no order sent.",
+                        minimum_residual
+                    )
+                    return
                 safe_amount = max(0.0, (owned_btc - minimum_residual) / (1.0 + MIN_ESTIMATED_EXIT_FEE_RATE))
                 try:
                     amount = float(exchange.amount_to_precision(symbol, min(sellable_btc, safe_amount)))
