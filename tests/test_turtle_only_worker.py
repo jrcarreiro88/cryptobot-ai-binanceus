@@ -151,7 +151,7 @@ class TurtleOnlyWorkerTests(unittest.TestCase):
             "BINANCE_API_KEY": "test-key",
             "BINANCE_API_SECRET": "test-secret",
         }, clear=False):
-            with patch.object(worker.ccxt, "binanceus", return_value=PrivateExchange()) as factory:
+            with patch.object(worker.ccxt, "binanceus", create=True, return_value=PrivateExchange()) as factory:
                 with self.assertLogs(worker.LOG, level="INFO") as captured:
                     self.assertEqual(worker.check_private_api(), "AUTHENTICATED_READ_ONLY")
                 factory.assert_called_once()
