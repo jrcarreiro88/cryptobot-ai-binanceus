@@ -90,6 +90,7 @@ class OneMinuteDecisionTests(unittest.TestCase):
     def test_missing_one_minute_ema_blocks_entry(self):
         results = self.make_results("BUY")
         results["1m"]["indicators"]["ema20"] = None
+        results["1m"]["indicators"]["vwap20"] = None
         self.assertEqual(multi_timeframe_decision(results)["signal"], "WAIT")
 
     def test_volume_is_not_a_mandatory_gate(self):
