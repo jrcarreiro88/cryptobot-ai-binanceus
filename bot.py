@@ -35,10 +35,10 @@ MAX_POSITION = max(1.0, float(os.getenv("MAX_POSITION_USD", "5")))
 MAX_TOTAL_EXPOSURE = max(MAX_POSITION, float(os.getenv("MAX_TOTAL_EXPOSURE_USD", "25")))
 START_BALANCE = max(1.0, float(os.getenv("PAPER_BALANCE_USD", "25")))
 DAILY_LOSS_LIMIT = max(0.0, float(os.getenv("DAILY_LOSS_LIMIT_USD", "10")))
-BTC_1M_PRO_ADX_MIN = max(0.0, float(os.getenv("BTC_1M_PRO_ADX_MIN", "22")))
-BTC_1M_PRO_VOLUME_FACTOR = max(0.1, float(os.getenv("BTC_1M_PRO_VOLUME_FACTOR", "1.2")))
-# Bollinger confirmation: 20 closed candles with configurable 2.6-3.0 standard-deviation width.
-BB_MULT = min(3.0, max(2.0, float(os.getenv("BB_MULT", "2.6"))))
+BTC_1M_PRO_ADX_MIN = max(0.0, float(os.getenv("BTC_1M_PRO_ADX_MIN", "18")))
+BTC_1M_PRO_VOLUME_FACTOR = max(0.1, float(os.getenv("BTC_1M_PRO_VOLUME_FACTOR", "1.05")))
+# Bollinger width tuned for more frequent 1m setups; hard-clamped to 2.0-3.0.
+BB_MULT = min(3.0, max(2.0, float(os.getenv("BB_MULT", "2.0"))))
 
 STATE_PATH = Path(os.getenv("STATE_PATH", "/data/state.json"))
 EVENT_PATH = Path(os.getenv("EVENT_PATH", "/data/events.jsonl"))
@@ -344,7 +344,7 @@ def calculate_indicators(closed):
         "macd_signal": signal_line, "macd_histogram": macd_hist,
         "macd_histogram_prev": macd_hist_prev,
         "atr14": atr_value, "adx14": adx_value, "volume_sma20": volume_avg,
-        "volume_ratio": volume_ratio, "volume_confirmed": bool(volume_ratio is not None and volume_ratio >= 1.15),
+        "volume_ratio": volume_ratio, "volume_confirmed": bool(volume_ratio is not None and volume_ratio >= 1.05),
         "vwap20": vwap_value, "bollinger_mid": bb_mid,
         "bollinger_upper": bb_upper, "bollinger_lower": bb_lower, "bollinger_mult": BB_MULT, "close": last, "previous_close": closes[-2] if len(closes) >= 2 else None,
         "close_above_vwap": bool(vwap_value is not None and last > vwap_value),
@@ -410,16 +410,32 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
     # Entry path A: a confirmed oversold pullback at the lower Bollinger band.
     # Entry path B: CCI has recovered from -100 or lower AND the latest closed
     # candle has turned upward. This avoids requiring two rare extremes together.
-    oversold_band_entry = cci_average <= -100.0 and lower_touch
-    recovering_entry = cci_average <= -100.0 and cci_recovering and price_recovering
-    if oversold_band_entry or recovering_entry:
+    oversold_band_entry = cci_average <= -60.0 and lower_touch
+    recovering_entry = cci_average <= -60.0 and cci_recovering and price_recovering
+    # Continuation path: trade an established 1m uptrend without requiring extreme oversold CCI.
+    # Every condition is evaluated on completed candles.
+    ema9 = ind.get("ema9")
+    ema21 = ind.get("ema21")
+    rsi14 = ind.get("rsi14")
+    volume_ratio = ind.get("volume_ratio")
+    continuation_entry = (
+        ema9 is not None and ema21 is not None and float(ema9) > float(ema21)
+        and close > float(ema9) and bool(ind.get("close_above_vwap"))
+        and rsi14 is not None and 50.0 <= float(rsi14) <= 72.0
+        and volume_ratio is not None and float(volume_ratio) >= 1.05
+        and price_recovering
+    )
+    if oversold_band_entry or recovering_entry or continuation_entry:
         signal, trend = "BUY", "bullish"
         if oversold_band_entry:
-            reason = (f"BUY pullback: CCI média {cci_average:.2f} <= -100 "
+            reason = (f"BUY pullback: CCI média {cci_average:.2f} <= -60 "
                       f"e fechamento {close:.2f} tocou/rompeu banda inferior {lower:.2f}.")
-        else:
-            reason = (f"BUY recuperação: CCI média {cci_average:.2f} <= -100, "
+        elif recovering_entry:
+            reason = (f"BUY recuperação: CCI média {cci_average:.2f} <= -60, "
                       "CCI e preço subindo no candle fechado.")
+        else:
+            reason = ("BUY continuação de alta: EMA9 acima da EMA21, preço acima da EMA9/VWAP, "
+                      "RSI entre 50 e 72, volume >= 1,05x e candle fechado positivo.")
     # Exit a long on the CCI target OR an upper-band extension. The live
     # execution layer still enforces the net-profit target and emergency ATR stop.
     elif cci_average >= 100.0 or upper_touch:
@@ -443,7 +459,7 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
         "volume_confirmed": bool(ind.get("volume_confirmed")),
         "cci": {"value": ind.get("cci14"), "average": cci_average,
                 "average_type": ind.get("cci_average_type", "SMA"),
-                "long_entry": -100.0, "long_exit": 100.0,
+                "long_entry": -60.0, "long_exit": 100.0,
                 "short_entry": 170.0, "short_exit": -100.0,
                 "short_trading_supported": False},
         "bollinger": {"mid": middle, "upper": upper,
