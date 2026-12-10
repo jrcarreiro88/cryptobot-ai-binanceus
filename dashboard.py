@@ -148,7 +148,7 @@ def market_loop():
             try:
                 if symbol not in exchange.markets:
                     continue
-                raw = exchange.fetch_ohlcv(symbol, timeframe="1m", limit=120)
+                raw = exchange.fetch_ohlcv(symbol, timeframe="1m", limit=300)
                 # Exact OHLCV values from Binance.US, converted to Lightweight Charts format.
                 candles = [{"time": int(c[0] / 1000), "open": float(c[1]), "high": float(c[2]),
                             "low": float(c[3]), "close": float(c[4])} for c in raw]
@@ -157,6 +157,13 @@ def market_loop():
                 analysis = bot.analyze(raw)
                 if not analysis:
                     continue
+                if symbol == "BTC/USD":
+                    try:
+                        session_candles = bot.fetch_utc_session_ohlcv(exchange, symbol)
+                    except Exception as exc:
+                        log.warning("Dashboard BTC 1M Pro session VWAP data unavailable: %s", exc)
+                        session_candles = []
+                    bot.attach_btc_1m_pro(analysis, raw, symbol, session_candles)
                 results = {}
                 for tf in bot.TIMEFRAMES:
                     try:
@@ -179,6 +186,7 @@ def market_loop():
                         "detected_patterns": analysis.get("detected_patterns", []),
                         "advanced_patterns": analysis.get("advanced_patterns", []),
                         "qualified_advanced_patterns": analysis.get("qualified_advanced_patterns", {}),
+                        "btc_1m_pro": analysis.get("btc_1m_pro", {}),
                         "bullish_patterns": analysis.get("bullish_patterns", []),
                         "bearish_patterns": analysis.get("bearish_patterns", []),
                         "candle_shape": analysis.get("candle_shape", {}),
