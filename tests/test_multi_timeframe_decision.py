@@ -81,6 +81,31 @@ class MultiTimeframeDecisionTests(unittest.TestCase):
         results["15m"]["indicators"]["volume_confirmed"] = False
         self.assertEqual(multi_timeframe_decision(results)["signal"], "BUY")
 
+    def test_opposing_confirmed_candlestick_pattern_blocks_buy(self):
+        results = self.make_results("BUY")
+        results["15m"]["candle_signal"] = "SELL"
+        results["15m"]["bearish_patterns"] = ["bearish_engulfing"]
+        decision = multi_timeframe_decision(results)
+        self.assertEqual(decision["signal"], "WAIT")
+        self.assertTrue(decision["candlestick_pattern_veto"]["BUY"])
+
+    def test_opposing_confirmed_candlestick_pattern_blocks_sell(self):
+        results = self.make_results("SELL")
+        results["5m"]["candle_signal"] = "BUY"
+        results["5m"]["bullish_patterns"] = ["bullish_engulfing"]
+        decision = multi_timeframe_decision(results)
+        self.assertEqual(decision["signal"], "WAIT")
+        self.assertTrue(decision["candlestick_pattern_veto"]["SELL"])
+
+    def test_aligned_candlestick_pattern_is_reported_without_being_required(self):
+        results = self.make_results("BUY")
+        results["15m"]["candle_signal"] = "BUY"
+        results["15m"]["bullish_patterns"] = ["morning_star"]
+        decision = multi_timeframe_decision(results)
+        self.assertEqual(decision["signal"], "BUY")
+        self.assertEqual(decision["bullish_pattern_confirmations"], ["15m"])
+        self.assertIn("morning_star", decision["candlestick_patterns_by_timeframe"]["15m"]["bullish"])
+
 
 if __name__ == "__main__":
     unittest.main()
