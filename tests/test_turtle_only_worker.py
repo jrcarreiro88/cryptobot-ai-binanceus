@@ -106,6 +106,7 @@ class TurtleOnlyWorkerTests(unittest.TestCase):
                 worker._utc_day = lambda: "2026-12-10"
                 state = worker.turtle_trading.initial_state(25)
                 state["cash_usd"] = 14
+                state["paper_starting_cash_migrated"] = True
                 state["daily_guard"] = {
                     "day": "2026-12-10", "start_equity_usd": 25, "halted": False
                 }
