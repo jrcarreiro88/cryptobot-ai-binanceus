@@ -337,8 +337,8 @@ def calculate_indicators(closed):
     }
 
 
-def multi_timeframe_decision(results):
-    """Trend-following entry: 4h/1h regime, 15m momentum and 5m trigger."""
+def multi_timeframe_decision(results, require_1m_confirmation=False):
+    """Trend-following entry: 4h/1h regime, 15m momentum, 5m trigger and optional 1m confirmation."""
     required = ("4h", "1h", "15m", "5m")
     missing = [tf for tf in required if not results.get(tf)]
     if missing:
@@ -354,9 +354,13 @@ def multi_timeframe_decision(results):
     atr_ok = atr_value is not None and float(atr_value or 0) > 0
 
     # Spot-only system: BUY opens BTC; SELL only exits bot-owned BTC.
-    # Higher timeframes define regime. The 15m frame confirms momentum;
-    # a closed 5m candle provides the execution trigger. The 1m Pro study
-    # remains diagnostic, not a mandatory gate that can veto every trade.
+    # 4h/1h define the regime, 15m confirms momentum, 5m triggers,
+    # and BTC 1m Pro confirms the exact entry direction when required.
+    btc_1m_pro = (results.get("1m") or {}).get("btc_1m_pro")
+    one_minute_buy_ok = (not require_1m_confirmation or
+                         (btc_1m_pro is not None and btc_1m_pro.get("signal") == "BUY"))
+    one_minute_sell_ok = (not require_1m_confirmation or
+                          (btc_1m_pro is not None and btc_1m_pro.get("signal") == "SELL"))
     buy_regime = trends["1h"] == "bullish" and trends["4h"] != "bearish"
     sell_regime = trends["1h"] == "bearish" and trends["4h"] != "bullish"
     buy_momentum = all(
@@ -376,11 +380,11 @@ def multi_timeframe_decision(results):
     bearish_setup = (frames["5m"]["candle_signal"] == "SELL"
                      and frames["15m"]["candle_signal"] != "BUY")
 
-    if buy_regime and bullish_setup and buy_momentum and volume_ok and atr_ok:
+    if buy_regime and bullish_setup and buy_momentum and volume_ok and atr_ok and one_minute_buy_ok:
         signal, trend = "BUY", "bullish"
         reason = ("BUY: tendência 1h alinhada com 4h, momentum 1h/15m confirmado, "
                   "gatilho 5m, volume e ATR disponíveis; stop móvel por ATR ativo.")
-    elif sell_regime and bearish_setup and sell_momentum and volume_ok and atr_ok:
+    elif sell_regime and bearish_setup and sell_momentum and volume_ok and atr_ok and one_minute_sell_ok:
         signal, trend = "SELL", "bearish"
         reason = ("SELL: tendência 1h alinhada com 4h, momentum 1h/15m confirmado, "
                   "gatilho 5m, volume e ATR disponíveis.")
@@ -397,9 +401,16 @@ def multi_timeframe_decision(results):
             blockers.append("volume não confirmado em 5m nem 15m")
         if not atr_ok:
             blockers.append("ATR 1h indisponível; entrada bloqueada sem proteção")
+        if require_1m_confirmation:
+            if btc_1m_pro is None:
+                blockers.append("BTC 1m Pro indisponível; confirmação de 1m obrigatória")
+            elif buy_regime and bullish_setup and buy_momentum and volume_ok and atr_ok and not one_minute_buy_ok:
+                blockers.append("BTC 1m Pro não confirmou BUY")
+            elif sell_regime and bearish_setup and sell_momentum and volume_ok and atr_ok and not one_minute_sell_ok:
+                blockers.append("BTC 1m Pro não confirmou SELL")
         reason = "WAIT: " + ("; ".join(blockers) if blockers else "confirmações incompletas.")
 
-    btc_pro = (results.get("1m") or {}).get("btc_1m_pro")
+    btc_pro = btc_1m_pro
     decision = {
         "signal": signal,
         "reason": reason,
@@ -409,6 +420,11 @@ def multi_timeframe_decision(results):
         "timeframe_trends": trends,
         "volume_confirmed": volume_ok,
         "atr_1h": atr_value,
+        "one_minute_confirmation_required": require_1m_confirmation,
+        "one_minute_confirmed": (
+            (signal == "BUY" and one_minute_buy_ok)
+            or (signal == "SELL" and one_minute_sell_ok)
+        ),
     }
     if btc_pro is not None:
         decision["btc_1m_pro"] = btc_pro
@@ -719,7 +735,7 @@ def main():
                 continue
             total = sum(v["score"] for v in usable)
             one_minute = results.get("1m")
-            decision = multi_timeframe_decision(results)
+            decision = multi_timeframe_decision(results, require_1m_confirmation=(symbol == "BTC/USD"))
             votes = decision["votes"]
             signal_name = decision["signal"]
             price = one_minute["close"] if one_minute else usable[0]["close"]
