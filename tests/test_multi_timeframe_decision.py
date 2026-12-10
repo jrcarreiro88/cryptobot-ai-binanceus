@@ -5,7 +5,7 @@ import unittest
 # The decision function is pure; stub the exchange client so tests need no network package.
 sys.modules.setdefault("ccxt", types.ModuleType("ccxt"))
 
-from bot import multi_timeframe_decision
+from bot import multi_timeframe_decision, should_process_closed_candle, mark_closed_candle_processed
 
 
 class OneMinuteDecisionTests(unittest.TestCase):
@@ -85,6 +85,24 @@ class OneMinuteDecisionTests(unittest.TestCase):
         results = self.make_results("BUY")
         results["1m"]["indicators"]["volume_confirmed"] = False
         self.assertEqual(multi_timeframe_decision(results)["signal"], "BUY")
+
+    def test_candle_cursor_processes_new_closed_candle_once(self):
+        state = {}
+        self.assertTrue(should_process_closed_candle(state, "BTC/USD", 180))
+        mark_closed_candle_processed(state, "BTC/USD", 180)
+        self.assertFalse(should_process_closed_candle(state, "BTC/USD", 180))
+        self.assertTrue(should_process_closed_candle(state, "BTC/USD", 240))
+
+    def test_candle_cursor_is_independent_per_symbol(self):
+        state = {}
+        mark_closed_candle_processed(state, "BTC/USD", 180)
+        self.assertTrue(should_process_closed_candle(state, "ETH/USD", 180))
+        self.assertFalse(should_process_closed_candle(state, "BTC/USD", 180))
+
+    def test_candle_cursor_reads_legacy_btc_state(self):
+        state = {"last_processed_candle_time": 180}
+        self.assertFalse(should_process_closed_candle(state, "BTC/USD", 180))
+        self.assertTrue(should_process_closed_candle(state, "BTC/USD", 240))
 
 
 if __name__ == "__main__":
