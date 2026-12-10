@@ -320,7 +320,7 @@ class LiveExecutionTests(unittest.TestCase):
             "limits": {"cost": {"min": 1.0}, "amount": {"min": 0.00001}},
             "precision": {"amount": 5},
         }
-        exchange.amount_to_precision = lambda symbol, amount: f"{float(amount):.5f}"
+        exchange.amount_to_precision = lambda symbol, amount: f"{int(float(amount) * 100000) / 100000:.5f}"
 
         with patch.dict(os.environ, {"DUST_TOPUP_ENABLED": "true"}):
             live_execution.process_signal(exchange, "BTC/USD", "SELL", 48000.0)
