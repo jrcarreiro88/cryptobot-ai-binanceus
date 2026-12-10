@@ -734,6 +734,14 @@ def main():
             if symbol not in exchange.markets:
                 log.warning("Skipping unsupported market: %s", symbol)
                 continue
+            # Check an open live position against the current ticker on every poll,
+            # not only when a new 1m candle closes. This keeps the 2% net target
+            # and ATR protection independent of the strategy's candle signal.
+            if LIVE_TRADING and LIVE_TRADE_PERMISSION_OK:
+                try:
+                    live_execution.monitor_position(exchange, symbol)
+                except Exception:
+                    log.exception("LIVE position monitor failed; worker remains active.")
             try:
                 candles = exchange.fetch_ohlcv(symbol, timeframe="1m", limit=1000)
                 one_minute = analyze(candles)
