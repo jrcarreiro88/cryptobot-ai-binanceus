@@ -349,7 +349,7 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
     trends = {tf: indicators[tf].get("trend", "neutral") for tf in ("4h", "1h")}
     one_hour = indicators["1h"]
     fifteen = indicators["15m"]
-    volume_ok = any(indicators[tf].get("volume_confirmed") for tf in ("1m", "5m", "15m"))
+    volume_ok = any((results.get(tf) or {}).get("indicators", {}).get("volume_confirmed") for tf in ("1m", "5m", "15m"))
     atr_value = one_hour.get("atr14")
     atr_ok = atr_value is not None and float(atr_value or 0) > 0
 
@@ -373,10 +373,10 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
         and indicators["15m"]["macd_histogram"] < 0
         and 22 <= float(indicators["15m"].get("rsi14") or 100) <= 58
     )
-    bullish_setup = (btc_1m_pro is not None and btc_1m_pro.get("signal") == "BUY"
+    bullish_setup = ((not require_1m_confirmation or (btc_1m_pro is not None and btc_1m_pro.get("signal") == "BUY"))
                      and frames["5m"]["candle_signal"] != "SELL"
                      and frames["15m"]["candle_signal"] != "SELL")
-    bearish_setup = (btc_1m_pro is not None and btc_1m_pro.get("signal") == "SELL"
+    bearish_setup = ((not require_1m_confirmation or (btc_1m_pro is not None and btc_1m_pro.get("signal") == "SELL"))
                      and frames["5m"]["candle_signal"] != "BUY"
                      and frames["15m"]["candle_signal"] != "BUY")
 
