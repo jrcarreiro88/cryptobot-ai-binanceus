@@ -733,7 +733,10 @@ def main():
 
             # Analyze each newly closed 1m candle once. The forming candle is excluded by analyze().
             candle_time = int(one_minute["candle_time"])
-            last_processed = int(state.get("last_processed_candle_time") or 0)
+            processed_candles = state.get("last_processed_candles") or {}
+            last_processed = int(processed_candles.get(symbol) or (
+                state.get("last_processed_candle_time", 0) if symbol == "BTC/USD" else 0
+            ) or 0)
             if not should_process_closed_candle(state, symbol, candle_time):
                 continue
             if last_processed and candle_time > last_processed + 60:
