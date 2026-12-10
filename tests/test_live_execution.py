@@ -251,6 +251,9 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertIn("BTC/USD", self.read_state()["positions"])
         exchange.price = 52000.0
         live_execution.process_signal(exchange, "BTC/USD", "SELL", 52000.0)
+        self.assertEqual(len(exchange.orders), 1)  # Below 10% net-profit target.
+        exchange.price = 56000.0
+        live_execution.process_signal(exchange, "BTC/USD", "SELL", 56000.0)
         closed = self.read_state()
         self.assertEqual(len(exchange.orders), 2)
         self.assertGreater(closed["realized_pnl_usd"], 0)
