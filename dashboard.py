@@ -178,6 +178,7 @@ def market_loop():
                         "pattern": analysis.get("pattern"),
                         "detected_patterns": analysis.get("detected_patterns", []),
                         "advanced_patterns": analysis.get("advanced_patterns", []),
+                        "qualified_advanced_patterns": analysis.get("qualified_advanced_patterns", {}),
                         "bullish_patterns": analysis.get("bullish_patterns", []),
                         "bearish_patterns": analysis.get("bearish_patterns", []),
                         "candle_shape": analysis.get("candle_shape", {}),

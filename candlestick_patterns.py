@@ -317,3 +317,33 @@ def detect_patterns(candles: Iterable[Any]) -> list[dict[str, Any]]:
                 "Downtrend gaps lower, pauses in a smaller rally, then resumes downward.", False)
 
     return sorted(found.values(), key=lambda item: (item["bars"], item["name"]))
+
+
+def qualify_directional_patterns(patterns: Iterable[dict[str, Any]]) -> dict[str, list[str]]:
+    """Select contextual bull/bear formations eligible to support a multi-TF signal.
+
+    Reversal patterns must follow the opposite prior trend. Continuation patterns
+    must agree with the prior trend. Direction-neutral and context-dependent
+    patterns never create directional votes. This function still does NOT decide
+    whether to trade; bot.py applies price-action, volume, momentum and 4h/1h gates.
+    """
+    qualified = {"bullish": set(), "bearish": set()}
+    for item in patterns:
+        if not isinstance(item, dict):
+            continue
+        bias = item.get("bias")
+        context = item.get("context")
+        family = str(item.get("family") or "")
+        if bias not in qualified:
+            continue
+        if "reversal" in family:
+            required_context = "downtrend" if bias == "bullish" else "uptrend"
+        elif "continuation" in family or family == "one_candle":
+            required_context = "uptrend" if bias == "bullish" else "downtrend"
+        else:
+            continue
+        if context == required_context:
+            name = str(item.get("name") or "").strip()
+            if name:
+                qualified[bias].add(name)
+    return {side: sorted(names) for side, names in qualified.items()}
