@@ -30,8 +30,8 @@ MAX_POSITION = max(1.0, float(os.getenv("MAX_POSITION_USD", "10")))
 MAX_TOTAL_EXPOSURE = max(MAX_POSITION, float(os.getenv("MAX_TOTAL_EXPOSURE_USD", "25")))
 START_BALANCE = max(1.0, float(os.getenv("PAPER_BALANCE_USD", "25")))
 DAILY_LOSS_LIMIT = max(0.0, float(os.getenv("DAILY_LOSS_LIMIT_USD", "10")))
-BTC_1M_PRO_ADX_MIN = max(0.0, float(os.getenv("BTC_1M_PRO_ADX_MIN", "22")))
-BTC_1M_PRO_VOLUME_FACTOR = max(0.1, float(os.getenv("BTC_1M_PRO_VOLUME_FACTOR", "1.2")))
+BTC_1M_PRO_ADX_MIN = max(0.0, float(os.getenv("BTC_1M_PRO_ADX_MIN", "18")))
+BTC_1M_PRO_VOLUME_FACTOR = max(0.1, float(os.getenv("BTC_1M_PRO_VOLUME_FACTOR", "1.05")))
 
 STATE_PATH = Path(os.getenv("STATE_PATH", "/data/state.json"))
 EVENT_PATH = Path(os.getenv("EVENT_PATH", "/data/events.jsonl"))
@@ -349,7 +349,7 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
     trends = {tf: indicators[tf].get("trend", "neutral") for tf in ("4h", "1h")}
     one_hour = indicators["1h"]
     fifteen = indicators["15m"]
-    volume_ok = any(indicators[tf].get("volume_confirmed") for tf in ("5m", "15m"))
+    volume_ok = any(indicators[tf].get("volume_confirmed") for tf in ("1m", "5m", "15m"))
     atr_value = one_hour.get("atr14")
     atr_ok = atr_value is not None and float(atr_value or 0) > 0
 
@@ -363,21 +363,21 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
                           (btc_1m_pro is not None and btc_1m_pro.get("signal") == "SELL"))
     buy_regime = trends["1h"] == "bullish" and trends["4h"] != "bearish"
     sell_regime = trends["1h"] == "bearish" and trends["4h"] != "bullish"
-    buy_momentum = all(
-        indicators[tf].get("macd_histogram") is not None
-        and indicators[tf]["macd_histogram"] > 0
-        and 45 <= float(indicators[tf].get("rsi14") or 0) <= 72
-        for tf in ("1h", "15m")
+    buy_momentum = (
+        indicators["15m"].get("macd_histogram") is not None
+        and indicators["15m"]["macd_histogram"] > 0
+        and 42 <= float(indicators["15m"].get("rsi14") or 0) <= 78
     )
-    sell_momentum = all(
-        indicators[tf].get("macd_histogram") is not None
-        and indicators[tf]["macd_histogram"] < 0
-        and 28 <= float(indicators[tf].get("rsi14") or 100) <= 60
-        for tf in ("1h", "15m")
+    sell_momentum = (
+        indicators["15m"].get("macd_histogram") is not None
+        and indicators["15m"]["macd_histogram"] < 0
+        and 22 <= float(indicators["15m"].get("rsi14") or 100) <= 58
     )
-    bullish_setup = (frames["5m"]["candle_signal"] == "BUY"
+    bullish_setup = (btc_1m_pro is not None and btc_1m_pro.get("signal") == "BUY"
+                     and frames["5m"]["candle_signal"] != "SELL"
                      and frames["15m"]["candle_signal"] != "SELL")
-    bearish_setup = (frames["5m"]["candle_signal"] == "SELL"
+    bearish_setup = (btc_1m_pro is not None and btc_1m_pro.get("signal") == "SELL"
+                     and frames["5m"]["candle_signal"] != "BUY"
                      and frames["15m"]["candle_signal"] != "BUY")
 
     if buy_regime and bullish_setup and buy_momentum and volume_ok and atr_ok and one_minute_buy_ok:
