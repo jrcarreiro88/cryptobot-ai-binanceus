@@ -133,5 +133,45 @@ class TurtleOnlyWorkerTests(unittest.TestCase):
                 worker.STATE_PATH = original
 
 
+    def test_private_api_check_reports_missing_credentials_without_connecting(self):
+        with patch.dict(os.environ, {"BINANCE_API_KEY": "", "BINANCE_API_SECRET": ""}, clear=False):
+            with patch.object(worker.ccxt, "binanceus", create=True) as factory:
+                self.assertEqual(worker.check_private_api(), "NOT_CONFIGURED")
+                factory.assert_not_called()
+
+    def test_private_api_check_authenticates_read_only_without_logging_balances(self):
+        class PrivateExchange:
+            def load_markets(self):
+                return {"BTC/USD": {}}
+
+            def fetch_balance(self):
+                return {"free": {"USD": 12.34, "BTC": 0.001}}
+
+        with patch.dict(os.environ, {
+            "BINANCE_API_KEY": "test-key",
+            "BINANCE_API_SECRET": "test-secret",
+        }, clear=False):
+            with patch.object(worker.ccxt, "binanceus", return_value=PrivateExchange()) as factory:
+                with self.assertLogs(worker.LOG, level="INFO") as captured:
+                    self.assertEqual(worker.check_private_api(), "AUTHENTICATED_READ_ONLY")
+                factory.assert_called_once()
+                self.assertTrue(any("AUTHENTICATED_READ_ONLY" in line for line in captured.output))
+                self.assertFalse(any("12.34" in line or "0.001" in line for line in captured.output))
+
+    def test_private_api_check_fails_closed_without_exposing_exception_details(self):
+        class PrivateExchange:
+            def load_markets(self):
+                raise RuntimeError("sensitive diagnostic detail")
+
+        with patch.dict(os.environ, {
+            "BINANCE_API_KEY": "test-key",
+            "BINANCE_API_SECRET": "test-secret",
+        }, clear=False):
+            with patch.object(worker.ccxt, "binanceus", return_value=PrivateExchange()):
+                with self.assertLogs(worker.LOG, level="ERROR") as captured:
+                    self.assertEqual(worker.check_private_api(), "FAILED")
+                self.assertFalse(any("sensitive diagnostic detail" in line for line in captured.output))
+
+
 if __name__ == "__main__":
     unittest.main()
