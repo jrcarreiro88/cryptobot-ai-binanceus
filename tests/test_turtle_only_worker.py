@@ -167,7 +167,7 @@ class TurtleOnlyWorkerTests(unittest.TestCase):
             "BINANCE_API_KEY": "test-key",
             "BINANCE_API_SECRET": "test-secret",
         }, clear=False):
-            with patch.object(worker.ccxt, "binanceus", return_value=PrivateExchange()):
+            with patch.object(worker.ccxt, "binanceus", create=True, return_value=PrivateExchange()):
                 with self.assertLogs(worker.LOG, level="ERROR") as captured:
                     self.assertEqual(worker.check_private_api(), "FAILED")
                 self.assertFalse(any("sensitive diagnostic detail" in line for line in captured.output))
