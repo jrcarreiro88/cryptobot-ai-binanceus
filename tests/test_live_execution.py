@@ -161,7 +161,7 @@ class LiveExecutionTests(unittest.TestCase):
     def test_buy_scale_in_cooldown_blocks_repeated_buy(self):
         today = datetime.now(timezone.utc).date().isoformat()
         self.write_state({
-            "day": today, "day_start_equity": 100.0,
+            "day": today, "day_start_equity": 25.0,
             "positions": {"BTC/USD": {
                 "qty": 0.0001, "cost": 5.0, "entry_fee_usd": 0.05,
                 "entry_fee_known": True, "entry_price": 50000.0,
