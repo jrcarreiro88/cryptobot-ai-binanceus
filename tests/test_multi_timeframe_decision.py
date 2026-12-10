@@ -69,6 +69,22 @@ class MultiTimeframeDecisionTests(unittest.TestCase):
             "WAIT",
         )
 
+    def test_btc_1m_pro_is_primary_trigger_even_when_1m_candle_vote_differs(self):
+        results = self.make_results("BUY")
+        results["1m"]["candle_signal"] = "SELL"
+        decision = multi_timeframe_decision(results, require_1m_confirmation=True)
+        self.assertEqual(decision["signal"], "BUY")
+        self.assertTrue(decision["one_minute_confirmed"])
+
+    def test_one_minute_volume_can_confirm_entry(self):
+        results = self.make_results("BUY")
+        results["5m"]["indicators"]["volume_confirmed"] = False
+        results["15m"]["indicators"]["volume_confirmed"] = False
+        results["1m"]["indicators"]["volume_confirmed"] = True
+        decision = multi_timeframe_decision(results, require_1m_confirmation=True)
+        self.assertEqual(decision["signal"], "BUY")
+        self.assertTrue(decision["volume_confirmed"])
+
     def test_opposing_four_hour_trend_blocks_buy(self):
         results = self.make_results("BUY")
         results["4h"]["indicators"]["trend"] = "bearish"
