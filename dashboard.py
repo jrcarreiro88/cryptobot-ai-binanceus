@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -11,7 +12,7 @@ from flask import Flask, jsonify, send_from_directory
 import bot
 from worker_supervisor import supervise_worker
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(level=logging.INFO, stream=sys.stdout)
 log = logging.getLogger("cryptobot-dashboard")
 app = Flask(__name__)
 EVENT_PATH = Path(os.getenv("EVENT_PATH", "/data/events.jsonl"))

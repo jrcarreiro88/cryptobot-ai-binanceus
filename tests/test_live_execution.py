@@ -134,6 +134,9 @@ class LiveExecutionTests(unittest.TestCase):
                 "peak_price": 52000.0, "stop_price": 51800.0,
                 "last_atr": 100.0, "last_buy_at": old_time,
                 "dust_only": True, "dust_topup_not_viable": True,
+                "dust_topup_attempted": True,
+                "dust_topup_attempted_at": old_time,
+                "dust_topup_order_id": "prior-lifecycle-topup",
             }},
             "pending_order": None,
         })
@@ -146,6 +149,9 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertEqual(exchange.orders[0][2], "buy")
         self.assertFalse(position["dust_only"])
         self.assertFalse(position["dust_topup_not_viable"])
+        self.assertFalse(position["dust_topup_attempted"])
+        self.assertNotIn("dust_topup_attempted_at", position)
+        self.assertNotIn("dust_topup_order_id", position)
         self.assertAlmostEqual(position["peak_price"], 49000.0, places=2)
         self.assertAlmostEqual(position["stop_price"], 48800.0, places=2)
 
@@ -181,7 +187,8 @@ class LiveExecutionTests(unittest.TestCase):
             "positions": {"BTC/USD": {
                 "qty": 0.0001, "cost": 5.0, "entry_fee_usd": 0.05,
                 "entry_fee_known": True, "entry_price": 50000.0,
-                "peak_price": 50000.0, "last_buy_at": old_time
+                "peak_price": 50000.0, "last_buy_at": old_time,
+                "dust_topup_attempted": True
             }},
             "pending_order": None
         })
@@ -192,6 +199,7 @@ class LiveExecutionTests(unittest.TestCase):
         position = self.read_state()["positions"]["BTC/USD"]
         self.assertAlmostEqual(position["qty"], 0.00020204, places=7)
         self.assertAlmostEqual(position["cost"], 9.99996, places=5)
+        self.assertTrue(position["dust_topup_attempted"])
         self.assertLess(position["entry_price"], 50000.0)
         self.assertEqual(len(position["lots"]), 2)
         self.assertTrue(position["last_buy_at"])
