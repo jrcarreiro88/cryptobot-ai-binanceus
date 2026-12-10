@@ -265,8 +265,8 @@ class LiveExecutionTests(unittest.TestCase):
         live_execution.process_signal(exchange, "BTC/USD", "BUY", 50000.0)
         self.assertEqual(len(exchange.orders), 1)
         self.assertEqual(exchange.orders[0][2], "buy")
-        self.assertLessEqual(exchange.orders[0][3] * 50000.0, 10.0 + 1e-8)
-        self.assertGreaterEqual(exchange.orders[0][3] * 50000.0, 9.99)
+        self.assertLessEqual(exchange.orders[0][3] * 50000.0, 5.0 + 1e-8)
+        self.assertGreaterEqual(exchange.orders[0][3] * 50000.0, 4.99)
 
     def test_buy_stores_fee_and_sell_calculates_net_realized_profit(self):
         today = datetime.now(timezone.utc).date().isoformat()
