@@ -128,7 +128,7 @@ def confirms_direction(direction, strategy_result):
     return strategy_result is not None and strategy_result.get("signal") == direction
 
 
-def evaluate(closed_candles, session_candles=None, adx_min=18.0, volume_factor=1.05)
+def evaluate(closed_candles, session_candles=None, adx_min=18.0, volume_factor=1.05):
     """Evaluate the BTC 1M Pro conditions on completed candles only."""
     rows = list(closed_candles or [])
     if len(rows) < 220:
