@@ -1,4 +1,9 @@
+import sys
+import types
 import unittest
+
+# The decision function is pure; stub the exchange client so tests need no network package.
+sys.modules.setdefault('ccxt', types.ModuleType('ccxt'))
 
 from bot import multi_timeframe_decision
 
