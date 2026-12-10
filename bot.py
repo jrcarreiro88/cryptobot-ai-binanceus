@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import signal
+import sys
 import time
 import urllib.request
 from datetime import datetime, timezone
@@ -9,7 +10,7 @@ from pathlib import Path
 
 import ccxt
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stdout)
 log = logging.getLogger("cryptobot")
 
 import live_execution
