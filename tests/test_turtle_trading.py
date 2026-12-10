@@ -17,6 +17,12 @@ def make_rows(count=70, last_close=None):
 
 
 class TurtleTests(unittest.TestCase):
+    def test_migrates_previous_s1_profit_state(self):
+        rows = make_rows(70)
+        state = {"cash_usd": 25, "position": None, "last_s1_trade_profitable": True}
+        next_state, _ = on_price(rows, state, 100.0, 25)
+        self.assertTrue(next_state["last_s1_breakout_profitable"])
+
     def test_waits_for_warmup(self):
         self.assertFalse(evaluate(make_rows(10))["ready"])
 
