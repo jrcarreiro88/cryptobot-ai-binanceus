@@ -23,9 +23,9 @@ class MultiTimeframeDecisionTests(unittest.TestCase):
                 "macd_histogram": momentum, "rsi14": rsi, "volume_confirmed": False
             }},
             "5m": {"candle_signal": side, "indicators": {"volume_confirmed": True}},
-            # 1m Pro is retained for diagnostics, but no longer vetoes the trend setup.
+            # BTC 1m Pro must confirm the same direction for BTC entry.
             "1m": {"candle_signal": opposite, "indicators": {},
-                   "btc_1m_pro": {"signal": "WAIT", "reason": "strict legacy filter"}},
+                   "btc_1m_pro": {"signal": side, "reason": "1m confirmation"}},
         }
 
     def test_buy_uses_hourly_regime_and_five_minute_trigger(self):
@@ -33,6 +33,41 @@ class MultiTimeframeDecisionTests(unittest.TestCase):
 
     def test_sell_uses_hourly_regime_and_five_minute_trigger(self):
         self.assertEqual(multi_timeframe_decision(self.make_results("SELL"))["signal"], "SELL")
+
+    def test_one_minute_wait_blocks_btc_buy(self):
+        results = self.make_results("BUY")
+        results["1m"]["btc_1m_pro"]["signal"] = "WAIT"
+        decision = multi_timeframe_decision(results, require_1m_confirmation=True)
+        self.assertEqual(decision["signal"], "WAIT")
+        self.assertIn("BTC 1m Pro não confirmou BUY", decision["reason"])
+
+    def test_opposite_one_minute_signal_blocks_btc_buy(self):
+        results = self.make_results("BUY")
+        results["1m"]["btc_1m_pro"]["signal"] = "SELL"
+        self.assertEqual(
+            multi_timeframe_decision(results, require_1m_confirmation=True)["signal"],
+            "WAIT",
+        )
+
+    def test_missing_one_minute_pro_blocks_btc_entry(self):
+        results = self.make_results("BUY")
+        results["1m"].pop("btc_1m_pro")
+        decision = multi_timeframe_decision(results, require_1m_confirmation=True)
+        self.assertEqual(decision["signal"], "WAIT")
+        self.assertIn("BTC 1m Pro indisponível", decision["reason"])
+
+    def test_one_minute_confirmation_is_optional_for_non_btc_symbols(self):
+        results = self.make_results("BUY")
+        results["1m"]["btc_1m_pro"]["signal"] = "WAIT"
+        self.assertEqual(multi_timeframe_decision(results)["signal"], "BUY")
+
+    def test_one_minute_sell_confirmation_is_required(self):
+        results = self.make_results("SELL")
+        results["1m"]["btc_1m_pro"]["signal"] = "WAIT"
+        self.assertEqual(
+            multi_timeframe_decision(results, require_1m_confirmation=True)["signal"],
+            "WAIT",
+        )
 
     def test_opposing_four_hour_trend_blocks_buy(self):
         results = self.make_results("BUY")
