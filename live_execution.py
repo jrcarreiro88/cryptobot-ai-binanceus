@@ -836,7 +836,7 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
     # Monitor the net-profit take-profit on every worker scan, independently
     # of the strategy signal. The SELL branch below performs the exact fee and
     # slippage-adjusted check before submitting any market order.
-    if position and not position.get("dust_only") and not force_exit and signal != "SELL":
+    if position and not position.get("dust_only") and not force_exit and signal == "WAIT":
         entry_price = float(position.get("entry_price") or 0)
         if entry_price > 0 and price > entry_price:
             log.info(
@@ -967,8 +967,14 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
             # can exceed min_amount while its truncated notional is below min_cost.
             amount = float(exchange.amount_to_precision(symbol, sellable_btc))
         except Exception as exc:
-            log.info("LIVE BLOCK SELL: quantity cannot be represented at Binance.US precision (%s).", type(exc).__name__)
-            return
+            # A sub-step balance can make CCXT raise instead of returning zero.
+            # Continue through the minimum-size path so the one-time authorized
+            # dust top-up can still run; never submit the unrepresentable SELL.
+            log.info(
+                "LIVE SELL quantity is below Binance.US precision (%s); checking authorized dust consolidation.",
+                type(exc).__name__
+            )
+            amount = 0.0
         estimated_proceeds = amount * price
         if (sellable_btc + 1e-12 < min_amount or amount + 1e-12 < min_amount
                 or amount <= 0 or estimated_proceeds + 1e-8 < min_cost):

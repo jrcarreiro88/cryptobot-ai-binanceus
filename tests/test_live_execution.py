@@ -164,6 +164,27 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertTrue(position["last_buy_at"])
 
 
+    def test_buy_signal_is_not_replaced_by_take_profit_sell_monitor(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        old_time = (datetime.now(timezone.utc) - __import__("datetime").timedelta(seconds=90)).isoformat()
+        self.write_state({
+            "day": today, "day_start_equity": 25.0,
+            "positions": {"BTC/USD": {
+                "qty": 0.0000099, "cost": 0.49, "entry_fee_usd": 0.005,
+                "entry_fee_known": True, "entry_price": 49000.0,
+                "last_buy_at": old_time
+            }},
+            "pending_order": None
+        })
+        exchange = FakeExchange(free_usd=20.0, free_btc=0.0000099,
+                                total_usd=20.0, total_btc=0.0000099)
+        exchange.price = 50000.0
+        with self.assertLogs("cryptobot.live", level="INFO") as captured:
+            live_execution.process_signal(exchange, "BTC/USD", "BUY", 50000.0)
+        self.assertEqual(exchange.orders, [])
+        self.assertTrue(any("refusing to average up" in line for line in captured.output))
+        self.assertFalse(any("LIVE BLOCK SELL" in line for line in captured.output))
+
     def test_buy_refuses_to_average_up_above_position_entry(self):
         today = datetime.now(timezone.utc).date().isoformat()
         old_time = (datetime.now(timezone.utc) - __import__("datetime").timedelta(seconds=90)).isoformat()
@@ -436,6 +457,39 @@ class LiveExecutionTests(unittest.TestCase):
         position = self.read_state()["positions"]["BTC/USD"]
         self.assertTrue(position["dust_topup_attempted"])
         self.assertGreaterEqual(position["qty"], 0.000039)
+
+    def test_dust_topup_runs_when_sell_precision_raises_for_sub_step_balance(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        self.write_state({
+            "day": today, "day_start_equity": 23.95,
+            "positions": {"BTC/USD": {
+                "qty": 0.00000996, "cost": 0.48, "entry_fee_usd": 0.0048,
+                "entry_fee_known": True, "entry_price": 48192.77
+            }},
+            "pending_order": None
+        })
+        exchange = FakeExchange(free_usd=23.45, free_btc=0.00000996,
+                                total_usd=23.45, total_btc=0.00000996)
+        exchange.price = 48000.0
+        exchange.precisionMode = 2
+        exchange.market = lambda symbol: {
+            "id": "BTCUSD",
+            "limits": {"cost": {"min": 1.0}, "amount": {"min": 0.00001}},
+            "precision": {"amount": 5},
+        }
+        def precision_raises_below_step(symbol, amount):
+            if float(amount) < 0.00001:
+                raise ValueError("InvalidOrder: amount below BTC step")
+            return f"{int(float(amount) * 100000) / 100000:.5f}"
+        exchange.amount_to_precision = precision_raises_below_step
+
+        with patch.dict(os.environ, {"DUST_TOPUP_ENABLED": "true"}):
+            live_execution.process_signal(exchange, "BTC/USD", "SELL", 48000.0)
+
+        self.assertEqual(len(exchange.orders), 1)
+        self.assertEqual(exchange.orders[0][2], "buy")
+        self.assertAlmostEqual(exchange.orders[0][3], 0.00003, places=8)
+        self.assertTrue(self.read_state()["positions"]["BTC/USD"]["dust_topup_attempted"])
 
     def test_dust_topup_runs_when_raw_btc_exceeds_amount_min_but_rounded_notional_does_not(self):
         today = datetime.now(timezone.utc).date().isoformat()
