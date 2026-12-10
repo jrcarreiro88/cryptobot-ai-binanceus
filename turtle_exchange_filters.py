@@ -101,3 +101,29 @@ def validate_market_order(quantity, price, market, account_filters=None):
         "reasons": reasons,
         "rules": rules,
     }
+
+def fetch_account_filters(exchange, symbol="BTC/USD"):
+    """Fetch Binance.US account-specific filters; fail closed on missing/invalid data."""
+    method = getattr(exchange, "private_get_my_filters", None)
+    if not callable(method):
+        raise RuntimeError("CCXT Binance.US private_get_my_filters endpoint is unavailable.")
+    market = exchange.market(symbol)
+    market_id = (market or {}).get("id")
+    if not market_id:
+        raise RuntimeError("Cannot resolve Binance.US market ID for account-filter lookup.")
+    response = method({"symbol": market_id})
+    if not isinstance(response, dict):
+        raise RuntimeError("Binance.US myFilters returned an invalid response.")
+    asset_filters = response.get("assetFilters")
+    symbol_filters = response.get("symbolFilters")
+    exchange_filters = response.get("exchangeFilters")
+    if not all(isinstance(value, list) for value in (asset_filters, symbol_filters, exchange_filters)):
+        raise RuntimeError("Binance.US myFilters response is incomplete; refusing live order validation.")
+    # MAX_ASSET is account-specific. Preserve the other groups for audit/logging
+    # while exposing the asset filters in the shape accepted by validate_market_order.
+    return {
+        "asset_filters": asset_filters,
+        "symbol_filters": symbol_filters,
+        "exchange_filters": exchange_filters,
+        "rate_limits": response.get("rateLimits", []),
+    }
