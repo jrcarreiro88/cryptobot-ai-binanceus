@@ -316,6 +316,27 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertEqual(len(position["lots"]), 1)
         self.assertEqual(position["lots"][0]["buy_order_id"], "buy-2")
 
+    def test_fifo_sale_reports_net_profit_for_each_lot_after_both_fees(self):
+        fifo_result = {
+            "entry_fee_known": True,
+            "allocations": [
+                {"lot_id": "buy-1", "buy_order_id": "buy-1", "qty_disposed": 0.0001,
+                 "entry_cost_usd": 4.0, "entry_fee_usd": 0.04, "fee_known": True},
+                {"lot_id": "buy-2", "buy_order_id": "buy-2", "qty_disposed": 0.00005,
+                 "entry_cost_usd": 2.5, "entry_fee_usd": 0.025, "fee_known": True},
+            ],
+        }
+        allocations, total = live_execution._allocate_sale_proceeds_to_lots(
+            fifo_result, gross_proceeds_usd=6.8, sell_fee_usd=0.0068,
+            sell_fee_known=True, disposed_qty=0.00015,
+        )
+        self.assertAlmostEqual(sum(x["gross_proceeds_usd"] for x in allocations), 6.8, places=8)
+        self.assertAlmostEqual(sum(x["sell_fee_usd"] for x in allocations), 0.0068, places=8)
+        self.assertAlmostEqual(sum(x["net_profit_usd"] for x in allocations), total, places=8)
+        self.assertAlmostEqual(total, 6.8 - 0.0068 - 6.5 - 0.065, places=8)
+        self.assertGreater(allocations[0]["net_profit_usd"], 0)
+        self.assertLess(allocations[1]["net_profit_usd"], 0)
+
     def test_legacy_aggregate_position_migrates_to_one_fifo_lot(self):
         position = {
             "qty": 0.0001, "cost": 4.75, "entry_fee_usd": 0.0048,
