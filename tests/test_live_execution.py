@@ -56,6 +56,7 @@ class FakeExchange:
             "filled": amount,
             "cost": amount * 50000.0,
             "average": 50000.0,
+            "fees": [{"cost": 0.05, "currency": "USD"}],
         }
 
 
@@ -140,6 +141,26 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertEqual(len(exchange.orders), 1)
         self.assertEqual(exchange.orders[0][2], "buy")
         self.assertLessEqual(exchange.orders[0][3] * 50000.0, 5.0 + 1e-8)
+
+    def test_buy_stores_fee_and_sell_calculates_net_realized_profit(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        self.write_state({"day": today, "day_start_equity": 100.0,
+                          "positions": {}, "pending_order": None})
+        exchange = FakeExchange(free_usd=100.0, free_btc=0.0, total_usd=100.0, total_btc=0.0)
+        live_execution.process_signal(exchange, "BTC/USD", "BUY", 50000.0)
+        bought = self.read_state()["positions"]["BTC/USD"]
+        self.assertAlmostEqual(bought["entry_fee_usd"], 0.05)
+        self.assertTrue(bought["entry_fee_known"])
+        exchange.free_btc = bought["qty"]
+        exchange.total_btc = bought["qty"]
+        exchange.free_usd = 95.0
+        exchange.total_usd = 95.0
+        live_execution.process_signal(exchange, "BTC/USD", "SELL", 50000.0)
+        closed = self.read_state()
+        self.assertAlmostEqual(closed["realized_pnl_usd"], -0.10, places=6)
+        self.assertAlmostEqual(closed["fees_paid_usd"], 0.10, places=6)
+        self.assertAlmostEqual(closed["closed_trades"][-1]["net_profit_usd"], -0.10, places=6)
+        self.assertTrue(closed["closed_trades"][-1]["fee_complete"])
 
     def test_daily_loss_limit_blocks_new_buys(self):
         today = datetime.now(timezone.utc).date().isoformat()
