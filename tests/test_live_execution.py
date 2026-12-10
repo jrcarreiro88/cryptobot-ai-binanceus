@@ -142,7 +142,7 @@ class LiveExecutionTests(unittest.TestCase):
         today = datetime.now(timezone.utc).date().isoformat()
         old_time = (datetime.now(timezone.utc) - __import__("datetime").timedelta(seconds=90)).isoformat()
         self.write_state({
-            "day": today, "day_start_equity": 100.0,
+            "day": today, "day_start_equity": 25.0,
             "positions": {"BTC/USD": {
                 "qty": 0.0001, "cost": 5.0, "entry_fee_usd": 0.05,
                 "entry_fee_known": True, "entry_price": 50000.0,
