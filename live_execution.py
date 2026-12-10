@@ -10,6 +10,7 @@ import json
 import logging
 import os
 from datetime import datetime, timezone
+from decimal import Decimal, ROUND_CEILING
 from pathlib import Path
 
 log = logging.getLogger("cryptobot.live")
@@ -22,6 +23,42 @@ HARD_DAILY_LOSS_LIMIT_USD = 10.00
 MIN_ESTIMATED_EXIT_FEE_RATE = 0.001
 SELL_FEE_SAFETY_MULTIPLIER = 1.25
 SELL_SLIPPAGE_BUFFER_RATE = 0.002
+
+
+def _amount_to_precision_ceil(exchange, symbol, amount, market):
+    """Round a required BUY quantity up to the exchange's valid amount step.
+
+    CCXT amount_to_precision normally truncates. That is safe for SELL sizing,
+    but can turn a minimum-notional dust top-up into an order below the
+    exchange minimum. This helper derives the step from CCXT market metadata
+    and still validates the formatted result returned by the exchange adapter.
+    """
+    precision = (market.get("precision") or {}).get("amount")
+    mode = getattr(exchange, "precisionMode", None)
+    requested = Decimal(str(amount))
+    if precision is None or mode not in (2, 3, 4):
+        return float(exchange.amount_to_precision(symbol, float(requested)))
+
+    if mode == 2:  # CCXT DECIMAL_PLACES
+        step = Decimal(1).scaleb(-int(precision))
+    elif mode == 4:  # CCXT TICK_SIZE
+        step = Decimal(str(precision))
+    else:  # CCXT SIGNIFICANT_DIGITS
+        digits = int(precision)
+        step = Decimal(1).scaleb(requested.adjusted() - digits + 1)
+
+    if step <= 0:
+        raise RuntimeError("Invalid Binance.US amount precision; refusing dust top-up.")
+
+    rounded = (requested / step).to_integral_value(rounding=ROUND_CEILING) * step
+    # Re-run CCXT formatting and make sure its truncation did not undo the
+    # upward rounding. A small bounded loop handles adapters with odd formats.
+    for _ in range(3):
+        formatted = Decimal(str(exchange.amount_to_precision(symbol, float(rounded))))
+        if formatted >= rounded:
+            return float(formatted)
+        rounded += step
+    raise RuntimeError("Could not represent a rounded-up Binance.US amount safely.")
 
 
 def _configured_cap(name, hard_cap):
@@ -770,7 +807,7 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
                 free_usd = float((balance.get("free") or {}).get("USD") or 0)
                 target_amount = max(min_amount * 1.05, (min_cost * 1.05) / price)
                 try:
-                    topup_amount = float(exchange.amount_to_precision(symbol, target_amount))
+                    topup_amount = _amount_to_precision_ceil(exchange, symbol, target_amount, market)
                 except Exception as exc:
                     log.warning("LIVE DUST TOP-UP blocked by quantity precision (%s); no order sent.", type(exc).__name__)
                     return
