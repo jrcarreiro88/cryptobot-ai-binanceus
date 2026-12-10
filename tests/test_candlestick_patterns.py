@@ -1,5 +1,5 @@
 import unittest
-from candlestick_patterns import detect_patterns
+from candlestick_patterns import detect_patterns, qualify_directional_patterns
 
 
 def candle(open_, high, low, close, volume=100.0):
@@ -67,6 +67,34 @@ class CandlestickPatternTests(unittest.TestCase):
         array = detect_patterns([candle(100, 105, 95, 100)])
         mapping = detect_patterns([{"open": 100, "high": 105, "low": 95, "close": 100}])
         self.assertEqual([x["name"] for x in array], [x["name"] for x in mapping])
+
+
+    def test_bullish_reversal_requires_prior_downtrend(self):
+        pattern = {"name": "morning_star", "bias": "bullish", "family": "three_candle_reversal", "context": "downtrend"}
+        self.assertEqual(qualify_directional_patterns([pattern])["bullish"], ["morning_star"])
+        pattern["context"] = "uptrend"
+        self.assertEqual(qualify_directional_patterns([pattern])["bullish"], [])
+
+    def test_bearish_reversal_requires_prior_uptrend(self):
+        pattern = {"name": "evening_star", "bias": "bearish", "family": "three_candle_reversal", "context": "uptrend"}
+        self.assertEqual(qualify_directional_patterns([pattern])["bearish"], ["evening_star"])
+        pattern["context"] = "downtrend"
+        self.assertEqual(qualify_directional_patterns([pattern])["bearish"], [])
+
+    def test_continuation_requires_same_prior_trend(self):
+        bull = {"name": "rising_three_methods", "bias": "bullish", "family": "five_candle_continuation", "context": "uptrend"}
+        bear = {"name": "falling_three_methods", "bias": "bearish", "family": "five_candle_continuation", "context": "downtrend"}
+        result = qualify_directional_patterns([bull, bear])
+        self.assertEqual(result["bullish"], ["rising_three_methods"])
+        self.assertEqual(result["bearish"], ["falling_three_methods"])
+
+    def test_indecision_and_context_dependent_patterns_do_not_vote(self):
+        rows = [
+            {"name": "doji", "bias": "neutral", "family": "indecision", "context": "downtrend"},
+            {"name": "dragonfly_doji", "bias": "context_dependent", "family": "indecision", "context": "downtrend"},
+            {"name": "advance_block", "bias": "bearish_warning", "family": "three_candle_reversal", "context": "uptrend"},
+        ]
+        self.assertEqual(qualify_directional_patterns(rows), {"bullish": [], "bearish": []})
 
 
 if __name__ == "__main__":
