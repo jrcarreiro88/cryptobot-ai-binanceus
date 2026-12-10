@@ -352,12 +352,19 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
     atr_value = ind.get("atr14")
     atr_ok = atr_value is not None and float(atr_value or 0) > 0
 
+    # More responsive BUY setup: keep positive MACD and a live ATR, but
+    # widen the usable RSI band and allow an early bullish reclaim above EMA9/20
+    # when the last completed candle confirms follow-through.
     buy_momentum = (histogram is not None and rsi_value is not None
-                    and float(histogram) > 0 and 45 <= float(rsi_value) <= 75)
+                    and float(histogram) > 0 and 40 <= float(rsi_value) <= 80)
     sell_momentum = (histogram is not None and rsi_value is not None
                      and float(histogram) < 0 and 25 <= float(rsi_value) <= 55)
-    buy_trigger = (close > 0 and ema9 is not None and ema20 is not None
-                   and float(ema9) > float(ema20) and close > float(ema20)
+    buy_trend_aligned = (ema9 is not None and ema20 is not None
+                         and float(ema9) > float(ema20) and close > float(ema20))
+    buy_early_reclaim = (ema9 is not None and ema20 is not None
+                         and close > float(ema20) and close > float(ema9)
+                         and frame.get("bullish_follow_through") is True)
+    buy_trigger = (close > 0 and (buy_trend_aligned or buy_early_reclaim)
                    and frame.get("bearish_follow_through") is not True)
     sell_trigger = (close > 0 and ema9 is not None and ema20 is not None
                     and float(ema9) < float(ema20) and close < float(ema20)
@@ -375,9 +382,11 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
     bullish_patterns = frame.get("bullish_patterns", [])
     bearish_patterns = frame.get("bearish_patterns", [])
 
-    if buy_momentum and buy_trigger and atr_ok and not one_minute_buy_veto and not buy_pattern_veto:
+    if buy_momentum and buy_trigger and atr_ok and not one_minute_buy_veto:
         signal, trend = "BUY", "bullish"
-        reason = "BUY 1m: MACD/RSI, EMA9/EMA20 e candle fechado alinhados; ATR 1m disponível."
+        setup = "continuação EMA9/EMA20" if buy_trend_aligned else "retomada antecipada acima das EMAs"
+        reason = ("BUY 1m: MACD positivo, RSI dentro da faixa ampliada, " + setup
+                  + " e ATR disponível; padrão isolado contrário não bloqueia o sinal.")
     elif sell_momentum and sell_trigger and atr_ok and not one_minute_sell_veto and not sell_pattern_veto:
         signal, trend = "SELL", "bearish"
         reason = "SELL 1m: MACD/RSI, EMA9/EMA20 e candle fechado alinhados; ATR 1m disponível."
