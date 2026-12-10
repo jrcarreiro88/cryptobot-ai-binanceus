@@ -338,7 +338,7 @@ def calculate_indicators(closed):
 
 
 def multi_timeframe_decision(results, require_1m_confirmation=False):
-    """Trend-following entry: 4h/1h regime, 15m momentum, 5m trigger and optional 1m confirmation."""
+    """BTC 1m is the primary trigger; 4h/1h trend and 15m momentum remain context filters."""
     required = ("4h", "1h", "15m", "5m")
     missing = [tf for tf in required if not results.get(tf)]
     if missing:
@@ -354,8 +354,8 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
     atr_ok = atr_value is not None and float(atr_value or 0) > 0
 
     # Spot-only system: BUY opens BTC; SELL only exits bot-owned BTC.
-    # 4h/1h define the regime, 15m confirms momentum, 5m triggers,
-    # and BTC 1m Pro confirms the exact entry direction when required.
+    # BTC 1m Pro is the primary trigger; 4h/1h regime and 15m momentum
+    # remain context filters, while 5m/15m opposing candles block entries.
     btc_1m_pro = (results.get("1m") or {}).get("btc_1m_pro")
     one_minute_buy_ok = (not require_1m_confirmation or
                          (btc_1m_pro is not None and btc_1m_pro.get("signal") == "BUY"))
@@ -382,12 +382,12 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
 
     if buy_regime and bullish_setup and buy_momentum and volume_ok and atr_ok and one_minute_buy_ok:
         signal, trend = "BUY", "bullish"
-        reason = ("BUY: tendência 1h alinhada com 4h, momentum 1h/15m confirmado, "
-                  "gatilho 5m, volume e ATR disponíveis; stop móvel por ATR ativo.")
+        reason = ("BUY: BTC 1m Pro confirmado, tendência 1h alinhada com 4h, momentum 15m, "
+                  "volume e ATR disponíveis; stop móvel por ATR ativo.")
     elif sell_regime and bearish_setup and sell_momentum and volume_ok and atr_ok and one_minute_sell_ok:
         signal, trend = "SELL", "bearish"
-        reason = ("SELL: tendência 1h alinhada com 4h, momentum 1h/15m confirmado, "
-                  "gatilho 5m, volume e ATR disponíveis.")
+        reason = ("SELL: BTC 1m Pro confirmado, tendência 1h alinhada com 4h, momentum 15m, "
+                  "volume e ATR disponíveis.")
     else:
         signal, trend = "WAIT", "mixed"
         blockers = []
@@ -396,9 +396,9 @@ def multi_timeframe_decision(results, require_1m_confirmation=False):
         if not bullish_setup and not bearish_setup:
             blockers.append("gatilho 5m ou confirmação 15m em conflito")
         if not buy_momentum and not sell_momentum:
-            blockers.append("momentum MACD/RSI 1h e 15m não confirmado")
+            blockers.append("momentum MACD/RSI 15m não confirmado")
         if not volume_ok:
-            blockers.append("volume não confirmado em 5m nem 15m")
+            blockers.append("volume não confirmado em 1m, 5m nem 15m")
         if not atr_ok:
             blockers.append("ATR 1h indisponível; entrada bloqueada sem proteção")
         if require_1m_confirmation:
