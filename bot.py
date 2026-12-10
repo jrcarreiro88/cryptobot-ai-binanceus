@@ -533,6 +533,21 @@ def analyze(candles):
         "resistance_zone": round(max(float(c[2]) for c in closed[-20:]), 8)
     }
 
+def should_process_closed_candle(state, symbol, candle_time):
+    """Return True only once for each newly closed candle per symbol."""
+    processed = state.get("last_processed_candles") or {}
+    previous = processed.get(symbol)
+    if previous is None and symbol == "BTC/USD":
+        previous = state.get("last_processed_candle_time", 0)
+    return int(candle_time) > int(previous or 0)
+
+
+def mark_closed_candle_processed(state, symbol, candle_time):
+    """Persistable per-symbol cursor; legacy BTC cursor is read-only fallback."""
+    processed = state.setdefault("last_processed_candles", {})
+    processed[symbol] = int(candle_time)
+
+
 def load_state():
     try:
         return json.loads(STATE_PATH.read_text())
@@ -711,18 +726,15 @@ def main():
                 one_minute = analyze(candles)
             except Exception as exc:
                 log.warning("%s 1m data error: %s", symbol, exc)
-                time.sleep(SCAN_SECONDS)
                 continue
             if not one_minute:
                 log.warning("%s 1m feed returned insufficient closed candles.", symbol)
-                time.sleep(SCAN_SECONDS)
                 continue
 
             # Analyze each newly closed 1m candle once. The forming candle is excluded by analyze().
             candle_time = int(one_minute["candle_time"])
             last_processed = int(state.get("last_processed_candle_time") or 0)
-            if candle_time <= last_processed:
-                time.sleep(SCAN_SECONDS)
+            if not should_process_closed_candle(state, symbol, candle_time):
                 continue
             if last_processed and candle_time > last_processed + 60:
                 missed = max(0, (candle_time - last_processed) // 60 - 1)
@@ -783,13 +795,15 @@ def main():
                         "No order sent. Worker remains active and will recheck authorization.",
                         signal_name, symbol
                     )
-                state["last_processed_candle_time"] = candle_time
+                mark_closed_candle_processed(state, symbol, candle_time)
                 save_state(state)
                 continue
             # Paper-only bookkeeping.
             pos = state["position"].get(symbol)
             if state["daily_pnl"] <= -DAILY_LOSS_LIMIT:
                 log.warning("Daily paper loss limit reached; no simulated entries today.")
+                mark_closed_candle_processed(state, symbol, candle_time)
+                save_state(state)
                 continue
             current_exposure = sum(float(p.get("cost", 0)) for p in state.get("position", {}).values())
             if (signal_name == "BUY" and not pos and state["balance"] >= MAX_POSITION
@@ -819,8 +833,8 @@ def main():
                               "entry_patterns": pos.get("entry_patterns", []),
                               "entry_reason": pos.get("entry_reason", ""),
                               "message": "Venda simulada de " + symbol})
-        state["last_processed_candle_time"] = candle_time
-        save_state(state)
+            mark_closed_candle_processed(state, symbol, candle_time)
+            save_state(state)
         time.sleep(SCAN_SECONDS)
 
 if __name__ == "__main__":
