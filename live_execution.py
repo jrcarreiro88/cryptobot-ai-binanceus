@@ -645,7 +645,7 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
                     "loss-making exits are permitted by this protective stop.",
                     price, stop_price, peak_price, atr_value
                 )
-    limits = market.get("limits") or {
+    limits = market.get("limits") or {}
     min_cost = float(((limits.get("cost") or {}).get("min")) or 1.0)
 
     if signal == "BUY":
