@@ -765,7 +765,7 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
             # One user-authorized, per-position top-up can make this bot-owned
             # lot tradable. The order itself must meet exchange minimums and
             # stay within the same USD 5 order / USD 25 exposure hard caps.
-            if os.getenv("DUST_TOPUP_ENABLED", "true").lower() == "true" and not position.get("dust_topup_attempted"):
+            if os.getenv("DUST_TOPUP_ENABLED", "false").lower() == "true" and not position.get("dust_topup_attempted"):
                 topup_cap = min(max_order, HARD_MAX_ORDER_USD)
                 free_usd = float((balance.get("free") or {}).get("USD") or 0)
                 target_amount = max(min_amount * 1.05, (min_cost * 1.05) / price)
