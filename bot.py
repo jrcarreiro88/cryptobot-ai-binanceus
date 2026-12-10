@@ -739,7 +739,7 @@ def main():
             if LIVE_TRADING:
                 if LIVE_TRADE_PERMISSION_OK:
                     try:
-                        live_execution.process_signal(exchange, symbol, signal_name, price)
+                        live_execution.process_signal(exchange, symbol, signal_name, price, atr=(results.get("1h") or {}).get("indicators", {}).get("atr14"))
                     except Exception as exc:
                         error_text = str(exc)
                         if "-2015" in error_text and "Invalid API-key, IP, or permissions for action" in error_text:
