@@ -116,8 +116,8 @@ class LiveExecutionTests(unittest.TestCase):
             "pending_order": None,
         })
         exchange = FakeExchange(free_usd=25.0, free_btc=0.0005, total_usd=25.0, total_btc=0.0005)
-        exchange.price = 51000.0
-        live_execution.process_signal(exchange, "BTC/USD", "SELL", 51000.0)
+        exchange.price = 50000.0
+        live_execution.process_signal(exchange, "BTC/USD", "SELL", 50000.0)
         self.assertEqual(len(exchange.orders), 1)
         self.assertLessEqual(exchange.orders[0][3] * exchange.price, 5.0 + 1e-8)
         self.assertIn("BTC/USD", self.read_state()["positions"])
