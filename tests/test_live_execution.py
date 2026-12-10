@@ -151,12 +151,33 @@ class LiveExecutionTests(unittest.TestCase):
             "pending_order": None
         })
         exchange = FakeExchange(free_usd=20.0, free_btc=0.0001, total_usd=20.0, total_btc=0.0001)
-        live_execution.process_signal(exchange, "BTC/USD", "BUY", 50000.0)
+        exchange.price = 49000.0
+        live_execution.process_signal(exchange, "BTC/USD", "BUY", 49000.0)
         self.assertEqual(len(exchange.orders), 1)
         position = self.read_state()["positions"]["BTC/USD"]
-        self.assertAlmostEqual(position["qty"], 0.0002, places=8)
-        self.assertAlmostEqual(position["cost"], 10.0, places=6)
+        self.assertAlmostEqual(position["qty"], 0.00020204, places=7)
+        self.assertAlmostEqual(position["cost"], 9.90, places=6)
+        self.assertLess(position["entry_price"], 50000.0)
         self.assertTrue(position["last_buy_at"])
+
+
+    def test_buy_refuses_to_average_up_above_position_entry(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        old_time = (datetime.now(timezone.utc) - __import__("datetime").timedelta(seconds=90)).isoformat()
+        self.write_state({
+            "day": today, "day_start_equity": 25.0,
+            "positions": {"BTC/USD": {
+                "qty": 0.0001, "cost": 5.0, "entry_fee_usd": 0.05,
+                "entry_fee_known": True, "entry_price": 50000.0,
+                "last_buy_at": old_time
+            }},
+            "pending_order": None
+        })
+        exchange = FakeExchange(free_usd=20.0, free_btc=0.0001, total_usd=20.0, total_btc=0.0001)
+        exchange.price = 50001.0
+        live_execution.process_signal(exchange, "BTC/USD", "BUY", 50001.0)
+        self.assertEqual(exchange.orders, [])
+        self.assertAlmostEqual(self.read_state()["positions"]["BTC/USD"]["qty"], 0.0001, places=8)
 
     def test_buy_scale_in_cooldown_blocks_repeated_buy(self):
         today = datetime.now(timezone.utc).date().isoformat()
