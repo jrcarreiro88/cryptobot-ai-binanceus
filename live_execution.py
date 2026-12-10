@@ -762,7 +762,79 @@ def process_signal(exchange, symbol, signal, reference_price, atr=None):
         amount_limits = (limits.get("amount") or {})
         min_amount = float(amount_limits.get("min") or 0.00001)
         if sellable_btc + 1e-12 < min_amount:
-            log.info("LIVE BLOCK SELL: bot-owned free BTC %.10f is below exchange minimum %.10f.", sellable_btc, min_amount)
+            # One user-authorized, per-position top-up can make this bot-owned
+            # lot tradable. The order itself must meet exchange minimums and
+            # stay within the same USD 5 order / USD 25 exposure hard caps.
+            if os.getenv("DUST_TOPUP_ENABLED", "true").lower() == "true" and not position.get("dust_topup_attempted"):
+                topup_cap = min(max_order, HARD_MAX_ORDER_USD)
+                free_usd = float((balance.get("free") or {}).get("USD") or 0)
+                target_amount = max(min_amount * 1.05, (min_cost * 1.05) / price)
+                try:
+                    topup_amount = float(exchange.amount_to_precision(symbol, target_amount))
+                except Exception as exc:
+                    log.warning("LIVE DUST TOP-UP blocked by quantity precision (%s); no order sent.", type(exc).__name__)
+                    return
+                topup_cost_estimate = topup_amount * price
+                if (topup_amount <= 0 or topup_amount + 1e-12 < min_amount
+                        or topup_cost_estimate + 1e-8 < min_cost
+                        or topup_cost_estimate > topup_cap + 1e-8
+                        or topup_cost_estimate > free_usd + 1e-8
+                        or exposure + topup_cost_estimate > max_exposure + 1e-8):
+                    log.warning(
+                        "LIVE DUST TOP-UP blocked by exchange minimum, available USD, order cap, or exposure cap; "
+                        "no order sent. estimate=%.4f free_usd=%.4f exposure=%.4f/%.2f.",
+                        topup_cost_estimate, free_usd, exposure, max_exposure
+                    )
+                    return
+
+                # Persist the one-attempt guard before sending. A rejection or
+                # ambiguous response must never cause an automatic repeat buy.
+                position["dust_topup_attempted"] = True
+                position["dust_topup_attempted_at"] = datetime.now(timezone.utc).isoformat()
+                state["pending_order"] = {
+                    "symbol": symbol, "side": "buy", "amount": topup_amount,
+                    "max_usd": topup_cap, "purpose": "authorized_dust_topup",
+                    "created_at": datetime.now(timezone.utc).isoformat()
+                }
+                _save(state)
+                order, order_id, filled, cost, fee_usd, fee_btc, fee_known = _submit_and_confirm(
+                    exchange, symbol, "buy", topup_amount, price
+                )
+                if cost > topup_cap + 1e-8:
+                    raise RuntimeError("Confirmed dust top-up BUY exceeded the USD 5 hard cap; pending order retained.")
+                if exposure + cost > max_exposure + 1e-8:
+                    raise RuntimeError("Confirmed dust top-up BUY exceeded the USD 25 exposure cap; pending order retained.")
+
+                net_qty = max(0.0, filled - fee_btc)
+                old_qty = max(0.0, float(position.get("qty") or 0))
+                old_cost = max(0.0, float(position.get("cost") or 0))
+                old_fee_known = bool(position.get("entry_fee_known")) and position.get("entry_fee_usd") is not None
+                old_fee = float(position.get("entry_fee_usd") or 0)
+                combined_qty = old_qty + net_qty
+                combined_cost = old_cost + cost
+                combined_fee_known = old_fee_known and fee_known
+                position.update({
+                    "qty": combined_qty,
+                    "cost": combined_cost,
+                    "entry_fee_usd": old_fee + fee_usd if combined_fee_known else None,
+                    "entry_fee_known": combined_fee_known,
+                    "entry_price": combined_cost / combined_qty if combined_qty > 0 else float(order.get("average") or price),
+                    "last_buy_at": datetime.now(timezone.utc).isoformat(),
+                    "dust_topup_order_id": order_id
+                })
+                if fee_known:
+                    state["fees_paid_usd"] = float(state.get("fees_paid_usd") or 0) + fee_usd
+                state["pending_order"] = None
+                _save(state)
+                log.warning(
+                    "LIVE DUST TOP-UP confirmed for bot-owned BTC only: added %.10f BTC, cost USD %.4f, "
+                    "fee %s, order_id=%s. Exit will be re-evaluated on the next scan.",
+                    net_qty, cost, f"{fee_usd:.4f}" if fee_known else "PENDING", order_id
+                )
+                return
+
+            log.info("LIVE BLOCK SELL: bot-owned free BTC %.10f is below exchange minimum %.10f; "
+                     "authorized top-up unavailable or already attempted.", sellable_btc, min_amount)
             return
         try:
             amount = float(exchange.amount_to_precision(symbol, sellable_btc))
