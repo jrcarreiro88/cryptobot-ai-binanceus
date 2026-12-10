@@ -89,7 +89,7 @@ class LiveExecutionTests(unittest.TestCase):
 
     def test_configured_order_cap_never_exceeds_hard_cap(self):
         with patch.dict(os.environ, {"MAX_POSITION_USD": "500"}):
-            self.assertEqual(live_execution._configured_cap("MAX_POSITION_USD", 10.0), 10.0)
+            self.assertEqual(live_execution._configured_cap("MAX_POSITION_USD", 5.0), 5.0)
 
     def test_permission_test_uses_non_executing_buy_from_usd(self):
         exchange = FakeExchange(free_usd=25.0, free_btc=0.0)
@@ -119,8 +119,8 @@ class LiveExecutionTests(unittest.TestCase):
         exchange.price = 52000.0
         live_execution.process_signal(exchange, "BTC/USD", "SELL", 52000.0)
         self.assertEqual(len(exchange.orders), 1)
-        self.assertLessEqual(exchange.orders[0][3] * exchange.price, 10.0 + 1e-8)
-        self.assertGreaterEqual(exchange.orders[0][3] * exchange.price, 9.99)
+        self.assertLessEqual(exchange.orders[0][3] * exchange.price, 5.0 + 1e-8)
+        self.assertGreaterEqual(exchange.orders[0][3] * exchange.price, 4.99)
         self.assertIn("BTC/USD", self.read_state()["positions"])
 
     def test_buy_consolidates_bot_owned_dust_without_losing_cost_basis(self):
@@ -154,8 +154,8 @@ class LiveExecutionTests(unittest.TestCase):
         live_execution.process_signal(exchange, "BTC/USD", "BUY", 50000.0)
         self.assertEqual(len(exchange.orders), 1)
         position = self.read_state()["positions"]["BTC/USD"]
-        self.assertAlmostEqual(position["qty"], 0.0003, places=8)
-        self.assertAlmostEqual(position["cost"], 15.0, places=6)
+        self.assertAlmostEqual(position["qty"], 0.0002, places=8)
+        self.assertAlmostEqual(position["cost"], 10.0, places=6)
         self.assertTrue(position["last_buy_at"])
 
     def test_buy_scale_in_cooldown_blocks_repeated_buy(self):
@@ -173,13 +173,13 @@ class LiveExecutionTests(unittest.TestCase):
         live_execution.process_signal(exchange, "BTC/USD", "BUY", 50000.0)
         self.assertEqual(exchange.orders, [])
 
-    def test_buy_respects_ten_dollar_order_cap(self):
+    def test_buy_respects_five_dollar_order_cap(self):
         self.write_state({"day": "", "day_start_equity": None, "positions": {}, "pending_order": None})
         exchange = FakeExchange(free_usd=100.0, free_btc=0.0, total_usd=100.0, total_btc=0.0)
         live_execution.process_signal(exchange, "BTC/USD", "BUY", 50000.0)
         self.assertEqual(len(exchange.orders), 1)
-        self.assertLessEqual(exchange.orders[0][3] * 50000.0, 10.0 + 1e-8)
-        self.assertGreaterEqual(exchange.orders[0][3] * 50000.0, 9.99)
+        self.assertLessEqual(exchange.orders[0][3] * 50000.0, 5.0 + 1e-8)
+        self.assertGreaterEqual(exchange.orders[0][3] * 50000.0, 4.99)
 
     def test_existing_bootstrap_state_reconciles_fee_without_selling_again(self):
         self.write_state({"day": "", "day_start_equity": None, "positions": {},
@@ -287,7 +287,7 @@ class LiveExecutionTests(unittest.TestCase):
         exchange.price = 50500.0
         live_execution.process_signal(exchange, "BTC/USD", "SELL", 50500.0)
         self.assertEqual(len(exchange.orders), 1)  # Below 2% net-profit target.
-        exchange.price = 52000.0
+        exchange.price = 53000.0
         # The take-profit must trigger even when the strategy signal is WAIT.
         live_execution.process_signal(exchange, "BTC/USD", "WAIT", 52000.0)
         closed = self.read_state()
@@ -297,6 +297,22 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertGreater(closed["closed_trades"][-1]["net_profit_usd"], 0)
         self.assertTrue(closed["closed_trades"][-1]["fee_complete"])
 
+
+    def test_partial_sell_is_blocked_when_it_would_leave_untradable_dust(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        self.write_state({
+            "day": today, "day_start_equity": 5.5,
+            "positions": {"BTC/USD": {
+                "qty": 0.00011, "cost": 5.50, "entry_fee_usd": 0.055,
+                "entry_fee_known": True, "entry_price": 50000.0
+            }},
+            "pending_order": None
+        })
+        exchange = FakeExchange(free_usd=0.0, free_btc=0.0001005,
+                                total_usd=0.0, total_btc=0.0001005)
+        live_execution.process_signal(exchange, "BTC/USD", "SELL", 50000.0)
+        self.assertEqual(exchange.orders, [])
+        self.assertAlmostEqual(self.read_state()["positions"]["BTC/USD"]["qty"], 0.00011)
 
     def test_atr_stop_allows_protective_exit_below_break_even(self):
         self.write_state({"day": "", "day_start_equity": None, "positions": {}, "pending_order": None})
