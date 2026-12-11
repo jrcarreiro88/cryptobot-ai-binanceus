@@ -2,21 +2,26 @@
 
 This repository contains a live-capable, spot-only BTC/USD day-trading worker for Binance.US. Railway runs `live_trader.py` from the Dockerfile. The older `daytrader.py` is retained as a legacy paper simulator and is **not** the production entry point.
 
-## Linked video strategy: 15-Minute Opening Range Reversal
+## Integrated strategy: Neo Wilder concepts for BTC/USD spot
 
-The linked video is attributed by a third-party strategy page to The Rumers and is described there as an XAUUSD opening-range reversal. I could not retrieve the YouTube player/transcript directly. The third-party page's prose describes a daily 50-SMA bias, a first-15-minute range of at least 25% of daily ATR(14), a 5-minute reversal close across the prior candle's high/low, a stop beyond the opening/sweep extreme, and a target at the other side of the opening range. That same page also displays a Pine snippet using EMA20/EMA50 and RSI, which conflicts with its prose description. Production follows the prose rules described above, not that conflicting sample snippet. The page is an independent third-party interpretation, not a verified statement from the video creator.
+The production worker now uses a rules-based, long-only adaptation of the Neo Wilder concepts. It reads only completed 5-minute, 15-minute and daily candles; incomplete candles are excluded before analysis.
 
-BTC/USD is a 24/7 spot market, not XAUUSD with a daily market opening. This implementation therefore makes the following explicit adaptation:
+The signal engine combines:
 
-- The BTC session opening anchor is 00:00 UTC. The first completed 15-minute BTC candle of each UTC day defines the opening range.
-- The opening-range high-to-low span must be at least 25% of the 14-day ATR calculated from completed daily candles.
-- The daily directional filter uses the latest completed daily close versus the 50-day simple moving average.
-- Entries are confirmed on completed 5-minute candles. A bullish reversal candle must close above the previous 5-minute candle's high and reclaim its prior candle body.
-- For a long spot entry, the stop is below the lower of the opening-range low and the post-open sweep low, with a 5-minute ATR buffer. The take-profit is the upper edge of the opening range.
-- A setup is ignored unless the projected reward/risk is at least 1:1.5. The bot allows at most one entry per UTC day and retains the independent daily USD loss stop.
-- Bearish signals are skipped because this Binance.US spot bot does not borrow or short BTC. No futures or leverage are used.
+- Daily directional bias: latest completed daily close above SMA50; bearish/neutral conditions do not open positions.
+- Market structure: non-repainting confirmed 15-minute swing highs/lows, higher-high/higher-low structure or a confirmed bullish break of structure (BOS).
+- Liquidity: a completed 15-minute wick below a confirmed swing low that closes back above it.
+- Volume Profile: an anchored 48-bin point-of-control (POC) estimate over the latest swing range.
+- VWAP: UTC-day anchored VWAP and volume-weighted one-standard-deviation bands.
+- Supply/demand and order blocks: a conservative candle-based approximation of the last bearish 15-minute candle before a bullish BOS.
+- Entry confirmation: a completed bullish 5-minute reversal that closes above the previous candle high and reclaims POC or VWAP.
 
-This is a BTC spot adaptation, not a claim of exact replication. The UTC day boundary is an engineering choice because Bitcoin has no exchange opening bell. The source description was written for XAUUSD, so its thresholds must be backtested and forward-tested on BTC/USD with actual spread, fees, slippage, and exchange minimums before live capital is exposed.
+At least 4 of 6 confluences, a confirmed 5-minute bullish reversal, and projected reward/risk of at least 1:1.5 are required before a BUY signal. The structural stop is placed below the recent confirmed structure/liquidity low with an ATR buffer; the target is the nearest confirmed swing high above entry, or a conservative 2R projection when no overhead swing high is mapped. Only one confirmed entry per UTC day is allowed by the current safety guard. All short-side concepts are filters only: this is BTC/USD spot, with no shorting, margin or leverage.
+
+Important methodology limits:
+- Standard Binance.US klines provide candle OHLCV, not full volume-at-each-price data. The POC is therefore an approximation that distributes each candle's reported volume across its price range; it is not the TradingView fixed-range trade-level Volume Profile.
+- Order blocks and demand zones are likewise mechanical candle-based approximations.
+- This is a systematic translation of strategy concepts, not a verbatim reproduction of every video or evidence of a profitable edge. Backtesting with fees/slippage and forward validation are required before using material live capital.
 
 ## Production mode and safety gates
 
@@ -31,7 +36,7 @@ Risk defaults (all configurable as Railway variables):
 - Maximum bot exposure: USD 20.
 - Daily realized-loss stop: USD 5; the pause resets at the next UTC day boundary.
 - Maximum estimated risk per trade: USD 0.50, further capped by the USD 10 order and USD 20 exposure limits.
-- 15-minute Opening Range Reversal: UTC opening range, daily SMA50 bias, daily ATR14 expansion filter, 5-minute reversal trigger, structural stop, opening-range target, minimum 1:1.5 reward/risk, and at most one entry per UTC day.
+- Neo Wilder BTC/USD setup: daily SMA50 bias, confirmed market structure/BOS, liquidity sweep, candle-estimated Volume Profile POC, UTC VWAP bands, approximate demand/order-block retest, 5-minute reversal confirmation, minimum 1:1.5 reward/risk, and at most one confirmed entry per UTC day.
 - A market buy uses `quoteOrderQty`; after fill reconciliation, the worker places a Binance.US OCO sell with an exchange-hosted take-profit limit and stop-market leg.
 - If OCO protection cannot be confirmed, the worker attempts an emergency market exit and pauses. If order submission has an ambiguous network outcome, it reconciles by client order ID and does not blindly retry a buy.
 - One bot position at a time. Existing open BTCUSD orders/OCOs block new entries to avoid conflicting with manual orders.
@@ -56,7 +61,7 @@ Set these on the service (not in Git):
 - `BINANCEUS_SYMBOL=BTCUSD`
 - `DB_PATH=/data/live_daytrader.sqlite3`
 
-When the API credentials become available, the worker verifies account trading permission, market availability, exchange filters and a non-executing test order before each live entry. No first trade is guaranteed: the signal rules must be satisfied and the USD balance must meet the exchange minimum.
+The REST client signs system-generated HMAC API keys using the percent-encoded request payload before HMAC-SHA256 (the Binance.US requirement introduced in the 2026 spot API upgrade). It checks the current exchangeInfo Spot/quoteOrderQty flags and permissionSets, reads account-specific MAX_ASSET filters through /api/v3/myFilters at startup, verifies account trading permission and market availability, and submits a non-executing test order before each live entry. Self-generated Ed25519/RSA API keys are not supported by this worker; use a system-generated HMAC Exchange API key. No first trade is guaranteed: the signal rules must be satisfied and the USD balance must meet the exchange minimum.
 
 ## Local verification
 
