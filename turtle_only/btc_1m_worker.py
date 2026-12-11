@@ -24,7 +24,8 @@ def _limits():
         "max_daily_loss": min(10.0, max(0.0, float(os.getenv("TURTLE_MAX_DAILY_LOSS_USD", "10")))),
         "fee_rate": max(0.0, float(os.getenv("TURTLE_FEE_RATE", "0.001"))),
         "adx_min": max(0.0, float(os.getenv("BTC_1M_ADX_MIN", "22"))),
-        "volume_factor": max(0.0, float(os.getenv("BTC_1M_VOLUME_FACTOR", "1.2"))),\n        "net_take_profit": max(0.0, float(os.getenv("BTC_1M_NET_TAKE_PROFIT", "0.02"))),
+        "volume_factor": max(0.0, float(os.getenv("BTC_1M_VOLUME_FACTOR", "1.2"))),
+        "net_take_profit": max(0.0, float(os.getenv("BTC_1M_NET_TAKE_PROFIT", "0.02"))),
     }
 
 
