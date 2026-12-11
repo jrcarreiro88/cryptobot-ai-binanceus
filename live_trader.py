@@ -628,6 +628,20 @@ def set_setup_state(con: sqlite3.Connection, message: str) -> None:
     add_event(con, "SETUP_REQUIRED", {"message": message})
 
 
+def validate_account_trading_permission(account: dict[str, Any]) -> None:
+    """Validate account trading availability without confusing it with API-key withdrawal scope.
+
+    Binance.US /api/v3/account returns canWithdraw as an account capability flag.
+    It does not report whether this API key has the Withdrawals permission enabled.
+    This worker never calls wallet/withdrawal endpoints; actual trade permission is
+    verified by canTrade and by the signed test-order endpoint before each entry.
+    """
+    if account.get("canTrade") is False:
+        raise RuntimeError(
+            "A Binance.US indica canTrade=false. Ative somente a permissão de Spot Trading da API."
+        )
+
+
 def main() -> None:
     if os.getenv("BOT_MODE", "live").lower() != "live":
         raise RuntimeError("Este serviço foi configurado exclusivamente para BOT_MODE=live.")
@@ -669,10 +683,7 @@ def main() -> None:
     rules = api.exchange_info()
     api.rules = rules
     account = api.account()
-    if account.get("canTrade") is False:
-        raise RuntimeError("A Binance.US indica canTrade=false. Ative somente a permissão de Spot Trading da API.")
-    if account.get("canWithdraw") is True:
-        raise RuntimeError("A chave/API informa canWithdraw=true. Desative a permissão de saques na Binance.US antes de ligar o robô.")
+    validate_account_trading_permission(account)
 
     # Binance.US now publishes symbol permission requirements in permissionSets.
     # Check them against account permissions when the account payload includes them.
