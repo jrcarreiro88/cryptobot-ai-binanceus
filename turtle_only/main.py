@@ -1,4 +1,4 @@
-"""Standalone Turtle-only worker entrypoint.
+"""Standalone BTC 1M Pro worker entrypoint.
 
 The isolated release intentionally runs paper mode only. Live mode remains
 fail-closed until exchange balance reconciliation, fill accounting and native
@@ -14,7 +14,7 @@ from pathlib import Path
 
 import ccxt
 
-import turtle_exchange_filters
+import btc_1m_worker
 import turtle_trading
 
 LOG = logging.getLogger("turtle-only")
@@ -122,63 +122,8 @@ def _utc_day():
 
 
 def run_once(exchange):
-    now_ms = exchange.milliseconds()
-    candles = exchange.fetch_ohlcv(SYMBOL, timeframe="1d", limit=100)
-    completed = [row for row in candles if int(row[0]) + 86_400_000 <= now_ms]
-    forming = [row for row in candles if int(row[0]) + 86_400_000 > now_ms]
-    if len(completed) < 56:
-        LOG.warning("Aguardando 56 candles diários fechados; recebidos=%d", len(completed))
-        return
-    ticker = exchange.fetch_ticker(SYMBOL)
-    price = float(ticker.get("last") or 0)
-    if price <= 0:
-        raise RuntimeError("Ticker BTC/USD inválido.")
-    market = exchange.market(SYMBOL)
-    rules = turtle_exchange_filters.extract_market_rules(market)
-    if rules["tick_size"] <= 0 or rules["min_notional"] <= 0:
-        raise RuntimeError("Filtros públicos de mercado incompletos; ciclo bloqueado.")
-
-    state = _load_state()
-    position = state.get("position")
-    cash = float(state.get("cash_usd", 0))
-    equity = cash + (float(position.get("qty", 0)) * price if position else 0.0)
-
-    day = _utc_day()
-    guard = state.get("daily_guard")
-    if not isinstance(guard, dict) or guard.get("day") != day:
-        guard = {"day": day, "start_equity_usd": equity, "halted": False}
-    start_equity = float(guard["start_equity_usd"])
-    daily_pnl = equity - start_equity
-    if MAX_DAILY_LOSS_USD > 0 and daily_pnl <= -MAX_DAILY_LOSS_USD:
-        guard["halted"] = True
-        guard["halt_reason"] = "MAX_DAILY_LOSS"
-    state["daily_guard"] = guard
-
-    # When the daily loss breaker trips, keep evaluating risk-reducing exits,
-    # but set the buy budget to zero so no new entry or add-on can be opened.
-    allowed_order_budget = 0.0 if guard.get("halted") else MAX_ORDER_USD
-    next_state, intents = turtle_trading.on_price(
-        completed, state, price, equity,
-        max_order_usd=allowed_order_budget,
-        max_exposure_usd=MAX_EXPOSURE_USD,
-        risk_fraction=RISK_FRACTION,
-        fee_rate=FEE_RATE,
-        min_notional_usd=float(rules["min_notional"]),
-        max_units=4,
-        tick_size=float(rules["tick_size"]),
-        bar_open=float(forming[-1][1]) if forming else None,
-    )
-    next_state["last_daily_candle"] = int(completed[-1][0])
-    next_state["daily_guard"] = guard
-    _save_state(next_state)
-    for intent in intents:
-        LOG.info("TURTLE_PAPER %s", json.dumps(intent, sort_keys=True))
-    LOG.info(
-        "Ciclo concluído | preço=%.2f | equity_paper=%.2f | caixa=%.2f | "
-        "PnL_dia=%.2f | limite_dia=%.2f | trava=%s | posição=%s",
-        price, equity, cash, daily_pnl, MAX_DAILY_LOSS_USD,
-        bool(guard.get("halted")), bool(next_state.get("position"))
-    )
+    """Run the BTC 1M Pro strategy in paper mode only."""
+    btc_1m_worker.run_once(exchange)
 
 
 def main():
@@ -196,7 +141,7 @@ def main():
         raise RuntimeError("BTC/USD não está disponível no catálogo Spot Binance.US.")
     private_status = check_private_api()
     LOG.info(
-        "Turtle-only iniciado em PAPER | capital=%.2f | ordem_max=%.2f | "
+        "BTC 1M Pro iniciado em PAPER | capital=%.2f | ordem_max=%.2f | "
         "exposição_max=%.2f | perda_diária_max=%.2f | LIVE bloqueado | private_api=%s",
         STARTING_CASH, MAX_ORDER_USD, MAX_EXPOSURE_USD, MAX_DAILY_LOSS_USD,
         private_status
