@@ -60,7 +60,21 @@ def _utc_day():
 def run_once(exchange):
     limits = _limits()
     now_ms = exchange.milliseconds()
-    raw = exchange.fetch_ohlcv(SYMBOL, timeframe="1m", limit=500)
+    recent = exchange.fetch_ohlcv(SYMBOL, timeframe="1m", limit=500)
+    utc_day_start = now_ms - (now_ms % 86_400_000)
+    day_rows = exchange.fetch_ohlcv(SYMBOL, timeframe="1m", since=utc_day_start, limit=1000)
+    if not day_rows:
+        raise RuntimeError("Could not retrieve complete UTC-day candles for VWAP; cycle halted.")
+    # Binance.US caps kline pages at 1,000 rows. Fetch the remainder of a long
+    # UTC day so VWAP is not calculated from only the latest 8-16 hours.
+    if len(day_rows) == 1000 and int(day_rows[-1][0]) + 60_000 < now_ms:
+        remainder = exchange.fetch_ohlcv(
+            SYMBOL, timeframe="1m", since=int(day_rows[-1][0]) + 60_000, limit=1000
+        )
+        day_rows = day_rows + (remainder or [])
+    combined = {int(row[0]): row for row in recent if int(row[0]) < utc_day_start}
+    combined.update({int(row[0]): row for row in day_rows})
+    raw = [combined[key] for key in sorted(combined)]
     closed = [row for row in raw if int(row[0]) + 60_000 <= now_ms]
     if len(closed) < 250:
         LOG.info("BTC_1M_PRO_WAIT closed_1m_candles=%d required=250", len(closed))
