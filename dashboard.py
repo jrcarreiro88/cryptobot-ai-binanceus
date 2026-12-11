@@ -176,7 +176,9 @@ def dashboard_snapshot(con, exchange=None, live_mode=False):
         if state.get("setup_required"):
             safety.append("Aguardando credenciais Binance.US; nenhuma ordem será enviada")
         else:
-            safety.append("Robô pausado" if state.get("halted") else "Robô habilitado para live trade")
+            safety.append("Robô pausado" if state.get("halted") else "Serviço LIVE conectado")
+        if os.getenv("LIVE_STRATEGY_ENABLED", "false").lower() not in ("true", "1", "yes", "on"):
+            safety.append("Ordens reais bloqueadas até validação histórica da nova estratégia")
         if state.get("halt_reason"):
             safety.append("Motivo da pausa: " + str(state.get("halt_reason"))[:180])
         if pos:
