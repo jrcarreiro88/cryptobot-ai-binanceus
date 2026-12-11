@@ -2,20 +2,21 @@
 
 This repository contains a live-capable, spot-only BTC/USD day-trading worker for Binance.US. Railway runs `live_trader.py` from the Dockerfile. The older `daytrader.py` is retained as a legacy paper simulator and is **not** the production entry point.
 
-## Linked video strategy: Fair Pricing adaptation
+## Linked video strategy: 15-Minute Opening Range Reversal
 
-The requested video describes a NASDAQ futures strategy, not a crypto spot strategy. Production now uses a clearly labelled BTC/USD spot adaptation in `fair_pricing_strategy.py`, not a claim of exact futures replication:
+The linked video is attributed by a third-party strategy page to The Rumers and is described there as an XAUUSD opening-range reversal. I could not retrieve the YouTube player/transcript directly. The third-party page's prose describes a daily 50-SMA bias, a first-15-minute range of at least 25% of daily ATR(14), a 5-minute reversal close across the prior candle's high/low, a stop beyond the opening/sweep extreme, and a target at the other side of the opening range. That same page also displays a Pine snippet using EMA20/EMA50 and RSI, which conflicts with its prose description. Production follows the prose rules described above, not that conflicting sample snippet. The page is an independent third-party interpretation, not a verified statement from the video creator.
 
-- Entries are evaluated from completed **1-minute** candles; 5-minute context is also loaded. The reversion bias compares the prior 6-hour and 12-hour price moves and looks for the inverse direction.
-- Fair price is the latest active session open. The bot checks the first 90 minutes of three configured windows: New York 09:30 ET, New York PM 14:00 ET, and an Asia proxy at 19:00 ET. The video does not specify the Asia clock time; 19:00 ET is an explicit operational assumption.
-- The first five minutes can produce at most one opening-continuation trade per session when the first candle breaks prior structure and aligns with the inverse 6–12h bias.
-- Reversion entries require a 1-minute bullish displacement or bullish break of structure below fair price. The target captures 80% of the remaining distance to fair price, and the stop is placed below recent structure. Entries must offer at least 1:1.5 reward/risk.
-- Spot trading is long-only. Signals that would require the video's short-futures leg are skipped; the bot does not borrow or short BTC.
-- After three consecutive realized losses in one session, the bot pauses entries until the next configured session. A separate daily USD loss limit also remains active.
-- The video's expected-news and unexpected-news fair-price adjustments are not automated because no trusted economic-news/calendar feed is configured.
+BTC/USD is a 24/7 spot market, not XAUUSD with a daily market opening. This implementation therefore makes the following explicit adaptation:
 
-The video's 25/38 NQ points are not copied as BTC dollar points. Contract sizing and prop-firm account rules in the interview do not apply directly to a BTC/USD spot wallet. Backtest and forward-test the BTC adaptation with fees, spread, slippage and the account's actual minimum order size before relying on it.
+- The BTC session opening anchor is 00:00 UTC. The first completed 15-minute BTC candle of each UTC day defines the opening range.
+- The opening-range high-to-low span must be at least 25% of the 14-day ATR calculated from completed daily candles.
+- The daily directional filter uses the latest completed daily close versus the 50-day simple moving average.
+- Entries are confirmed on completed 5-minute candles. A bullish reversal candle must close above the previous 5-minute candle's high and reclaim its prior candle body.
+- For a long spot entry, the stop is below the lower of the opening-range low and the post-open sweep low, with a 5-minute ATR buffer. The take-profit is the upper edge of the opening range.
+- A setup is ignored unless the projected reward/risk is at least 1:1.5. The bot allows at most one entry per UTC day and retains the independent daily USD loss stop.
+- Bearish signals are skipped because this Binance.US spot bot does not borrow or short BTC. No futures or leverage are used.
 
+This is a BTC spot adaptation, not a claim of exact replication. The UTC day boundary is an engineering choice because Bitcoin has no exchange opening bell. The source description was written for XAUUSD, so its thresholds must be backtested and forward-tested on BTC/USD with actual spread, fees, slippage, and exchange minimums before live capital is exposed.
 
 ## Production mode and safety gates
 
@@ -30,7 +31,7 @@ Risk defaults (all configurable as Railway variables):
 - Maximum bot exposure: USD 20.
 - Daily realized-loss stop: USD 5; the pause resets at the next UTC day boundary.
 - Maximum estimated risk per trade: USD 0.50, further capped by the USD 10 order and USD 20 exposure limits.
-- 1-minute Fair Pricing entries, inverse 6-hour/12-hour bias, 90-minute session windows, fair-price reversion targets, displacement/break-of-structure triggers, and a three-consecutive-loss session stop.
+- 15-minute Opening Range Reversal: UTC opening range, daily SMA50 bias, daily ATR14 expansion filter, 5-minute reversal trigger, structural stop, opening-range target, minimum 1:1.5 reward/risk, and at most one entry per UTC day.
 - A market buy uses `quoteOrderQty`; after fill reconciliation, the worker places a Binance.US OCO sell with an exchange-hosted take-profit limit and stop-market leg.
 - If OCO protection cannot be confirmed, the worker attempts an emergency market exit and pauses. If order submission has an ambiguous network outcome, it reconciles by client order ID and does not blindly retry a buy.
 - One bot position at a time. Existing open BTCUSD orders/OCOs block new entries to avoid conflicting with manual orders.
