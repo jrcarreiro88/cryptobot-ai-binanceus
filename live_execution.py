@@ -370,7 +370,7 @@ class BinanceUSLive:
                 state["halted"] = True
                 self._save(state)
                 raise LiveExecutionError("Não foi possível encerrar a parte não preenchida da compra.") from exc
-        if status not in ("FILLED", "PARTIALLY_FILLED", "EXPIRED", "CANCELED"):
+        if status not in ("FILLED", "EXPIRED", "CANCELED", "REJECTED"):
             state = self._state()
             state["halted"] = True
             self._save(state)
@@ -487,7 +487,7 @@ class BinanceUSLive:
                     state["halted"] = True
                     self._save(state)
                     raise LiveExecutionError("Não foi possível cancelar/reconciliar compra parcial após reinício.") from exc
-            if _status(order) in ("FILLED", "PARTIALLY_FILLED", "EXPIRED", "CANCELED"):
+            if _status(order) in ("FILLED", "EXPIRED", "CANCELED", "REJECTED"):
                 return self._adopt_entry(order, intent)
             state = self._state()
             state["halted"] = True
