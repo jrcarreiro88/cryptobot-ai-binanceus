@@ -157,7 +157,7 @@ def run_once(exchange):
         signal["signal"] == "SELL"
         or price >= net_take_profit_price(position, limits["fee_rate"], limits["net_take_profit"])
     ):
-        exit_reason = "BTC_1M_PRO_SELL_SIGNAL" if signal["signal"] == "SELL" else "NET_TAKE_PROFIT"
+        exit_reason = "COMBINED_STRATEGY_SELL_SIGNAL" if signal["signal"] == "SELL" else "NET_TAKE_PROFIT"
         checked = turtle_exchange_filters.validate_market_order(
             qty, price, market, account_filters=[]
         )
@@ -189,9 +189,9 @@ def run_once(exchange):
     equity_after = float(state["cash_usd"]) + qty_after * price
     LOG.info(
         "BTC_1M_PRO_PAPER action=%s signal=%s price=%.2f equity=%.2f cash=%.2f "
-        "exposure=%.2f daily_pnl=%.2f daily_halt=%s adx=%.2f rsi9=%.2f volume_ok=%s",
+        "exposure=%.2f daily_pnl=%.2f daily_halt=%s adx=%.2f rsi9=%.2f volume_ok=%s reason=%s",
         action, signal["signal"], price, equity_after, state["cash_usd"],
         qty_after * price, equity_after - float(guard["start_equity_usd"]),
         bool(guard.get("halted")), signal["adx"], signal["rsi9"],
-        signal["volume"] > signal["volume_sma20"] * limits["volume_factor"],
+        signal["volume"] > signal["volume_sma20"] * limits["volume_factor"], signal["reason"],
     )
