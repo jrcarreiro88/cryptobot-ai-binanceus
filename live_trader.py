@@ -22,7 +22,7 @@ from urllib.parse import urlencode
 
 import requests
 from dashboard import start_dashboard
-from daytrader_strategy import analyze
+from fair_pricing_strategy import analyze
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper(),
                     format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -35,8 +35,8 @@ POLL_SECONDS = max(10, int(os.getenv("POLL_SECONDS", "30")))
 MAX_ORDER_USD = Decimal(os.getenv("MAX_ORDER_USD", "10"))
 MAX_EXPOSURE_USD = Decimal(os.getenv("MAX_EXPOSURE_USD", "20"))
 MAX_DAILY_LOSS_USD = Decimal(os.getenv("MAX_DAILY_LOSS_USD", "5"))
-TARGET_PERCENT = Decimal(os.getenv("TARGET_PERCENT", "0.02"))
-ATR_STOP_MULTIPLE = Decimal(os.getenv("ATR_STOP_MULTIPLE", "1.5"))
+MAX_RISK_PER_TRADE_USD = Decimal(os.getenv("MAX_RISK_PER_TRADE_USD", "0.50"))
+MAX_CONSECUTIVE_SESSION_LOSSES = 3
 RECV_WINDOW = 5000
 
 stop_event = Event()
@@ -343,9 +343,10 @@ def attach_protection(api: BinanceUS, con: sqlite3.Connection,
         return
 
     entry_price = summary["average"]
-    atr_value = Decimal(str(pending["atr14"]))
-    target = ceil_to_step(entry_price * (Decimal("1") + TARGET_PERCENT), rules["tick_size"])
-    stop = floor_to_step(entry_price - ATR_STOP_MULTIPLE * atr_value, rules["tick_size"])
+    risk_distance = Decimal(str(pending["risk_distance"]))
+    reward_distance = Decimal(str(pending["reward_distance"]))
+    target = ceil_to_step(entry_price + reward_distance, rules["tick_size"])
+    stop = floor_to_step(entry_price - risk_distance, rules["tick_size"])
     last_price = api.ticker_price()
 
     if stop <= 0 or stop >= last_price or target <= last_price:
@@ -399,6 +400,9 @@ def attach_protection(api: BinanceUS, con: sqlite3.Connection,
         "oco_client_id": oco_id,
         "oco_order_ids": [int(x["orderId"]) for x in orders],
         "stop": float(stop), "target": float(target),
+        "fair_price": float(pending.get("fair_price", 0)),
+        "session_id": pending.get("session_id", ""),
+        "setup_type": pending.get("setup_type", ""),
         "opened_at": utc_now().isoformat(), "protection": "CONFIRMED",
         "protection_status": str(oco.get("listOrderStatus", "EXECUTING")),
     }
@@ -469,11 +473,26 @@ def reconcile_position(api: BinanceUS, con: sqlite3.Connection,
                 return
 
     state["daily_pnl"] = float(Decimal(str(state.get("daily_pnl", 0))) + pnl)
+    closed_session_id = str(position.get("session_id", ""))
+    if closed_session_id:
+        if state.get("session_id") != closed_session_id:
+            state["session_id"] = closed_session_id
+            state["session_losses"] = 0
+        if pnl < 0:
+            state["session_losses"] = int(state.get("session_losses", 0)) + 1
+        else:
+            state["session_losses"] = 0
+        if int(state.get("session_losses", 0)) >= MAX_CONSECUTIVE_SESSION_LOSSES:
+            state["session_halted_id"] = closed_session_id
+            state["halted"] = True
+            state["halt_reason"] = "Três perdas consecutivas nesta sessão; novas entradas pausadas até a próxima sessão."
     state["position"] = None
     add_event(con, "LIVE_SELL", {
         "price": float(sold["quote"] / sold["qty"]), "qty": float(sold["qty"]),
         "quote": float(sold["quote"]), "net_pnl": float(pnl),
         "reason": "OCO exit", "oco_list_id": position["oco_list_id"],
+        "session_id": closed_session_id,
+        "consecutive_session_losses": int(state.get("session_losses", 0)),
     })
     if Decimal(str(state["daily_pnl"])) <= -MAX_DAILY_LOSS_USD:
         state["halted"] = True
@@ -492,6 +511,18 @@ def recover_pending(api: BinanceUS, con: sqlite3.Connection,
 def maybe_enter(api: BinanceUS, con: sqlite3.Connection,
                 state: dict[str, Any], rules: dict[str, Any],
                 signal_data: dict[str, Any], bar: int) -> None:
+    session_id = str(signal_data.get("session_id", ""))
+    if not session_id:
+        return
+    if state.get("session_id") != session_id and not state.get("position") and not state.get("pending_entry"):
+        state["session_id"] = session_id
+        state["session_losses"] = 0
+        if state.get("session_halted_id") != session_id and str(state.get("halt_reason", "")).startswith("Três perdas consecutivas"):
+            state["halted"] = False
+            state["halt_reason"] = ""
+        save_state(con, state)
+    if state.get("session_halted_id") == session_id:
+        return
     if state.get("position") or state.get("pending_entry") or state.get("halted"):
         return
     if Decimal(str(state.get("daily_pnl", 0))) <= -MAX_DAILY_LOSS_USD:
@@ -516,7 +547,17 @@ def maybe_enter(api: BinanceUS, con: sqlite3.Connection,
         save_state(con, state)
         return
     free_usd = api.free_balance(account, "USD")
-    budget = min(MAX_ORDER_USD, MAX_EXPOSURE_USD, free_usd * Decimal("0.995"))
+    entry_reference = Decimal(str(signal_data["entry_price"]))
+    stop_reference = Decimal(str(signal_data["stop_price"]))
+    stop_distance = entry_reference - stop_reference
+    if entry_reference <= 0 or stop_distance <= 0:
+        state["last_bar"] = bar
+        state["last_signal"] = "BUY_BLOCKED_INVALID_RISK"
+        save_state(con, state)
+        return
+    risk_fraction = stop_distance / entry_reference
+    risk_sized_notional = MAX_RISK_PER_TRADE_USD / risk_fraction
+    budget = min(MAX_ORDER_USD, MAX_EXPOSURE_USD, risk_sized_notional, free_usd * Decimal("0.995"))
     if budget < rules["min_notional"] or budget <= 0:
         state["last_bar"] = bar
         state["last_signal"] = "BUY_BLOCKED_INSUFFICIENT_USD"
@@ -537,6 +578,11 @@ def maybe_enter(api: BinanceUS, con: sqlite3.Connection,
     pending = {
         "buy_client_id": buy_id, "oco_client_id": "coco-" + uuid.uuid4().hex[:20],
         "quote_budget": float(budget), "atr14": float(signal_data["atr14"]),
+        "risk_distance": float(signal_data["risk_distance"]),
+        "reward_distance": float(signal_data["reward_distance"]),
+        "fair_price": float(signal_data["fair_price"]),
+        "session_id": session_id,
+        "setup_type": str(signal_data["setup_type"]),
         "signal_bar": bar, "created_at": utc_now().isoformat(),
     }
     state["pending_entry"] = pending
@@ -649,19 +695,21 @@ def main() -> None:
                 elif state.get("position"):
                     reconcile_position(api, con, state)
                 elif not state.get("halted"):
+                    candles1 = api.klines("1m", 800)
                     candles5 = api.klines("5m", 120)
-                    candles15 = api.klines("15m", 120)
-                    closed5, closed15 = candles5[:-1], candles15[:-1]
-                    if len(closed5) >= 60 and len(closed15) >= 60:
-                        analysis = analyze(closed5, closed15)
-                        bar = int(closed5[-1][0])
+                    closed1, closed5 = candles1[:-1], candles5[:-1]
+                    if len(closed1) >= 722 and len(closed5) >= 60:
+                        analysis = analyze(closed1, closed5)
+                        bar = int(closed1[-1][0])
                         state["last_signal"] = analysis.get("signal", "HOLD")
                         if analysis.get("signal") != "BUY":
                             state["last_bar"] = max(int(state.get("last_bar", 0)), bar)
                         add_event(con, "ANALYSIS", {
-                            "signal": analysis.get("signal"), "price": analysis.get("price"),
-                            "reason": analysis.get("reason"), "rsi14": analysis.get("rsi14"),
-                            "atr14": analysis.get("atr14"), "macd_hist": analysis.get("macd_hist"),
+                            "signal": analysis.get("signal"), "price": analysis.get("entry_price"),
+                            "reason": analysis.get("reason"), "setup_type": analysis.get("setup_type"),
+                            "fair_price": analysis.get("fair_price"), "bias": analysis.get("bias"),
+                            "session_id": analysis.get("session_id"),
+                            "reward_risk": analysis.get("reward_risk"),
                         })
                         save_state(con, state)
                         maybe_enter(api, con, state, rules, analysis, bar)
