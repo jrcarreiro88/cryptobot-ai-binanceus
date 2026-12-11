@@ -1,4 +1,5 @@
 import os
+import math
 
 
 def env_bool(name: str, default: bool) -> bool:
@@ -16,6 +17,9 @@ def env_bool(name: str, default: bool) -> bool:
 SYMBOL = os.getenv("SYMBOL", "BTC/USD")
 TIMEFRAME = "1d"
 POLL_SECONDS = int(os.getenv("POLL_SECONDS", "30"))
+S1_LONG_TRIGGER_USD = float(os.getenv("S1_LONG_TRIGGER_USD", "45539"))
+if not math.isfinite(S1_LONG_TRIGGER_USD) or S1_LONG_TRIGGER_USD <= 0:
+    raise ValueError("S1_LONG_TRIGGER_USD must be positive and finite")
 DRY_RUN = env_bool("DRY_RUN", True)
 API_KEY = os.getenv("BINANCEUS_API_KEY", "")
 API_SECRET = os.getenv("BINANCEUS_API_SECRET", "")
