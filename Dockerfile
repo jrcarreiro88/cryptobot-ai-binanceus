@@ -9,5 +9,6 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
+RUN python -m unittest discover -s tests -v
 RUN useradd --create-home --uid 10001 bot && mkdir -p /data && chown -R bot:bot /app /data
 CMD ["sh", "-c", "chown -R bot:bot /data && exec su -s /bin/sh bot -c 'exec python live_trader.py'"]
