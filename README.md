@@ -8,7 +8,7 @@ The sole active worker is a conservative BTC/USD day trader. It reads completed 
 - Hard-coded maximum simulated position exposure: USD 20.
 - Simulated wallet starts at USD 20 and persists in SQLite.
 - BTC/USD only; no leverage, no withdrawals, no shorting.
-- Simulated stop: 1.5 ATR; simulated target: 2% gross price move. Fills are modeled at closed-candle prices and are not exchange executions.
+- Simulated stop: 1.5 ATR; target: 2.5% gross, reserving estimated round-trip fees and 0.15% slippage per side to target approximately 2% net in the model. Exits use completed-candle OHLC and assume the stop first if both levels are touched. Fills are simulated, not exchange executions.
 - Daily simulated loss stop: USD 5.
 - SQLite audit/events persist at `/data/daytrader.sqlite3`.
 - Exchange/network outages can interrupt scanning; 24/7 uptime is not guaranteed.
