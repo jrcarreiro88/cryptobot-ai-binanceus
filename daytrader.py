@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import ccxt
 from daytrader_strategy import analyze
+from dashboard import start_dashboard
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log=logging.getLogger("btc-daytrader")
@@ -41,6 +42,8 @@ def main():
     if SYMBOL not in exchange.markets:
         raise RuntimeError("BTC/USD indisponível no mercado Binance.US desta conta/região.")
     con=db()
+    dashboard=start_dashboard(con,exchange)
+    log.info("Read-only dashboard listening on port %s",os.getenv("PORT","8080"))
     log.info("BTC DAYTRADER online | paper_only=true | symbol=%s | order_cap=$%.2f | exposure_cap=$%.2f | db=%s",SYMBOL,ORDER_CAP,EXPOSURE_CAP,DB)
     while running:
         try:
@@ -101,6 +104,7 @@ def main():
         except Exception:
             log.exception("Cycle failed; no live order path exists.")
         time.sleep(POLL)
+    dashboard.shutdown()
     con.close()
 
 if __name__=="__main__":
