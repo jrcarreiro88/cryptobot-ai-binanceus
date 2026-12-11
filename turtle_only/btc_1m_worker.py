@@ -8,7 +8,11 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 
-import btc_1m_strategy
+try:
+    import btc_1m_strategy
+except ModuleNotFoundError:
+    from turtle_only import btc_1m_strategy
+
 import turtle_exchange_filters
 
 LOG = logging.getLogger("btc-1m-pro")
