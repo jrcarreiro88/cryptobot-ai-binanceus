@@ -28,3 +28,5 @@ FEE_BUFFER = float(os.getenv("FEE_BUFFER", "0.003"))
 MIN_QUOTE_RESERVE = float(os.getenv("MIN_QUOTE_RESERVE", "1"))
 ALLOW_EMPTY_STATE = env_bool("ALLOW_EMPTY_STATE", False)
 VERIFY_ACCOUNT_READS = env_bool("VERIFY_ACCOUNT_READS", False)
+
+DAILY_LOSS_LIMIT_USD = float(os.getenv("DAILY_LOSS_LIMIT_USD", "10"))
