@@ -274,6 +274,18 @@ class BinanceUSLive:
                 self._event("BUY_UNKNOWN", {"clientOrderId": client_id, "error": str(exc)})
                 raise LiveExecutionError("Estado da compra desconhecido; robô travado para evitar duplicidade.") from exc
         status = _status(order)
+        if status in ("NEW", "PARTIALLY_FILLED"):
+            try:
+                self._private("privateDeleteOrder", {
+                    "symbol": RAW_SYMBOL, "origClientOrderId": client_id
+                })
+                order = self._query_order_by_client_id(client_id)
+                status = _status(order)
+            except Exception as exc:
+                state = self._state()
+                state["halted"] = True
+                self._save(state)
+                raise LiveExecutionError("Não foi possível encerrar a parte não preenchida da compra.") from exc
         if status not in ("FILLED", "PARTIALLY_FILLED", "EXPIRED", "CANCELED"):
             state = self._state()
             state["halted"] = True
