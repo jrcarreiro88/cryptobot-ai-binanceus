@@ -293,6 +293,8 @@ class TurtleBotSafetyTests(unittest.TestCase):
         bot.state = {"lots": [lot], "campaign_pnl": 0.0, "campaign_system": 1,
                      "units_added": 1, "pending_order": None}
         bot.store = MagicMock()
+        bot.exchange = MagicMock()
+        bot.exchange.amount_to_precision.return_value = "0.00010"
         bot.cancel_protective_stops = MagicMock()
         bot.place_market = MagicMock(return_value={"id": "sell-1"})
         bot.confirmed_fill = MagicMock(return_value=(0.00004, 50000.0))
