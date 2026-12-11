@@ -37,6 +37,18 @@ class TurtleBotSafetyTests(unittest.TestCase):
         self.assertTrue(45539.01 >= 45539.01)
         self.assertFalse(45539.00 >= 45539.01)
 
+    def test_market_minimums_include_binance_market_filters(self):
+        bot = object.__new__(TurtleBot)
+        bot.market = {
+            "limits": {"cost": {"min": 0.0}, "amount": {"min": 0.00001}},
+            "info": {"filters": [
+                {"filterType": "MIN_NOTIONAL", "minNotional": "5", "applyToMarket": True},
+                {"filterType": "MARKET_LOT_SIZE", "minQty": "0.00002"}
+            ]}
+        }
+        self.assertEqual(bot.min_order_cost(), 5.0)
+        self.assertEqual(bot.min_order_amount(), 0.00002)
+
     def test_live_order_preflight_uses_only_test_endpoint(self):
         from unittest.mock import MagicMock, patch
         bot = object.__new__(TurtleBot)
