@@ -1,6 +1,10 @@
+import hashlib
+import hmac
 import unittest
 from decimal import Decimal
-from live_trader import floor_to_step, ceil_to_step
+from unittest.mock import Mock, patch
+
+from live_trader import BinanceUS, floor_to_step, ceil_to_step
 
 class DecimalRuleTests(unittest.TestCase):
     def test_floor_quantity_to_exchange_step(self):
@@ -15,6 +19,65 @@ class DecimalRuleTests(unittest.TestCase):
     def test_invalid_step_rejected(self):
         with self.assertRaises(ValueError):
             floor_to_step(Decimal("1"), Decimal("0"))
+
+class BinanceRequestCompatibilityTests(unittest.TestCase):
+    def test_signed_post_uses_the_exact_percent_encoded_payload_for_hmac(self):
+        api = BinanceUS("test-api-key", "test-secret")
+        response = Mock()
+        response.ok = True
+        response.json.return_value = {"status": "ok"}
+        api.session.request = Mock(return_value=response)
+
+        with patch("live_trader.time.time", return_value=1700000000):
+            result = api._request(
+                "POST", "/api/v3/order",
+                {"symbol": "BTC USD", "newClientOrderId": "bot+test"},
+                signed=True,
+            )
+
+        self.assertEqual(result, {"status": "ok"})
+        args, kwargs = api.session.request.call_args
+        self.assertEqual(args[0], "POST")
+        body = kwargs["data"]
+        payload, signature = body.rsplit("&signature=", 1)
+        expected = hmac.new(b"test-secret", payload.encode(), hashlib.sha256).hexdigest()
+        self.assertEqual(signature, expected)
+        self.assertIn("symbol=BTC+USD", payload)
+        self.assertIn("newClientOrderId=bot%2Btest", payload)
+        self.assertEqual(kwargs["headers"]["Content-Type"], "application/x-www-form-urlencoded")
+
+    def test_exchange_info_reads_current_permission_sets_and_market_buy_flags(self):
+        api = BinanceUS("key", "secret")
+        api._request = Mock(return_value={
+            "symbols": [{
+                "symbol": "BTCUSD", "baseAsset": "BTC", "quoteAsset": "USD",
+                "status": "TRADING", "isSpotTradingAllowed": True,
+                "quoteOrderQtyMarketAllowed": True,
+                "permissionSets": [["SPOT"], ["TRD_GRP_004"]],
+                "filters": [
+                    {"filterType": "PRICE_FILTER", "tickSize": "0.01"},
+                    {"filterType": "LOT_SIZE", "stepSize": "0.00001", "minQty": "0.00001"},
+                    {"filterType": "NOTIONAL", "minNotional": "1"},
+                ],
+            }]
+        })
+        rules = api.exchange_info()
+        self.assertEqual(rules["permission_sets"], [["SPOT"], ["TRD_GRP_004"]])
+        self.assertEqual(rules["min_notional"], Decimal("1"))
+        self.assertEqual(rules["step_size"], Decimal("0.00001"))
+
+    def test_wrong_market_pair_is_rejected(self):
+        api = BinanceUS("key", "secret")
+        api._request = Mock(return_value={
+            "symbols": [{
+                "symbol": "BTCUSDT", "baseAsset": "BTC", "quoteAsset": "USDT",
+                "status": "TRADING", "isSpotTradingAllowed": True,
+                "quoteOrderQtyMarketAllowed": True, "filters": [],
+            }]
+        })
+        with self.assertRaisesRegex(RuntimeError, "Par inesperado"):
+            api.exchange_info()
+
 
 if __name__ == "__main__":
     unittest.main()
