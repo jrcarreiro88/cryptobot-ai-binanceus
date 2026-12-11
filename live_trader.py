@@ -706,6 +706,8 @@ def main() -> None:
 
     was_setup_required = bool(state.get("setup_required"))
     state["setup_required"] = False
+    # Reaching this point means signed Binance.US startup checks passed; clear stale setup errors.
+    state["last_error"] = ""
     if was_setup_required and not state.get("position") and not state.get("pending_entry"):
         state["halted"] = False
         state["halt_reason"] = ""
@@ -774,7 +776,7 @@ def main() -> None:
                         })
                         save_state(con, state)
                         log.info("ANALYSIS_RESULT | signal=%s | price=%s | reason=%s | confluence=%s | trading_date=%s",
-                                 analysis.get("signal"), analysis.get("entry_price"),
+                                 analysis.get("signal"), analysis.get("entry_price", closed5[-1][4]),
                                  analysis.get("reason"), analysis.get("confluence_score"),
                                  analysis.get("trading_date"))
                         maybe_enter(api, con, state, rules, analysis, bar)
