@@ -370,6 +370,23 @@ class TurtleBot:
         stop = lot.get("protective_stop") or {}
         return stop.get("order_id"), stop.get("client_order_id")
 
+    def preflight_protective_stop(self, lot):
+        """Test the exact planned stop before a live entry; never submit a live order here."""
+        if config.DRY_RUN:
+            return
+        qty = self.amount_precision(float(lot["qty"]))
+        stop_price = float(self.exchange.price_to_precision(config.SYMBOL, float(lot["stop_price"])))
+        last = float(self.exchange.fetch_ticker(config.SYMBOL)["last"])
+        if qty <= 0 or stop_price <= 0 or stop_price >= last:
+            raise RuntimeError("Planned protective stop quantity/price is invalid or not below market")
+        test_id = ("turtle-prestop-" + uuid.uuid4().hex[:10])[:32]
+        self.exchange.create_order(
+            config.SYMBOL, "STOP_LOSS", "sell", qty, None,
+            self._stop_params({"qty": qty, "stop_price": stop_price}, test_id, test=True)
+        )
+        log.info("Planned STOP_LOSS preflight accepted | qty=%.8f | stop=$%.2f",
+                 qty, stop_price)
+
     def ensure_protective_stop(self, lot):
         """Validate a Binance.US STOP_LOSS order, then place and persist the live stop."""
         if config.DRY_RUN:
@@ -488,6 +505,12 @@ class TurtleBot:
         qty = sum(float(x["qty"]) for x in lots)
         if qty <= 0:
             return
+        if not config.DRY_RUN:
+            # Check the exact exit quantity while the existing exchange stops
+            # are still active. A failed test must not create an unprotected gap.
+            test_id = ("turtle-exittest-" + uuid.uuid4().hex[:10])[:32]
+            self.exchange.create_order(config.SYMBOL, "market", "sell", self.amount_precision(qty), None,
+                                       {"newClientOrderId": test_id, "test": True})
         self.cancel_protective_stops(lots)
         order = self.place_market("sell", qty, tag)
         filled, avg = self.confirmed_fill(order, qty)
@@ -692,6 +715,9 @@ class TurtleBot:
             log.info("Signal skipped: below exchange minimum (qty=%s, notional=$%.4f)", qty, qty * price)
             return
 
+        # Test the planned 2N protection for this exact size before buying.
+        # The actual filled size/average is tested again before the live stop is sent.
+        self.preflight_protective_stop({"qty": qty, "stop_price": price - 2.0 * n})
         order = self.place_market("buy", qty, f"s{system}u{unit_index}")
         filled, avg = self.confirmed_fill(order, qty)
         self._apply_paper_fill("buy", filled, avg)
