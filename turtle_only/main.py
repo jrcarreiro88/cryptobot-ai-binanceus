@@ -17,7 +17,7 @@ import ccxt
 import btc_1m_worker
 import turtle_trading
 
-LOG = logging.getLogger("turtle-only")
+LOG = logging.getLogger("btc-1m-pro")
 SYMBOL = "BTC/USD"
 STATE_PATH = Path(os.getenv("TURTLE_STATE_PATH", "/data/turtle_only_state.json"))
 STARTING_CASH = min(25.0, max(0.0, float(os.getenv("TURTLE_STARTING_CASH_USD", "25"))))
@@ -150,7 +150,7 @@ def main():
         try:
             run_once(exchange)
         except Exception:
-            LOG.exception("Falha no ciclo Turtle; nenhuma ordem real foi enviada.")
+            LOG.exception("Falha no ciclo BTC 1M Pro; nenhuma ordem real foi enviada.")
         for _ in range(POLL_SECONDS):
             if STOP:
                 break
