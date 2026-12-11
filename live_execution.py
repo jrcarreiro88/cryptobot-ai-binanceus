@@ -189,8 +189,8 @@ class BinanceUSLive:
             "executedQty": order.get("executedQty"), "status": _status(order)
         })
         usd_after, _ = self._balances()
-        if usd_after + 1e-8 < quote_usd:
-            raise LiveExecutionError("Conversão executada, mas saldo USD ainda não cobre a compra.")
+        if usd_after + 1e-8 < min_cost:
+            raise LiveExecutionError("Conversão executada, mas saldo USD não cobre o notional mínimo.")
 
     def preflight(self, quote_usd):
         """Validate account, funding, market depth, and test endpoints."""
