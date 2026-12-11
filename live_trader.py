@@ -593,6 +593,8 @@ def maybe_enter(api: BinanceUS, con: sqlite3.Connection,
         budget = min(budget, asset_limits["USD"])
     if asset_limits.get("BTC") is not None:
         budget = min(budget, asset_limits["BTC"] * entry_reference)
+    if rules.get("market_max_notional") is not None:
+        budget = min(budget, rules["market_max_notional"])
     if budget < rules["min_notional"] or budget <= 0:
         state["last_bar"] = bar
         state["last_signal"] = "BUY_BLOCKED_INSUFFICIENT_USD"
@@ -792,6 +794,10 @@ def main() -> None:
                         ))
                         bar = int(closed5[-1][0])
                         state["last_signal"] = analysis.get("signal", "HOLD")
+                        state["strategy_diagnostics"] = analysis.get("diagnostics", {})
+                        state["strategy_reason"] = analysis.get("reason", "")
+                        state["confluence_score"] = analysis.get("confluence_score")
+                        state["required_confluences"] = analysis.get("required_confluences")
                         if analysis.get("signal") != "BUY":
                             state["last_bar"] = max(int(state.get("last_bar", 0)), bar)
                         add_event(con, "ANALYSIS", {
