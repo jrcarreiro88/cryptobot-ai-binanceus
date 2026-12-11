@@ -14,6 +14,7 @@ class FakeBinanceUS:
         self.fail_oco = fail_oco
         self.order = None
         self.oco_params = None
+        self.oco_id = 76
         self.trade_rows = {}
         self.deleted = False
         self.oco = {
@@ -98,7 +99,8 @@ class FakeBinanceUS:
         self.oco_params = params
         if self.fail_oco:
             raise RuntimeError("simulated OCO rejection")
-        self.oco = {"orderListId": 77, "listOrderStatus": "EXECUTING",
+        self.oco_id += 1
+        self.oco = {"orderListId": self.oco_id, "listOrderStatus": "EXECUTING",
                     "orders": [{"orderId": 801}, {"orderId": 802}],
                     "orderReports": [{"orderId": 801, "status": "NEW"},
                                      {"orderId": 802, "status": "NEW"}]}
