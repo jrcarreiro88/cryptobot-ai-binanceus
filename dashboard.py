@@ -35,7 +35,7 @@ input{width:100%;background:#0b1324;border:1px solid var(--line);border-radius:9
 @media(max-width:470px){main{padding:17px 12px 40px}.grid{gap:8px}.card{padding:13px}.v{font-size:20px}.pos{grid-template-columns:1fr 1fr}}
 </style></head><body>
 <div class="login" id="login"><div class="loginbox"><h2>Acesso ao painel</h2><p class="muted">Digite o token privado do painel. Ele não será salvo no navegador.</p><input id="token" type="password" autocomplete="off" placeholder="Token de acesso"><button id="enter">Entrar</button><p class="small" id="loginerr"></p></div></div>
-<main><div class="top"><div><h1>BTC Day Trader</h1><div class="sub">Painel de operações · Binance.US · BTC/USD</div></div><div><div class="status"><span class="dot"></span><span id="connection">Conectando…</span></div><div class="small" id="updated">—</div></div></div>
+<main><div class="top"><div><h1>BTC Day Trader</h1><div class="sub">Painel de operações · Opening Range Reversal · Binance.US · BTC/USD</div></div><div><div class="status"><span class="dot"></span><span id="connection">Conectando…</span></div><div class="small" id="updated">—</div></div></div>
 <div class="grid">
 <div class="card"><div class="k">Preço BTC/USD</div><div class="v" id="price">—</div><div class="small">Cotação pública</div></div>
 <div class="card"><div class="k">Modo do robô</div><div class="v" id="mode">—</div><div class="small" id="runtime">—</div></div>
