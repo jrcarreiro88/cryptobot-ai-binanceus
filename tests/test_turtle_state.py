@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from state import StateStore
 
+
 class StateStoreTests(unittest.TestCase):
     def test_live_mode_refuses_missing_state(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -23,9 +24,19 @@ class StateStoreTests(unittest.TestCase):
             path = os.path.join(directory, "state.sqlite3")
             store = StateStore(path)
             state = store.load()
-            state["skip_next_s1"] = True
+            state["last_s1_breakout_winner"] = True
+            state["paper_usd"] = 900.0
             store.save(state)
-            self.assertTrue(store.load()["skip_next_s1"])
+            self.assertTrue(store.load()["last_s1_breakout_winner"])
+            self.assertEqual(store.load()["paper_usd"], 900.0)
+
+    def test_new_state_has_persistent_paper_wallet_and_filter(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = StateStore(os.path.join(directory, "state.sqlite3")).load()
+            self.assertEqual(state["paper_usd"], 1000.0)
+            self.assertEqual(state["paper_btc"], 0.0)
+            self.assertEqual(state["s1_filter_version"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

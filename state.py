@@ -3,6 +3,7 @@ import os
 import sqlite3
 from contextlib import contextmanager
 
+
 class StateStore:
     def __init__(self, path: str, allow_initialize: bool = True):
         existed = os.path.exists(path)
@@ -30,7 +31,11 @@ class StateStore:
                 "lots": [], "last_signal_day": None, "skip_next_s1": False,
                 "last_closed_trade_pnl": None, "campaign_pnl": 0.0,
                 "campaign_system": None, "units_added": 0, "pending_order": None,
-                "halted": False, "last_processed_bar": None, "last_order_ids": []
+                "halted": False, "last_processed_bar": None, "last_order_ids": [],
+                "paper_usd": 1000.0, "paper_btc": 0.0,
+                "s1_filter_version": 0, "s1_virtual_signal": None,
+                "last_s1_breakout_winner": None, "last_s1_signal_day": None,
+                "last_s2_signal_day": None,
             }),))
 
     @contextmanager

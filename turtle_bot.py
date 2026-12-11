@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 import ccxt
 
 import config
+from s1_filter import advance_s1_signal, new_s1_signal, rebuild_s1_filter_state
 from state import StateStore
 from strategy import breakout_levels
 
@@ -16,12 +17,15 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 log = logging.getLogger("turtle-btc")
 STOP = False
 
+
 def stop_handler(*_):
     global STOP
     STOP = True
 
+
 signal.signal(signal.SIGTERM, stop_handler)
 signal.signal(signal.SIGINT, stop_handler)
+
 
 class TurtleBot:
     """Long-only Turtle worker. All decisions use completed UTC daily candles."""
@@ -31,6 +35,12 @@ class TurtleBot:
             raise ValueError("MAX_UNITS must be between 1 and 4")
         if config.MAX_ORDER_USD <= 0 or config.MAX_POSITION_USD <= 0:
             raise ValueError("Order and position caps must be positive")
+        if not 0 < config.RISK_PER_UNIT <= 0.01:
+            raise ValueError("RISK_PER_UNIT must be positive and no greater than 1%")
+        if not 0 <= config.FEE_BUFFER < 0.05:
+            raise ValueError("FEE_BUFFER must be between 0 and 5%")
+        if config.POLL_SECONDS < 5:
+            raise ValueError("POLL_SECONDS must be at least 5 seconds")
         if (not config.DRY_RUN or config.VERIFY_ACCOUNT_READS) and (not config.API_KEY or not config.API_SECRET):
             raise RuntimeError("Account verification/live mode requires Binance.US API key and secret")
         self.exchange = ccxt.binanceus({
@@ -62,25 +72,73 @@ class TurtleBot:
             log.info("Binance.US private account read verified | USD_free=%s | BTC_free=%s",
                      (account.get("USD") or {}).get("free", 0),
                      (account.get("BTC") or {}).get("free", 0))
+        if config.DRY_RUN:
+            # One-time migration from the earlier fixed-$1,000 paper wallet.
+            if "paper_usd" not in self.state:
+                inventory = sum(float(x["qty"]) for x in self.state.get("lots", []))
+                invested = sum(float(x["qty"]) * float(x["entry_price"]) for x in self.state.get("lots", []))
+                self.state["paper_usd"] = max(0.0, 1000.0 - invested * (1.0 + config.FEE_BUFFER))
+                self.state["paper_btc"] = inventory
+            self.state.setdefault("paper_btc", sum(float(x["qty"]) for x in self.state.get("lots", [])))
+            self.store.save(self.state)
         log.info("Turtle BTC initialized | symbol=%s | dry_run=%s | per_order_cap=$%.2f | position_cap=$%.2f",
                  config.SYMBOL, config.DRY_RUN, config.MAX_ORDER_USD, config.MAX_POSITION_USD)
 
     def candles(self):
-        bars = self.exchange.fetch_ohlcv(config.SYMBOL, timeframe="1d", limit=80)
+        # One year+ of history permits reconstructing the original S1 skip filter
+        # after a first deployment or state migration. Binance.US supports 1,000 bars.
+        bars = self.exchange.fetch_ohlcv(config.SYMBOL, timeframe="1d", limit=1000)
         now_ms = self.exchange.milliseconds()
         closed = [b for b in bars if int(b[0]) + 86_400_000 <= now_ms]
         if len(closed) < 56:
             raise RuntimeError(f"Need 56 completed daily candles; received {len(closed)}")
         return closed
 
+    def price_tick(self):
+        filters = ((self.market or {}).get("info") or {}).get("filters") or []
+        for item in filters:
+            if item.get("filterType") == "PRICE_FILTER":
+                tick = float(item.get("tickSize") or 0)
+                if tick > 0:
+                    return tick
+        precision = ((self.market or {}).get("precision") or {}).get("price")
+        if isinstance(precision, (int, float)) and precision > 0:
+            return float(precision) if isinstance(precision, float) and precision < 1 else 10.0 ** (-int(precision))
+        raise RuntimeError("Unable to determine BTC/USD price tick size")
+
     def balances(self):
-        # Paper trading must use its own virtual wallet, never the live account balance.
-        # VERIFY_ACCOUNT_READS is only for the separate startup connectivity check.
+        # Paper-wallet funds are persisted and reconciled against every simulated fill.
         if config.DRY_RUN:
-            return {"USD": 1000.0, "BTC": 0.0}
+            return {
+                "USD": max(0.0, float(self.state.get("paper_usd", 1000.0))),
+                "BTC": max(0.0, float(self.state.get("paper_btc", 0.0))),
+            }
         b = self.exchange.fetch_balance()
         return {"USD": float((b.get("USD") or {}).get("free", 0)),
                 "BTC": float((b.get("BTC") or {}).get("free", 0))}
+
+    def _apply_paper_fill(self, side, filled, average):
+        if not config.DRY_RUN:
+            return
+        usd = float(self.state.get("paper_usd", 1000.0))
+        btc = float(self.state.get("paper_btc", 0.0))
+        gross = filled * average
+        fee = gross * config.FEE_BUFFER
+        if side == "buy":
+            total = gross + fee
+            if total > usd + 1e-8:
+                raise RuntimeError("Paper wallet does not have enough USD for the simulated fill")
+            usd -= total
+            btc += filled
+        elif side == "sell":
+            if filled > btc + 1e-8:
+                raise RuntimeError("Paper wallet does not have enough BTC for the simulated sell")
+            btc = max(0.0, btc - filled)
+            usd += gross - fee
+        else:
+            raise ValueError("Unsupported paper fill side")
+        self.state["paper_usd"] = usd
+        self.state["paper_btc"] = btc
 
     def equity_usd(self, price):
         b = self.balances()
@@ -101,6 +159,7 @@ class TurtleBot:
             raise RuntimeError("Calculated order quantity rounds to zero")
         client_id = ("turtle" + tag + uuid.uuid4().hex[:16])[:32]
         if config.DRY_RUN:
+            # Hard safety boundary: no exchange.create_order call in paper mode.
             price = float(self.exchange.fetch_ticker(config.SYMBOL)["last"])
             log.warning("DRY RUN: %s %.8f %s approx $%.2f", side, qty, config.SYMBOL, qty * price)
             return {"id": "dry-" + client_id, "average": price, "filled": qty}
@@ -152,12 +211,14 @@ class TurtleBot:
             self.store.save(self.state)
             raise RuntimeError("Exchange reported a fill larger than requested; manual reconciliation required")
         return filled, average
+
     def close_lots(self, lots, tag, price):
         qty = sum(float(x["qty"]) for x in lots)
         if qty <= 0:
             return
         order = self.place_market("sell", qty, tag)
         filled, avg = self.confirmed_fill(order, qty)
+        self._apply_paper_fill("sell", filled, avg)
         ratio = min(1.0, filled / qty)
         pnl = 0.0
         for lot in lots:
@@ -168,8 +229,6 @@ class TurtleBot:
         self.state["campaign_pnl"] = float(self.state.get("campaign_pnl", 0.0)) + pnl
         if not self.state["lots"]:
             campaign_pnl = float(self.state.get("campaign_pnl", 0.0))
-            if self.state.get("campaign_system") == 1:
-                self.state["skip_next_s1"] = campaign_pnl > 0
             self.state["last_closed_trade_pnl"] = campaign_pnl
             self.state["campaign_pnl"] = 0.0
             self.state["campaign_system"] = None
@@ -184,15 +243,37 @@ class TurtleBot:
         price = float(self.exchange.fetch_ticker(config.SYMBOL)["last"])
         if not math.isfinite(price) or price <= 0 or levels["n"] <= 0:
             raise RuntimeError("Invalid ticker or ATR value")
-        n = levels["n"]
-        today = datetime.fromtimestamp(candles[-1][0] / 1000, tz=timezone.utc).date().isoformat()
-        if self.state.get("last_processed_bar") != today:
-            self.state["last_processed_bar"] = today
-            self.store.save(self.state)
+        tick = self.price_tick()
+        now_ms = self.exchange.milliseconds()
+        today = datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc).date().isoformat()
+        latest_closed_day = datetime.fromtimestamp(candles[-1][0] / 1000, tz=timezone.utc).date().isoformat()
 
+        # Migrate old state and rebuild the exact prior S1 breakout result once.
+        if int(self.state.get("s1_filter_version", 0)) != 1:
+            rebuilt = rebuild_s1_filter_state(candles, tick)
+            self.state.update(rebuilt)
+            log.info("S1 filter migrated | prior_winner=%s | active_virtual_signal=%s | last_signal_day=%s",
+                     self.state.get("last_s1_breakout_winner"),
+                     bool(self.state.get("s1_virtual_signal")),
+                     self.state.get("last_s1_signal_day"))
+
+        # A breakout is evaluated even when it was skipped; this is essential to
+        # the original rule because the skipped signal becomes the next reference.
+        virtual = self.state.get("s1_virtual_signal")
+        if virtual:
+            virtual, result = advance_s1_signal(virtual, candles, price, levels["s1_exit"], levels["s1_exit_high"])
+            self.state["s1_virtual_signal"] = virtual
+            if result is not None:
+                self.state["last_s1_breakout_winner"] = bool(result)
+                log.info("S1 previous breakout resolved | winner=%s", bool(result))
+
+        if self.state.get("last_processed_bar") != latest_closed_day:
+            self.state["last_processed_bar"] = latest_closed_day
+
+        self.store.save(self.state)
         log.info(
             "Cycle OK | symbol=%s | timeframe=1d | completed_candles=%d | latest_closed_utc=%s | price=$%.2f | S1_entry=$%.2f | S2_entry=$%.2f | dry_run=%s",
-            config.SYMBOL, len(candles), today, price, levels["s1_entry"],
+            config.SYMBOL, len(candles), latest_closed_day, price, levels["s1_entry"],
             levels["s2_entry"], config.DRY_RUN
         )
 
@@ -202,7 +283,6 @@ class TurtleBot:
             if price <= max(exits):
                 self.close_lots(lots, "channel-exit", price)
                 return
-            # Each 0.5N add raises the stop for every unit; all units exit together.
             campaign_stop = max(float(x["stop_price"]) for x in lots)
             if price <= campaign_stop:
                 self.close_lots(lots, "2N-stop", price)
@@ -214,15 +294,43 @@ class TurtleBot:
         if self.bot_notional(price) >= config.MAX_POSITION_USD:
             return
 
-        skip_s1 = bool(self.state.get("skip_next_s1"))
-        s1_trigger = price >= levels["s1_entry"] and not skip_s1
-        s2_trigger = price >= levels["s2_entry"]
+        system = None
+        s1_trigger_price = float(self.exchange.price_to_precision(config.SYMBOL, levels["s1_entry"] + tick))
+        s2_trigger_price = float(self.exchange.price_to_precision(config.SYMBOL, levels["s2_entry"] + tick))
+        s1_long_trigger = price >= s1_trigger_price
+        s1_short_trigger_price = float(self.exchange.price_to_precision(config.SYMBOL, levels["s1_short_entry"] - tick)) if "s1_short_entry" in levels else None
+        s2_trigger = price >= s2_trigger_price
+
         if not lots:
-            if s1_trigger:
-                system = 1
-            elif s2_trigger:
+            # Only one S1 signal per UTC day; an active virtual signal prevents
+            # repeat entries from the same breakout while it is unresolved.
+            can_start_s1 = (
+                (s1_long_trigger or (s1_short_trigger_price is not None and price <= s1_short_trigger_price))
+                and self.state.get("s1_virtual_signal") is None
+                and self.state.get("last_s1_signal_day") != today
+            )
+            if can_start_s1:
+                direction = "long" if s1_long_trigger else "short"
+                entry_price = max(price, s1_trigger_price) if direction == "long" else min(price, s1_short_trigger_price)
+                self.state["s1_virtual_signal"] = new_s1_signal(today, entry_price, levels["n"], direction)
+                self.state["last_s1_signal_day"] = today
+                prior_winner = self.state.get("last_s1_breakout_winner") is True
+                self.store.save(self.state)
+                if direction == "short":
+                    log.info("S1 short breakout tracked for original skip filter; spot worker does not short")
+                elif prior_winner:
+                    log.info("S1 breakout skipped: previous 20-day breakout was a winner")
+                else:
+                    system = 1
+
+            # System 2 is the independent 55-day breakout/failsafe and is never
+            # suppressed by the previous S1 outcome.
+            if system is None and s2_trigger and self.state.get("last_s2_signal_day") != today:
                 system = 2
-            else:
+                self.state["last_s2_signal_day"] = today
+                self.store.save(self.state)
+
+            if system is None:
                 return
             unit_index = 1
         else:
@@ -233,7 +341,6 @@ class TurtleBot:
 
         equity = self.equity_usd(price)
         risk_budget = equity * config.RISK_PER_UNIT
-        # One N of adverse movement is about 1% of equity; a 2N stop is about 2%.
         notional = risk_budget / max(n / price, 1e-9)
         notional = min(notional, config.MAX_ORDER_USD,
                        config.MAX_POSITION_USD - self.bot_notional(price))
@@ -253,6 +360,7 @@ class TurtleBot:
 
         order = self.place_market("buy", qty, f"s{system}u{unit_index}")
         filled, avg = self.confirmed_fill(order, qty)
+        self._apply_paper_fill("buy", filled, avg)
         new_stop = avg - 2.0 * n
         for existing_lot in self.state["lots"]:
             existing_lot["stop_price"] = new_stop
@@ -262,8 +370,6 @@ class TurtleBot:
         })
         self.state["units_added"] = int(self.state.get("units_added", 0)) + 1
         self.state["campaign_system"] = system
-        if system == 2:
-            self.state["skip_next_s1"] = False
         self.state["pending_order"] = None
         self.store.save(self.state)
         log.info("BUY S%d unit %d | qty=%.8f | avg=$%.2f | N=$%.2f | campaign stop=$%.2f",
@@ -280,6 +386,7 @@ class TurtleBot:
                 if STOP:
                     break
                 time.sleep(1)
+
 
 if __name__ == "__main__":
     TurtleBot().run_forever()

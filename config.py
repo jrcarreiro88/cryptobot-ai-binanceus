@@ -1,10 +1,17 @@
 import os
 
+
 def env_bool(name: str, default: bool) -> bool:
     raw = os.getenv(name)
     if raw is None:
         return default
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
+    value = raw.strip().lower()
+    if value in {"1", "true", "yes", "on"}:
+        return True
+    if value in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"{name} must be an explicit boolean (true/false); got {raw!r}")
+
 
 SYMBOL = os.getenv("SYMBOL", "BTC/USD")
 TIMEFRAME = "1d"
