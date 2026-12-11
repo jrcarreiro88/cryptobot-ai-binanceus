@@ -56,6 +56,8 @@ input{width:100%;background:#0b1324;border:1px solid var(--line);border-radius:9
 <div class="section"><h2>Histórico de operações</h2><span class="pill" id="eventcount">0 eventos</span></div>
 <div class="card scroll"><table><thead><tr><th>Horário</th><th>Evento</th><th>Preço</th><th>Quantidade</th><th>Valor</th><th>Resultado</th><th>Detalhes</th></tr></thead><tbody id="events"><tr><td colspan="7" class="empty">Carregando…</td></tr></tbody></table></div>
 <div class="section"><h2>Estado e segurança</h2></div><div class="card"><div id="safety" class="muted">—</div><hr style="border-color:var(--line);margin:14px 0"><div class="k">Último ciclo / sinal</div><div id="diagnostics" style="overflow-wrap:anywhere">—</div><div class="small" id="last_error"></div></div>
+<div class="section"><h2>Diagnóstico detalhado da estratégia</h2><span class="pill" id="score">—</span></div>
+<div class="card"><div id="strategy_reason" class="muted">Aguardando análise.</div><div id="strategy_checks" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:14px"></div><div class="small" id="method_notes" style="margin-top:12px"></div></div>
 <div class="small" style="text-align:center;margin-top:20px">Atualização automática · 5 segundos · Painel não envia ordens</div>
 </main>
 <script>
@@ -88,6 +90,13 @@ async function load(){
   const cycle=d.last_cycle_at?new Date(d.last_cycle_at).toLocaleString():"Nenhum ciclo concluído registrado";
   set("diagnostics",cycle+" · Sinal: "+(d.last_signal||"—"));
   set("last_error",d.halt_reason||d.last_error||"Sem erro registrado");
+  const checks=d.strategy_diagnostics||{};
+  const labels={daily_sma50:"SMA50 diária (regime de risco)",market_structure:"Estrutura 15m",liquidity_sweep:"Liquidity Sweep",poc:"POC estimado",vwap:"VWAP",order_block:"Order Block estimado",bullish_reversal_5m:"Reversão 5m"};
+  const box=$("strategy_checks");box.innerHTML="";
+  for(const [key,label] of Object.entries(labels)){const item=checks[key]||{};const ok=item.confirmed===true;const status=item.status||"UNAVAILABLE";const el=document.createElement("div");el.className="card";el.style.padding="11px";const title=document.createElement("div");title.textContent=label;title.className="k";const val=document.createElement("div");val.textContent=status;val.className=ok?"green":(status==="UNAVAILABLE"?"muted":"amber");val.style.fontWeight="700";const extra=document.createElement("div");extra.className="small";extra.textContent=item.method||item.role||"";el.append(title,val,extra);box.appendChild(el)}
+  set("score",(d.confluence_score??"—")+"/"+(d.required_confluences??"—")+" grupos");
+  set("strategy_reason",d.strategy_reason||"Sem diagnóstico registrado.");
+  set("method_notes","POC: estimativa por OHLCV. Order Block: zona mecânica por candles; não representa fluxo institucional.");
  }catch(e){set("connection","Sem conexão");set("updated",e.message)}
 }
 $("enter").addEventListener("click",async()=>{accessToken=$("token").value.trim();if(!accessToken)return;await load()});
@@ -158,8 +167,8 @@ def dashboard_snapshot(con, exchange=None, live_mode=False):
     exposure = float((pos or {}).get("quoteCost", (pos or {}).get("cost", 0)) or 0)
     safety = [
         "Somente BTC/USD spot",
-        "Máximo US$ 10 por ordem",
-        "Exposição máxima US$ 20",
+        "Máximo US$ " + os.getenv("MAX_ORDER_USD", "15") + " por ordem",
+        "Exposição máxima US$ " + os.getenv("MAX_EXPOSURE_USD", "20"),
         "Sem alavancagem ou saques",
         "Painel somente leitura"
     ]
@@ -186,6 +195,10 @@ def dashboard_snapshot(con, exchange=None, live_mode=False):
         "last_error": state.get("last_error", ""),
         "last_cycle_at": state.get("last_cycle_at"),
         "last_signal": state.get("last_signal"),
+        "strategy_diagnostics": state.get("strategy_diagnostics", {}),
+        "strategy_reason": state.get("strategy_reason", ""),
+        "confluence_score": state.get("confluence_score"),
+        "required_confluences": state.get("required_confluences"),
         "price": price, "daily_pnl": float(state.get("daily_pnl", 0) or 0),
         "exposure": exposure, "position": pos,
         "paper_cash": paper.get("cash") if not live_mode else None,
