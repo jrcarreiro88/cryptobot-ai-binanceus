@@ -8,6 +8,15 @@ class StateStore:
         existed = os.path.exists(path)
         if not existed and not allow_initialize:
             raise RuntimeError("Persistent state database is missing; refusing live startup to avoid losing track of bot-owned BTC")
+        if existed and not allow_initialize:
+            try:
+                with sqlite3.connect(path) as check_db:
+                    table = check_db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='state'").fetchone()
+                    row = check_db.execute("SELECT payload FROM state WHERE id=1").fetchone() if table else None
+                if not row:
+                    raise RuntimeError("Persistent state database has no saved state; refusing live startup")
+            except sqlite3.DatabaseError as exc:
+                raise RuntimeError("Persistent state database is unreadable; refusing live startup") from exc
         parent = os.path.dirname(path)
         if parent:
             os.makedirs(parent, exist_ok=True)
@@ -20,8 +29,8 @@ class StateStore:
             db.execute("INSERT OR IGNORE INTO state(id,payload) VALUES(1,?)", (json.dumps({
                 "lots": [], "last_signal_day": None, "skip_next_s1": False,
                 "last_closed_trade_pnl": None, "campaign_pnl": 0.0,
-                "campaign_system": None, "units_added": 0, "pending_order": None, "halted": False,
-                "last_processed_bar": None, "last_order_ids": []
+                "campaign_system": None, "units_added": 0, "pending_order": None,
+                "halted": False, "last_processed_bar": None, "last_order_ids": []
             }),))
 
     @contextmanager
