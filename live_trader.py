@@ -36,6 +36,8 @@ MAX_ORDER_USD = Decimal(os.getenv("MAX_ORDER_USD", "10"))
 MAX_EXPOSURE_USD = Decimal(os.getenv("MAX_EXPOSURE_USD", "20"))
 MAX_DAILY_LOSS_USD = Decimal(os.getenv("MAX_DAILY_LOSS_USD", "5"))
 MAX_RISK_PER_TRADE_USD = Decimal(os.getenv("MAX_RISK_PER_TRADE_USD", "0.50"))
+# Live execution remains disabled until historical walk-forward validation passes.
+LIVE_STRATEGY_ENABLED = os.getenv("LIVE_STRATEGY_ENABLED", "false").lower() in ("true", "1", "yes", "on")
 RECV_WINDOW = 5000
 
 stop_event = Event()
@@ -121,24 +123,36 @@ class BinanceUS:
             raise RuntimeError(f"{SYMBOL} não permite Spot Trading.")
         if item.get("quoteOrderQtyMarketAllowed") is False:
             raise RuntimeError(f"{SYMBOL} não permite compra MARKET por valor em USD (quoteOrderQty).")
+        if item.get("quoteOrderQtyMarketAllowed") is not True:
+            raise RuntimeError(f"{SYMBOL} não confirmou suporte a quoteOrderQty em ordens MARKET.")
         permission_sets = item.get("permissionSets") or []
-        filters = {f["filterType"]: f for f in item.get("filters", [])}
+        filters = {f["filterType"]: f for f in item.get("filters", []) if f.get("filterType")}
         price_filter = filters.get("PRICE_FILTER", {})
         lot_filter = filters.get("LOT_SIZE", {})
+        market_lot = filters.get("MARKET_LOT_SIZE", lot_filter)
         if not price_filter.get("tickSize") or not lot_filter.get("stepSize"):
-            raise RuntimeError("Filtros de preço/quantidade não foram retornados pela Binance.US.")
-        min_notional = Decimal("0")
-        for filter_name in ("NOTIONAL", "MIN_NOTIONAL"):
-            f = filters.get(filter_name)
-            if f and f.get("minNotional"):
-                min_notional = Decimal(str(f["minNotional"]))
-                break
+            raise RuntimeError("Filtros PRICE_FILTER/LOT_SIZE não foram retornados pela Binance.US.")
+        market_min_notional = Decimal("0")
+        market_max_notional = None
+        mn = filters.get("MIN_NOTIONAL")
+        if mn and mn.get("applyToMarket") is True and mn.get("minNotional") is not None:
+            market_min_notional = Decimal(str(mn["minNotional"]))
+        nt = filters.get("NOTIONAL")
+        if nt:
+            if nt.get("applyMinToMarket") is True and nt.get("minNotional") is not None:
+                market_min_notional = max(market_min_notional, Decimal(str(nt["minNotional"])))
+            if nt.get("applyMaxToMarket") is True and nt.get("maxNotional") is not None:
+                market_max_notional = Decimal(str(nt["maxNotional"]))
         return {
             "symbol": item["symbol"],
             "tick_size": Decimal(str(price_filter["tickSize"])),
             "step_size": Decimal(str(lot_filter["stepSize"])),
             "min_qty": Decimal(str(lot_filter.get("minQty", "0"))),
-            "min_notional": min_notional,
+            "market_step_size": Decimal(str(market_lot.get("stepSize", lot_filter["stepSize"]))),
+            "market_min_qty": Decimal(str(market_lot.get("minQty", lot_filter.get("minQty", "0")))),
+            "market_max_qty": Decimal(str(market_lot.get("maxQty", "0"))),
+            "min_notional": market_min_notional,
+            "market_max_notional": market_max_notional,
             "permission_sets": permission_sets,
             "max_asset_limits": {},
         }
@@ -535,6 +549,18 @@ def maybe_enter(api: BinanceUS, con: sqlite3.Connection,
         return
     if signal_data.get("signal") != "BUY" or bar <= int(state.get("last_bar", 0)):
         return
+    if not LIVE_STRATEGY_ENABLED:
+        state["last_bar"] = bar
+        state["last_signal"] = "BUY_BLOCKED_BACKTEST_REQUIRED"
+        save_state(con, state)
+        add_event(con, "BUY_CANDIDATE_BACKTEST_ONLY", {
+            "reason": "Execução real bloqueada até validação histórica e habilitação explícita de LIVE_STRATEGY_ENABLED.",
+            "confluence_score": signal_data.get("confluence_score"),
+            "required_confluences": signal_data.get("required_confluences"),
+            "diagnostics": signal_data.get("diagnostics"),
+        })
+        log.warning("BUY_CANDIDATE_BACKTEST_ONLY | live execution disabled pending validation")
+        return
 
     if api.open_orders() or api.open_oco_lists():
         state["halted"] = True
@@ -751,35 +777,19 @@ def main() -> None:
                     closed1d = candles1d[:-1]
                     if len(closed5) >= 20 and len(closed15) >= 2 and len(closed1d) >= 51:
                         analysis = analyze(closed5, closed15, closed1d)
-                        # Diagnostic-only shadow pass: evaluate intraday structure when
-                        # the daily SMA50 gate blocks the live strategy. This result is
-                        # recorded for research and is NEVER passed to maybe_enter().
-                        if (
-                            analysis.get("signal") == "HOLD"
-                            and analysis.get("daily_bias_blocked") is True
-                        ):
-                            shadow = analyze(
-                                closed5, closed15, closed1d, enforce_daily_bias=False
-                            )
-                            add_event(con, "SHADOW_ANALYSIS", {
-                                "signal": shadow.get("signal"),
-                                "reason": shadow.get("reason"),
-                                "daily_bias": shadow.get("daily_bias"),
-                                "daily_sma50": shadow.get("daily_sma50"),
-                                "entry_price": shadow.get("entry_price"),
-                                "stop_price": shadow.get("stop_price"),
-                                "target_price": shadow.get("target_price"),
-                                "reward_risk": shadow.get("reward_risk"),
-                                "confluence_score": shadow.get("confluence_score"),
-                                "confluences": shadow.get("confluences"),
-                                "trading_date": shadow.get("trading_date"),
-                                "execution": "DISABLED_SHADOW_ONLY",
-                            })
-                            log.info(
-                                "SHADOW_ANALYSIS | signal=%s | daily_bias=%s | confluence=%s | reason=%s | execution=DISABLED",
-                                shadow.get("signal"), shadow.get("daily_bias"),
-                                shadow.get("confluence_score"), shadow.get("reason"),
-                            )
+                        add_event(con, "STRATEGY_DIAGNOSTICS", {
+                            "signal": analysis.get("signal"),
+                            "reason": analysis.get("reason"),
+                            "daily_bias": analysis.get("daily_bias"),
+                            "confluence_score": analysis.get("confluence_score"),
+                            "required_confluences": analysis.get("required_confluences"),
+                            "confluences": analysis.get("confluences"),
+                            "diagnostics": analysis.get("diagnostics"),
+                            "reward_risk": analysis.get("reward_risk"),
+                        })
+                        log.info("STRATEGY_DIAGNOSTICS | %s", json.dumps(
+                            analysis.get("diagnostics", {}), separators=(",", ":"), default=str
+                        ))
                         bar = int(closed5[-1][0])
                         state["last_signal"] = analysis.get("signal", "HOLD")
                         if analysis.get("signal") != "BUY":
