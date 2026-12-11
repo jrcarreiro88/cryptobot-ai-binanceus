@@ -23,6 +23,18 @@ def stop_handler(*_):
     STOP = True
 
 
+def crossed_above(previous_price, current_price, trigger_price):
+    """Return true only for a newly observed crossing from below to at/above trigger."""
+    if previous_price is None:
+        return False
+    previous = float(previous_price)
+    current = float(current_price)
+    trigger = float(trigger_price)
+    if not all(math.isfinite(x) and x > 0 for x in (previous, current, trigger)):
+        raise ValueError("Prices and trigger must be positive finite numbers")
+    return previous < trigger <= current
+
+
 signal.signal(signal.SIGTERM, stop_handler)
 signal.signal(signal.SIGINT, stop_handler)
 
@@ -447,6 +459,11 @@ class TurtleBot:
         if not math.isfinite(price) or price <= 0 or levels["n"] <= 0:
             raise RuntimeError("Invalid ticker or ATR value")
         tick = self.price_tick()
+        s1_trigger_price = float(self.exchange.price_to_precision(config.SYMBOL, config.S1_LONG_TRIGGER_USD))
+        previous_observed_price = self.state.get("last_observed_price")
+        s1_long_trigger = crossed_above(previous_observed_price, price, s1_trigger_price)
+        self.state["last_observed_price"] = price
+        self.store.save(self.state)
         now_ms = self.exchange.milliseconds()
         today = datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc).date().isoformat()
         latest_closed_day = datetime.fromtimestamp(candles[-1][0] / 1000, tz=timezone.utc).date().isoformat()
@@ -475,8 +492,8 @@ class TurtleBot:
 
         self.store.save(self.state)
         log.info(
-            "Cycle OK | symbol=%s | timeframe=1d | completed_candles=%d | latest_closed_utc=%s | price=$%.2f | S1_entry=$%.2f | S2_entry=$%.2f | dry_run=%s",
-            config.SYMBOL, len(candles), latest_closed_day, price, levels["s1_entry"],
+            "Cycle OK | symbol=%s | timeframe=1d | completed_candles=%d | latest_closed_utc=%s | price=$%.2f | fixed_S1_buy_trigger=$%.2f | S1_channel_entry=$%.2f | S2_entry=$%.2f | dry_run=%s",
+            config.SYMBOL, len(candles), latest_closed_day, price, s1_trigger_price, levels["s1_entry"],
             levels["s2_entry"], config.DRY_RUN
         )
 
@@ -501,9 +518,7 @@ class TurtleBot:
             return
 
         system = None
-        s1_trigger_price = float(self.exchange.price_to_precision(config.SYMBOL, levels["s1_entry"] + tick))
         s2_trigger_price = float(self.exchange.price_to_precision(config.SYMBOL, levels["s2_entry"] + tick))
-        s1_long_trigger = price >= s1_trigger_price
         s1_short_trigger_price = float(self.exchange.price_to_precision(config.SYMBOL, levels["s1_short_entry"] - tick)) if "s1_short_entry" in levels else None
         s2_trigger = price >= s2_trigger_price
 
