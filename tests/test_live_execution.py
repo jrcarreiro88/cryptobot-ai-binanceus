@@ -147,6 +147,14 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertTrue(self.exchange.deleted)
         self.assertAlmostEqual(float(self.exchange.oco_params["quantity"]), 0.0399, places=6)
 
+    def test_uses_existing_usd_without_converting_btc(self):
+        self.exchange.usd = 9.5
+        before_btc = self.exchange.btc
+        result = self.live.preflight(10.0)
+        self.assertAlmostEqual(result["quote_usd"], 9.49, places=6)
+        self.assertEqual(self.exchange.btc, before_btc)
+        self.assertIsNone(self.exchange.order)
+
     def test_btc_funding_converts_only_the_quote_shortfall(self):
         self.exchange.usd = 0.0
         before_btc = self.exchange.btc
