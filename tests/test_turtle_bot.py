@@ -58,9 +58,9 @@ class TurtleBotSafetyTests(unittest.TestCase):
         bot.exchange = MagicMock()
         bot.exchange.amount_to_precision.side_effect = lambda _s, q: f"{q:.8f}"
         bot.exchange.create_order.return_value = {}
-        bot.place_market = MagicMock(return_value={"id": "convert-1", "filled": 0.0002,
+        bot.place_market = MagicMock(return_value={"id": "convert-1", "filled": 0.00018054,
                                                     "average": 50000.0, "status": "closed"})
-        bot.confirmed_fill = MagicMock(return_value=(0.0002, 50000.0))
+        bot.confirmed_fill = MagicMock(return_value=(0.00018054, 50000.0))
         bot.store = MagicMock()
         bot.balances = MagicMock(side_effect=[{"USD": 0.0, "BTC": 0.0005},
                                               {"USD": 9.97, "BTC": 0.0003}])
@@ -69,7 +69,7 @@ class TurtleBotSafetyTests(unittest.TestCase):
              patch.object(config, "MIN_QUOTE_RESERVE", 1.0), patch.object(config, "FEE_BUFFER", 0.003), \
              patch.object(config, "SYMBOL", "BTC/USD"):
             usd = bot.ensure_quote_funds(8.0, 50000.0)
-        self.assertAlmostEqual(usd, 9.97)
+        self.assertAlmostEqual(usd, 9.0)
         bot.place_market.assert_called_once()
         self.assertLessEqual(bot.place_market.call_args.args[1] * 50000.0, 10.0)
 
