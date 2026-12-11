@@ -107,7 +107,7 @@ class NeoWilderStrategyTests(unittest.TestCase):
              patch("neo_wilder_strategy._order_block", return_value=None):
             result = analyze(five, fifteen, daily)
         self.assertEqual(result["signal"], "HOLD")
-        self.assertIn("Confluência insuficiente", result["reason"])
+        self.assertIn("Confluência intradiária insuficiente", result["reason"])
 
     def test_insufficient_history_holds(self):
         result = analyze(make_5m()[:10], make_15m()[:10], make_daily())
