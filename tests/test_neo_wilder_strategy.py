@@ -78,7 +78,8 @@ class NeoWilderStrategyTests(unittest.TestCase):
         result = analyze(make_5m(), make_15m(), make_daily(rising=False))
         self.assertEqual(result["signal"], "HOLD")
         self.assertEqual(result["daily_bias"], "SHORT")
-        self.assertIn("não abre posições vendidas", result["reason"])
+        self.assertNotEqual(result["signal"], "SELL")
+        self.assertIn("risk_regime_not_absolute_veto", result["diagnostics"]["daily_sma50"]["role"])
 
     def test_multi_confluence_bullish_reversal_emits_bounded_long_setup(self):
         five, fifteen, daily = make_5m(), make_15m(), make_daily()
@@ -106,7 +107,7 @@ class NeoWilderStrategyTests(unittest.TestCase):
              patch("neo_wilder_strategy._order_block", return_value=None):
             result = analyze(five, fifteen, daily)
         self.assertEqual(result["signal"], "HOLD")
-        self.assertIn("Confluência insuficiente", result["reason"])
+        self.assertIn("Confluência intradiária insuficiente", result["reason"])
 
     def test_insufficient_history_holds(self):
         result = analyze(make_5m()[:10], make_15m()[:10], make_daily())
