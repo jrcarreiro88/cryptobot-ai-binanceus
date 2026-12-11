@@ -76,6 +76,7 @@ class TurtleBot:
             log.info("Binance.US private account read verified | USD_free=%s | BTC_free=%s",
                      usd_free, btc_free)
         if not config.DRY_RUN:
+            self.verify_live_order_capabilities()
             self.reconcile_protective_stops()
         if not math.isfinite(config.DAILY_LOSS_LIMIT_USD) or config.DAILY_LOSS_LIMIT_USD <= 0:
             raise RuntimeError("DAILY_LOSS_LIMIT_USD must be positive and finite")
@@ -112,6 +113,66 @@ class TurtleBot:
         if isinstance(precision, (int, float)) and precision > 0:
             return float(precision) if isinstance(precision, float) and precision < 1 else 10.0 ** (-int(precision))
         raise RuntimeError("Unable to determine BTC/USD price tick size")
+
+    def verify_live_order_capabilities(self):
+        """Use Binance.US test-order endpoint to verify Spot TRADE permission without a fill."""
+        price = float(self.exchange.fetch_ticker(config.SYMBOL)["last"])
+        limits = self.market.get("limits") or {}
+        min_cost = float((limits.get("cost") or {}).get("min") or 0)
+        min_amount = float((limits.get("amount") or {}).get("min") or 0)
+        qty = self.amount_precision(max(min_amount, min_cost / price if min_cost else min_amount))
+        if qty <= 0 or qty * price > config.MAX_ORDER_USD + 1e-8:
+            raise RuntimeError("Cannot safely preflight a market order within MAX_ORDER_USD")
+        test_id = ("turtle-perm-" + uuid.uuid4().hex[:10])[:32]
+        self.exchange.create_order(config.SYMBOL, "market", "buy", qty, None,
+                                   {"newClientOrderId": test_id, "test": True})
+        stop_price = float(self.exchange.price_to_precision(config.SYMBOL, price * 0.95))
+        stop_lot = {"qty": qty, "stop_price": stop_price}
+        stop_id = ("turtle-stoptest-" + uuid.uuid4().hex[:8])[:32]
+        self.exchange.create_order(config.SYMBOL, "STOP_LOSS", "sell", qty, None,
+                                   self._stop_params(stop_lot, stop_id, test=True))
+        log.info("Binance.US Spot trade and STOP_LOSS test orders accepted; no live orders submitted")
+
+    def ensure_quote_funds(self, required_usd, price):
+        """Raise only the USD shortfall by selling a capped amount of unallocated BTC."""
+        if config.DRY_RUN:
+            return self.balances()["USD"]
+        balances = self.balances()
+        target = float(required_usd) + config.MIN_QUOTE_RESERVE
+        shortage = max(0.0, target - balances["USD"])
+        if shortage <= 0:
+            return balances["USD"]
+        # Existing bot lots are never treated as conversion inventory.
+        unmanaged_btc = max(0.0, balances["BTC"] - self.bot_qty())
+        gross_needed = shortage / max(1.0 - config.FEE_BUFFER, 1e-9)
+        conversion_notional = min(gross_needed, config.MAX_ORDER_USD)
+        qty = self.amount_precision(min(unmanaged_btc, conversion_notional / price))
+        if qty <= 0 or qty > unmanaged_btc + 1e-12 or qty * price > config.MAX_ORDER_USD + 1e-8:
+            log.warning("USD funding skipped: insufficient unallocated BTC within the $%.2f conversion cap",
+                        config.MAX_ORDER_USD)
+            return balances["USD"]
+        limits = self.market.get("limits") or {}
+        min_cost = float((limits.get("cost") or {}).get("min") or 0)
+        min_amount = float((limits.get("amount") or {}).get("min") or 0)
+        if qty < min_amount or qty * price < min_cost:
+            log.warning("USD funding skipped: BTC conversion is below exchange minimum")
+            return balances["USD"]
+        # Validate the exact conversion on the exchange test endpoint first.
+        test_id = ("turtle-fundtest-" + uuid.uuid4().hex[:8])[:32]
+        self.exchange.create_order(config.SYMBOL, "market", "sell", qty, None,
+                                   {"newClientOrderId": test_id, "test": True})
+        order = self.place_market("sell", qty, "fundusd")
+        filled, average = self.confirmed_fill(order, qty)
+        if filled + 1e-12 < qty * 0.999:
+            self.state["halted"] = True
+            self.store.save(self.state)
+            raise RuntimeError("BTC-to-USD conversion was partial; bot halted for reconciliation")
+        self.state["pending_order"] = None
+        self.store.save(self.state)
+        after = self.balances()["USD"]
+        log.info("BTC converted to USD for bot funding | sold=%.8f BTC | avg=$%.2f | USD_free=$%.2f",
+                 filled, average, after)
+        return after
 
     def balances(self):
         # Paper-wallet funds are persisted and reconciled against every simulated fill.
@@ -554,7 +615,10 @@ class TurtleBot:
         notional = risk_budget / max(n / price, 1e-9)
         notional = min(notional, config.MAX_ORDER_USD,
                        config.MAX_POSITION_USD - self.bot_notional(price))
-        notional = min(notional, max(0.0, self.balances()["USD"] - config.MIN_QUOTE_RESERVE))
+        if notional <= 0:
+            return
+        quote_free = self.ensure_quote_funds(notional, price)
+        notional = min(notional, max(0.0, quote_free - config.MIN_QUOTE_RESERVE))
         notional *= 1.0 - config.FEE_BUFFER
         if notional <= 0:
             return
