@@ -149,7 +149,7 @@ def _evaluate_base(closed_candles, session_candles=None, adx_min=22.0, volume_fa
         timestamp, open_, high, low, close, volume = row[:6]
         values = [float(open_), float(high), float(low), float(close), float(volume or 0.0)]
         if not all(isfinite(v) for v in values):
-            raise ValueError("BTC 1M Pro received non-finite OHLCV values.")
+            raise ValueError("BTC 1M Pro received Non-finite OHLCV values.")
         o, h, l, c, v = values
         if h < max(o, c, l) or l > min(o, c, h) or v < 0:
             raise ValueError("BTC 1M Pro received invalid OHLCV values.")
@@ -157,7 +157,7 @@ def _evaluate_base(closed_candles, session_candles=None, adx_min=22.0, volume_fa
 
     timestamps = [r[0] for r in normalized]
     if any(timestamps[i] <= timestamps[i - 1] for i in range(1, len(timestamps))):
-        raise ValueError("BTC 1M Pro candles must be ordered and have unique timestamps.")
+        raise ValueError("Duplicate or out-of-order BTC 1M Pro candle timestamps are not allowed.")
 
     opens = [r[1] for r in normalized]
     highs = [r[2] for r in normalized]
