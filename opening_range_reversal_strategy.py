@@ -104,8 +104,9 @@ def analyze(
     if bias != "LONG":
         return _hold(
             "Viés diário não é comprador; venda a descoberto não está habilitada no BTC/USD spot.",
-            trading_date=trading_day_text, bias=bias, opening_range_high=opening_high,
-            opening_range_low=opening_low, daily_sma50=daily_sma50,
+            trading_date=trading_day_text, bias=bias, daily_bias=bias,
+            opening_range_high=opening_high, opening_range_low=opening_low,
+            daily_sma50=daily_sma50,
         )
 
     # Only use 5m candles after the initial 15m opening range has completed.
