@@ -112,7 +112,7 @@ class BinanceUSLive:
         shortfall = quote_usd - usd
         market = self.exchange.market(SYMBOL)
         min_cost = _f(((market.get("limits") or {}).get("cost") or {}).get("min"), 1.0)
-        target_quote = min(ORDER_CAP_USD + 0.25,
+        target_quote = min(ORDER_CAP_USD,
                            max(min_cost, shortfall * (1 + fee_rate + 0.002)))
         book = self.exchange.fetch_order_book(SYMBOL, limit=50)
         bids = book.get("bids") or []
@@ -204,14 +204,15 @@ class BinanceUSLive:
             raise LiveExecutionError("Ordem abaixo do notional mínimo do mercado.")
         self._fund_quote_from_btc(quote_usd, fee_rate)
         usd, _ = self._balances()
-        if usd + 1e-8 < quote_usd:
+        effective_quote = min(quote_usd, max(0.0, usd - 0.01))
+        if effective_quote + 1e-8 < min_cost:
             raise LiveExecutionError("Saldo USD livre insuficiente após conversão limitada.")
         book = self.exchange.fetch_order_book(SYMBOL, limit=50)
         asks = book.get("asks") or []
         if not asks:
             raise LiveExecutionError("Livro de ofertas sem asks; compra bloqueada.")
         best_ask = _f(asks[0][0])
-        remaining = quote_usd
+        remaining = effective_quote
         estimated_qty = 0.0
         estimated_cost = 0.0
         for price, amount in asks:
@@ -236,7 +237,7 @@ class BinanceUSLive:
         # Binance.US test endpoint validates signed order syntax/permissions, not fills.
         self._private("privatePostOrderTest", {
             "symbol": RAW_SYMBOL, "side": "BUY", "type": "MARKET",
-            "quoteOrderQty": self.exchange.cost_to_precision(SYMBOL, quote_usd),
+            "quoteOrderQty": self.exchange.cost_to_precision(SYMBOL, effective_quote),
             "newOrderRespType": "FULL"
         })
         self._private("privatePostOrderTest", {
@@ -244,7 +245,8 @@ class BinanceUSLive:
             "quantity": qty, "stopPrice": stop
         })
         return {"fee_rate": fee_rate, "estimated_qty": estimated_qty,
-                "estimated_avg": avg, "usd_free": usd, "btc_free": self._balances()[1]}
+                "estimated_avg": avg, "usd_free": usd, "btc_free": self._balances()[1],
+                "quote_usd": effective_quote}
 
     def _query_order_by_client_id(self, client_id):
         return self._private("privateGetOrder", {
@@ -336,6 +338,7 @@ class BinanceUSLive:
             return "DAILY_STOP"
         quote = min(ORDER_CAP_USD, EXPOSURE_CAP_USD)
         preflight = self.preflight(quote)
+        quote = preflight["quote_usd"]
         atr_value = _f(atr_value)
         if atr_value <= 0:
             raise LiveExecutionError("ATR inválido; compra bloqueada.")
