@@ -1,3 +1,3 @@
-# CryptoBot AI
+# Turtle BTC AI
 
-Paper-trading worker for Binance.US. No live orders are enabled.
+Turtle trend-following BTC/USD spot worker. Dry-run enabled by default; see configuration and safety documentation below.
