@@ -175,11 +175,27 @@ class TurtleBot:
         try:
             order = self.exchange.create_order(config.SYMBOL, "market", side, qty, None,
                                                {"newClientOrderId": client_id})
-        except Exception:
-            self.state["halted"] = True
-            self.store.save(self.state)
-            log.exception("Order outcome uncertain; halted to prevent duplicate execution")
-            raise
+        except Exception as submit_error:
+            # A network timeout may occur after the matching engine accepted the
+            # order. Query by the exact persisted client ID before declaring it
+            # unknown; never submit a second order as a retry.
+            try:
+                order = self.exchange.fetch_order(
+                    None, config.SYMBOL, {"origClientOrderId": client_id}
+                )
+            except Exception:
+                self.state["halted"] = True
+                self.store.save(self.state)
+                log.exception("Order outcome and client-ID lookup are uncertain; halted without retry")
+                raise submit_error
+            if not order or not order.get("id"):
+                self.state["halted"] = True
+                self.store.save(self.state)
+                raise RuntimeError(
+                    "Order not found by client ID after uncertain submission; pending intent retained"
+                ) from submit_error
+            log.warning("Recovered exchange order by client ID after submit exception | order_id=%s",
+                        order.get("id"))
         if not order or not order.get("id"):
             self.state["halted"] = True
             self.store.save(self.state)
