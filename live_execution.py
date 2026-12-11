@@ -107,11 +107,11 @@ class BinanceUSLive:
     def _fund_quote_from_btc(self, quote_usd, fee_rate):
         """Convert only the shortfall needed for one capped entry, per prior user approval."""
         usd, btc = self._balances()
-        if usd + 1e-8 >= quote_usd:
-            return
-        shortfall = quote_usd - usd
         market = self.exchange.market(SYMBOL)
         min_cost = _f(((market.get("limits") or {}).get("cost") or {}).get("min"), 1.0)
+        if usd + 1e-8 >= min_cost:
+            return
+        shortfall = quote_usd - usd
         target_quote = min(ORDER_CAP_USD,
                            max(min_cost, shortfall * (1 + fee_rate + 0.002)))
         book = self.exchange.fetch_order_book(SYMBOL, limit=50)
@@ -202,8 +202,10 @@ class BinanceUSLive:
         min_cost = _f(((market.get("limits") or {}).get("cost") or {}).get("min"), 0)
         if min_cost and quote_usd + 1e-8 < min_cost:
             raise LiveExecutionError("Ordem abaixo do notional mínimo do mercado.")
-        self._fund_quote_from_btc(quote_usd, fee_rate)
         usd, _ = self._balances()
+        if usd + 1e-8 < min_cost:
+            self._fund_quote_from_btc(quote_usd, fee_rate)
+            usd, _ = self._balances()
         effective_quote = min(quote_usd, max(0.0, usd - 0.01))
         if effective_quote + 1e-8 < min_cost:
             raise LiveExecutionError("Saldo USD livre insuficiente após conversão limitada.")
