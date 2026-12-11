@@ -98,7 +98,7 @@ class TurtleBot:
             log.warning("DRY RUN: %s %.8f %s approx $%.2f", side, qty, config.SYMBOL, qty * price)
             return {"id": "dry-" + client_id, "average": price, "filled": qty}
 
-        # Persist intent before sending. A crash/timeout leaves a pending order and blocks restart.
+        # Persist intent before sending. An interrupted/unknown order blocks restart.
         self.state["pending_order"] = {
             "client_order_id": client_id, "side": side, "quantity": qty,
             "tag": tag, "created_at": datetime.now(timezone.utc).isoformat()
@@ -151,6 +151,7 @@ class TurtleBot:
         price = float(self.exchange.fetch_ticker(config.SYMBOL)["last"])
         if not math.isfinite(price) or price <= 0 or levels["n"] <= 0:
             raise RuntimeError("Invalid ticker or ATR value")
+        n = levels["n"]
         today = datetime.fromtimestamp(candles[-1][0] / 1000, tz=timezone.utc).date().isoformat()
         if self.state.get("last_processed_bar") != today:
             self.state["last_processed_bar"] = today
@@ -158,13 +159,14 @@ class TurtleBot:
 
         lots = self.state["lots"]
         if lots:
-            exit_levels = [levels["s1_exit"] if x["system"] == 1 else levels["s2_exit"] for x in lots]
-            if price <= max(exit_levels):
+            exits = [levels["s1_exit"] if x["system"] == 1 else levels["s2_exit"] for x in lots]
+            if price <= max(exits):
                 self.close_lots(lots, "channel-exit", price)
                 return
-            stopped = [x for x in lots if price <= float(x["stop_price"])]
-            if stopped:
-                self.close_lots(stopped, "2N-stop", price)
+            # Each 0.5N add raises the stop for every unit; all units exit together.
+            campaign_stop = max(float(x["stop_price"]) for x in lots)
+            if price <= campaign_stop:
+                self.close_lots(lots, "2N-stop", price)
                 return
 
         lots = self.state["lots"]
@@ -186,13 +188,14 @@ class TurtleBot:
             unit_index = 1
         else:
             system = int(lots[0]["system"])
-            if price < float(lots[-1]["entry_price"]) + 0.5 * levels["n"]:
+            if price < float(lots[-1]["entry_price"]) + 0.5 * n:
                 return
             unit_index = int(self.state.get("units_added", len(lots))) + 1
 
         equity = self.equity_usd(price)
         risk_budget = equity * config.RISK_PER_UNIT
-        notional = risk_budget / max(2.0 * levels["n"] / price, 1e-9)
+        # One N of adverse movement is about 1% of equity; a 2N stop is about 2%.
+        notional = risk_budget / max(n / price, 1e-9)
         notional = min(notional, config.MAX_ORDER_USD,
                        config.MAX_POSITION_USD - self.bot_notional(price))
         notional = min(notional, max(0.0, self.balances()["USD"] - config.MIN_QUOTE_RESERVE))
@@ -212,8 +215,11 @@ class TurtleBot:
         order = self.place_market("buy", qty, f"s{system}u{unit_index}")
         filled = float(order.get("filled") or qty)
         avg = float(order.get("average") or price)
+        new_stop = avg - 2.0 * n
+        for existing_lot in self.state["lots"]:
+            existing_lot["stop_price"] = new_stop
         self.state["lots"].append({
-            "qty": filled, "entry_price": avg, "stop_price": avg - 2.0 * levels["n"],
+            "qty": filled, "entry_price": avg, "stop_price": new_stop,
             "system": system, "entry_day": today, "order_id": str(order.get("id"))
         })
         self.state["units_added"] = int(self.state.get("units_added", 0)) + 1
@@ -222,8 +228,8 @@ class TurtleBot:
             self.state["skip_next_s1"] = False
         self.state["pending_order"] = None
         self.store.save(self.state)
-        log.info("BUY S%d unit %d | qty=%.8f | avg=$%.2f | N=$%.2f | stop=$%.2f",
-                 system, unit_index, filled, avg, levels["n"], avg - 2.0 * levels["n"])
+        log.info("BUY S%d unit %d | qty=%.8f | avg=$%.2f | N=$%.2f | campaign stop=$%.2f",
+                 system, unit_index, filled, avg, n, new_stop)
 
     def run_forever(self):
         self.initialize()
