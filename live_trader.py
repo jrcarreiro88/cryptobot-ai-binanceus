@@ -342,10 +342,10 @@ def attach_protection(api: BinanceUS, con: sqlite3.Connection,
         return
 
     entry_price = summary["average"]
-    risk_distance = Decimal(str(pending["risk_distance"]))
-    reward_distance = Decimal(str(pending["reward_distance"]))
-    target = ceil_to_step(entry_price + reward_distance, rules["tick_size"])
-    stop = floor_to_step(entry_price - risk_distance, rules["tick_size"])
+    # Keep the strategy's fixed opening-range target and structural stop; only
+    # round them to the market's live tick-size after the actual fill is known.
+    target = ceil_to_step(Decimal(str(pending["target_price"])), rules["tick_size"])
+    stop = floor_to_step(Decimal(str(pending["stop_price"])), rules["tick_size"])
     last_price = api.ticker_price()
 
     if stop <= 0 or stop >= last_price or target <= last_price:
@@ -557,6 +557,8 @@ def maybe_enter(api: BinanceUS, con: sqlite3.Connection,
         "quote_budget": float(budget), "atr14": float(signal_data["atr14"]),
         "risk_distance": float(signal_data["risk_distance"]),
         "reward_distance": float(signal_data["reward_distance"]),
+        "stop_price": float(signal_data["stop_price"]),
+        "target_price": float(signal_data["target_price"]),
         "fair_price": float(signal_data["fair_price"]),
         "session_id": trading_date,
         "trading_date": trading_date,
