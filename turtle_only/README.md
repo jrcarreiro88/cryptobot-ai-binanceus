@@ -29,7 +29,7 @@ persistent volume at `/data`.
 - Daily paper loss breaker: USD 10.
 - Paper fee estimate defaults to 0.1% and can be configured with
   `TURTLE_FEE_RATE`. It is not a claim about the user's actual exchange rate.
-- Paper orders are simulated from confirmed candle closes and persisted to
+- Paper exits occur on the confirmed SELL signal or a 2% net take-profit target after modeled entry and exit fees (configurable with `BTC_1M_NET_TAKE_PROFIT`).\n- Paper orders are simulated from confirmed candle closes and persisted to
   `/data/btc_1m_pro_paper.json`.
 
 ## Live release gate
