@@ -116,7 +116,7 @@ class FakeBinanceUS:
         if params.get("orderId") in self.trade_rows:
             return self.trade_rows[params["orderId"]]
         if params.get("orderId") == 802:
-            return [{"quoteQty": "10.40", "qty": "0.1", "price": "104",
+            return [{"quoteQty": "10.3896", "qty": "0.0999", "price": "104",
                      "commission": "0.01", "commissionAsset": "USD"}]
         return []
 
@@ -204,7 +204,7 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertEqual(self.live.reconcile(), "EXITED")
         state = self.live._state()
         self.assertIsNone(state["position"])
-        self.assertAlmostEqual(state["daily_pnl"], 0.39, places=6)
+        self.assertAlmostEqual(state["daily_pnl"], 0.3796, places=6)
 
     def test_missing_trade_permission_fails_closed(self):
         self.exchange.can_trade = False
