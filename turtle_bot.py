@@ -118,13 +118,39 @@ class TurtleBot:
             raise RuntimeError("Exchange returned no order ID; bot halted")
         return order
 
+    def confirmed_fill(self, order, expected_qty):
+        filled_raw = order.get("filled")
+        average_raw = order.get("average")
+        if filled_raw is None or float(filled_raw) <= 0:
+            self.state["halted"] = True
+            self.store.save(self.state)
+            raise RuntimeError("Exchange order has no confirmed positive fill; manual reconciliation required")
+        filled = float(filled_raw)
+        if average_raw is None or float(average_raw) <= 0:
+            cost = order.get("cost")
+            if cost is None or float(cost) <= 0:
+                self.state["halted"] = True
+                self.store.save(self.state)
+                raise RuntimeError("Exchange order has no confirmed average fill price; manual reconciliation required")
+            average = float(cost) / filled
+        else:
+            average = float(average_raw)
+        status = order.get("status")
+        if status not in (None, "closed", "canceled"):
+            self.state["halted"] = True
+            self.store.save(self.state)
+            raise RuntimeError("Order status is not terminal; manual reconciliation required: " + str(status))
+        if filled > expected_qty * 1.000001:
+            self.state["halted"] = True
+            self.store.save(self.state)
+            raise RuntimeError("Exchange reported a fill larger than requested; manual reconciliation required")
+        return filled, average
     def close_lots(self, lots, tag, price):
         qty = sum(float(x["qty"]) for x in lots)
         if qty <= 0:
             return
         order = self.place_market("sell", qty, tag)
-        filled = float(order.get("filled") or qty)
-        avg = float(order.get("average") or price)
+        filled, avg = self.confirmed_fill(order, qty)
         ratio = min(1.0, filled / qty)
         pnl = 0.0
         for lot in lots:
