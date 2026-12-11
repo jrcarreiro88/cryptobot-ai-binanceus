@@ -251,7 +251,9 @@ class BinanceUSLive:
         preflight = self.preflight(quote)
         client_id = "BTCDTBUY" + uuid.uuid4().hex[:20]
         state["intent"] = {"clientOrderId": client_id, "bar": int(bar),
-                           "quote": quote, "createdAt": datetime.now(timezone.utc).isoformat()}
+                           "quote": quote, "atr": float(atr_value),
+                           "fee_rate": preflight["fee_rate"],
+                           "createdAt": datetime.now(timezone.utc).isoformat()}
         state["last_bar"] = int(bar)
         self._save(state)
         self._event("BUY_INTENT", {"clientOrderId": client_id, "quote": quote})
@@ -277,6 +279,11 @@ class BinanceUSLive:
             state["halted"] = True
             self._save(state)
             raise LiveExecutionError("Compra sem estado terminal/confirmado; novas ordens bloqueadas.")
+        return self._adopt_entry(order, state["intent"])
+
+
+    def _adopt_entry(self, order, intent):
+        status = _status(order)
         net_qty, quote_cost, base_fee, fee_other = self._buy_fills(order)
         if net_qty <= 0:
             state = self._state()
@@ -286,30 +293,39 @@ class BinanceUSLive:
             return "NO_FILL"
         avg = quote_cost / max(_f(order.get("executedQty")), 1e-12)
         if avg <= 0:
+            state = self._state()
+            state["halted"] = True
+            self._save(state)
             raise LiveExecutionError("Preço médio de preenchimento não pôde ser calculado.")
-        fee_rate = preflight["fee_rate"]
-        # Target aims for >=2% net after modeled taker fee and slippage on both sides.
+        fee_rate = _f(intent.get("fee_rate"), -1)
+        if fee_rate < 0:
+            state = self._state()
+            state["halted"] = True
+            self._save(state)
+            raise LiveExecutionError("Taxa original da ordem não foi persistida.")
         friction = fee_rate + MAX_SLIPPAGE
         gross_target = (1.02 * (1 + friction) / (1 - friction)) - 1
         target = avg * (1 + gross_target)
-        stop = avg - 1.5 * _f(atr_value)
+        stop = avg - 1.5 * _f(intent.get("atr"))
         if stop <= 0 or stop >= avg:
+            state = self._state()
+            state["halted"] = True
+            self._save(state)
             raise LiveExecutionError("Stop calculado inválido; posição não será ampliada.")
         position = {
-            "entryOrderId": order.get("orderId"), "entryClientOrderId": client_id,
+            "entryOrderId": order.get("orderId"), "entryClientOrderId": intent["clientOrderId"],
             "entry": avg, "qty": net_qty, "quoteCost": quote_cost,
             "baseFee": base_fee, "otherFee": fee_other,
             "stop": stop, "target": target, "entryStatus": status,
             "enteredAt": datetime.now(timezone.utc).isoformat()
         }
-        # Persist acquired inventory before trying to protect it.
         state = self._state()
         state["position"] = position
         state["intent"] = None
         self._save(state)
         self._event("BUY_FILLED", position)
         try:
-            oco = self._protect(position, "BTCDTOCO" + uuid.uuid4().hex[:18])
+            self._protect(position, "BTCDTOCO" + uuid.uuid4().hex[:18])
             state = self._state()
             state["position"] = position
             self._save(state)
@@ -341,12 +357,22 @@ class BinanceUSLive:
                 self._save(state)
                 raise LiveExecutionError("Não foi possível reconciliar a intenção de compra.") from exc
             if _status(order) in ("NEW", "PARTIALLY_FILLED"):
-                state["halted"] = True
-                self._save(state)
-                raise LiveExecutionError("Compra ainda aberta após reinicialização; revisão necessária.")
+                try:
+                    self._private("privateDeleteOrder", {
+                        "symbol": RAW_SYMBOL, "origClientOrderId": intent["clientOrderId"]
+                    })
+                    order = self._query_order_by_client_id(intent["clientOrderId"])
+                except Exception as exc:
+                    state = self._state()
+                    state["halted"] = True
+                    self._save(state)
+                    raise LiveExecutionError("Não foi possível cancelar/reconciliar compra parcial após reinício.") from exc
+            if _status(order) in ("FILLED", "PARTIALLY_FILLED", "EXPIRED", "CANCELED"):
+                return self._adopt_entry(order, intent)
+            state = self._state()
             state["halted"] = True
             self._save(state)
-            raise LiveExecutionError("Intenção pendente recuperada; estado exige revisão antes de operar.")
+            raise LiveExecutionError("Intenção de compra em estado desconhecido; novas ordens bloqueadas.")
         position = state.get("position")
         if not position:
             # Only inspect bot-tagged open orders; manual BTC/orders are never touched.
@@ -376,8 +402,16 @@ class BinanceUSLive:
                 raise LiveExecutionError("OCO não apresenta duas pernas; novas compras bloqueadas.")
             return "PROTECTED"
         if status == "ALL_DONE":
-            reports = oco.get("orderReports") or []
-            filled = [r for r in reports if _status(r) == "FILLED"]
+            legs = oco.get("orderReports") or oco.get("orders") or []
+            filled = []
+            for leg in legs:
+                detail = leg
+                if _status(leg) not in ("FILLED", "PARTIALLY_FILLED"):
+                    detail = self._private("privateGetOrder", {
+                        "symbol": RAW_SYMBOL, "orderId": leg.get("orderId")
+                    })
+                if _status(detail) in ("FILLED", "PARTIALLY_FILLED"):
+                    filled.append(detail)
             if not filled:
                 state["halted"] = True
                 self._save(state)
