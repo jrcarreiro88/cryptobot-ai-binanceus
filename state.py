@@ -20,7 +20,7 @@ class StateStore:
             db.execute("INSERT OR IGNORE INTO state(id,payload) VALUES(1,?)", (json.dumps({
                 "lots": [], "last_signal_day": None, "skip_next_s1": False,
                 "last_closed_trade_pnl": None, "campaign_pnl": 0.0,
-                "campaign_system": None, "units_added": 0, "halted": False,
+                "campaign_system": None, "units_added": 0, "pending_order": None, "halted": False,
                 "last_processed_bar": None, "last_order_ids": []
             }),))
 
