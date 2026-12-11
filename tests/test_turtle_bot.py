@@ -182,6 +182,36 @@ class TurtleBotSafetyTests(unittest.TestCase):
                 bot.run_once()
 
 
+    def test_planned_protective_stop_is_tested_before_live_entry(self):
+        from unittest.mock import MagicMock, patch
+        bot = object.__new__(TurtleBot)
+        bot.exchange = MagicMock()
+        bot.exchange.amount_to_precision.return_value = "0.00020"
+        bot.exchange.price_to_precision.return_value = "45000.00"
+        bot.exchange.fetch_ticker.return_value = {"last": 50000.0}
+        bot._stop_params = TurtleBot._stop_params.__get__(bot, TurtleBot)
+        with patch.object(config, "DRY_RUN", False), patch.object(config, "SYMBOL", "BTC/USD"):
+            bot.preflight_protective_stop({"qty": 0.0002, "stop_price": 45000.0})
+        bot.exchange.create_order.assert_called_once()
+        args = bot.exchange.create_order.call_args.args
+        self.assertEqual(args[1:4], ("STOP_LOSS", "sell", 0.0002))
+        self.assertTrue(args[5]["test"])
+        self.assertEqual(args[5]["stopPrice"], 45000.0)
+
+    def test_exit_preflight_failure_keeps_existing_protective_stop(self):
+        from unittest.mock import MagicMock, patch
+        bot = object.__new__(TurtleBot)
+        lot = {"qty": 0.0002, "protective_stop": {"order_id": "stop-1"}}
+        bot.state = {"lots": [lot]}
+        bot.store = MagicMock()
+        bot.exchange = MagicMock()
+        bot.exchange.amount_to_precision.return_value = "0.00020"
+        bot.exchange.create_order.side_effect = RuntimeError("test exit rejected")
+        with patch.object(config, "DRY_RUN", False), patch.object(config, "SYMBOL", "BTC/USD"):
+            with self.assertRaisesRegex(RuntimeError, "test exit rejected"):
+                bot.close_lots([lot], "test-exit", 50000.0)
+        bot.exchange.cancel_order.assert_not_called()
+
     def test_live_protective_stop_is_validated_then_placed_and_persisted(self):
         from unittest.mock import MagicMock, patch
         bot = object.__new__(TurtleBot)
@@ -263,6 +293,8 @@ class TurtleBotSafetyTests(unittest.TestCase):
         bot.state = {"lots": [lot], "campaign_pnl": 0.0, "campaign_system": 1,
                      "units_added": 1, "pending_order": None}
         bot.store = MagicMock()
+        bot.exchange = MagicMock()
+        bot.exchange.amount_to_precision.return_value = "0.00010"
         bot.cancel_protective_stops = MagicMock()
         bot.place_market = MagicMock(return_value={"id": "sell-1"})
         bot.confirmed_fill = MagicMock(return_value=(0.00004, 50000.0))
