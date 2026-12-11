@@ -116,6 +116,113 @@ class TurtleBotSafetyTests(unittest.TestCase):
                 bot.run_once()
 
 
+    def test_live_protective_stop_is_validated_then_placed_and_persisted(self):
+        from unittest.mock import MagicMock, patch
+        bot = object.__new__(TurtleBot)
+        bot.state = {"lots": []}
+        bot.store = MagicMock()
+        bot.exchange = MagicMock()
+        bot.exchange.price_to_precision.return_value = "45000.00"
+        bot.exchange.fetch_ticker.return_value = {"last": 50000.0}
+        bot.exchange.create_order.return_value = {"id": "stop-123", "status": "open"}
+        lot = {"qty": 0.0001, "stop_price": 45000.0}
+        with patch.object(config, "DRY_RUN", False), patch.object(config, "SYMBOL", "BTC/USD"):
+            bot.ensure_protective_stop(lot)
+        self.assertEqual(bot.exchange.create_order.call_count, 2)
+        test_params = bot.exchange.create_order.call_args_list[0].args[5]
+        live_params = bot.exchange.create_order.call_args_list[1].args[5]
+        self.assertTrue(test_params["test"])
+        self.assertNotIn("test", live_params)
+        self.assertEqual(lot["protective_stop"]["order_id"], "stop-123")
+        self.assertEqual(lot["protective_stop"]["status"], "open")
+
+    def test_restart_reconciles_persisted_open_protective_stop(self):
+        from unittest.mock import MagicMock, patch
+        bot = object.__new__(TurtleBot)
+        bot.state = {"lots": [{"qty": 0.0001, "protective_stop": {
+            "order_id": "stop-123", "client_order_id": "stop-client"
+        }}]}
+        bot.store = MagicMock()
+        bot.exchange = MagicMock()
+        bot.exchange.fetch_order.return_value = {
+            "id": "stop-123", "status": "open", "amount": 0.0001, "remaining": 0.0001
+        }
+        with patch.object(config, "DRY_RUN", False), patch.object(config, "SYMBOL", "BTC/USD"):
+            bot.reconcile_protective_stops()
+        self.assertEqual(bot.state["lots"][0]["protective_stop"]["status"], "open")
+        bot.store.save.assert_called_once()
+
+    def test_restart_halts_when_protective_stop_is_missing(self):
+        from unittest.mock import MagicMock, patch
+        bot = object.__new__(TurtleBot)
+        bot.state = {"lots": [{"qty": 0.0001}]}
+        bot.store = MagicMock()
+        bot.exchange = MagicMock()
+        with patch.object(config, "DRY_RUN", False):
+            with self.assertRaisesRegex(RuntimeError, "no persisted exchange stop"):
+                bot.reconcile_protective_stops()
+        self.assertTrue(bot.state["halted"])
+        bot.store.save.assert_called()
+
+    def test_cancel_sequence_restores_earlier_stop_before_halt(self):
+        from unittest.mock import MagicMock, patch
+        bot = object.__new__(TurtleBot)
+        first = {"qty": 0.0001, "stop_price": 45000.0, "protective_stop": {
+            "order_id": "stop-1", "client_order_id": "client-1"
+        }}
+        second = {"qty": 0.0001, "stop_price": 44000.0, "protective_stop": {
+            "order_id": "stop-2", "client_order_id": "client-2"
+        }}
+        bot.state = {"lots": [first, second], "halted": False}
+        bot.store = MagicMock()
+        bot.exchange = MagicMock()
+        bot.exchange.fetch_order.side_effect = [
+            {"id": "stop-1", "status": "canceled"},
+            RuntimeError("cancel lookup failed")
+        ]
+        bot.exchange.cancel_order.side_effect = [None, RuntimeError("cancel failed")]
+        with patch.object(config, "DRY_RUN", False), \
+             patch.object(bot, "ensure_protective_stop") as restore:
+            with self.assertRaisesRegex(RuntimeError, "cancellation sequence failed"):
+                bot.cancel_protective_stops([first, second])
+        restore.assert_called_once_with(first)
+        self.assertTrue(bot.state["halted"])
+        self.assertIsNone(first["protective_stop"])
+
+    def test_partial_market_exit_recreates_stop_for_remaining_live_lot(self):
+        from unittest.mock import MagicMock, patch
+        bot = object.__new__(TurtleBot)
+        lot = {"qty": 0.0001, "entry_price": 40000.0, "stop_price": 35000.0,
+               "system": 1, "protective_stop": None}
+        bot.state = {"lots": [lot], "campaign_pnl": 0.0, "campaign_system": 1,
+                     "units_added": 1, "pending_order": None}
+        bot.store = MagicMock()
+        bot.cancel_protective_stops = MagicMock()
+        bot.place_market = MagicMock(return_value={"id": "sell-1"})
+        bot.confirmed_fill = MagicMock(return_value=(0.00004, 50000.0))
+        bot._apply_paper_fill = MagicMock()
+        with patch.object(config, "DRY_RUN", False), \
+             patch.object(bot, "ensure_protective_stop") as protect:
+            bot.close_lots([lot], "test-exit", 50000.0)
+        self.assertAlmostEqual(lot["qty"], 0.00006)
+        protect.assert_called_once_with(lot)
+        self.assertIn(lot, bot.state["lots"])
+
+    def test_sqlite_state_survives_store_recreation(self):
+        import tempfile
+        from pathlib import Path
+        from state import StateStore
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = str(Path(tmp) / "state.sqlite3")
+            first = StateStore(db_path, allow_initialize=True)
+            payload = {"lots": [{"qty": 0.0002, "protective_stop": {
+                "order_id": "stop-abc", "client_order_id": "client-abc"
+            }}], "pending_order": None, "halted": False}
+            first.save(payload)
+            # A new object simulates a worker process restart reading the same volume.
+            second = StateStore(db_path, allow_initialize=False)
+            self.assertEqual(second.load(), payload)
+
     def test_live_daily_loss_guard_persists_baseline_and_blocks_at_limit(self):
         from unittest.mock import MagicMock, patch
         bot = object.__new__(TurtleBot)

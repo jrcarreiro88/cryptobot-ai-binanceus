@@ -69,9 +69,14 @@ class TurtleBot:
             account = self.exchange.fetch_balance()
             if not account:
                 raise RuntimeError("Could not verify Binance.US account balance")
+            usd_free = float((account.get("USD") or {}).get("free") or 0)
+            btc_free = float((account.get("BTC") or {}).get("free") or 0)
+            if not math.isfinite(usd_free) or not math.isfinite(btc_free) or usd_free < 0 or btc_free < 0:
+                raise RuntimeError("Binance.US returned invalid USD/BTC free balances; refusing live startup")
             log.info("Binance.US private account read verified | USD_free=%s | BTC_free=%s",
-                     (account.get("USD") or {}).get("free", 0),
-                     (account.get("BTC") or {}).get("free", 0))
+                     usd_free, btc_free)
+        if not config.DRY_RUN:
+            self.reconcile_protective_stops()
         if not math.isfinite(config.DAILY_LOSS_LIMIT_USD) or config.DAILY_LOSS_LIMIT_USD <= 0:
             raise RuntimeError("DAILY_LOSS_LIMIT_USD must be positive and finite")
         if config.DRY_RUN:
@@ -230,10 +235,138 @@ class TurtleBot:
             raise RuntimeError("Exchange reported a fill larger than requested; manual reconciliation required")
         return filled, average
 
+    def _stop_params(self, lot, client_id, test=False):
+        stop_price = float(self.exchange.price_to_precision(config.SYMBOL, float(lot["stop_price"])))
+        if not math.isfinite(stop_price) or stop_price <= 0:
+            raise RuntimeError("Protective stop price is invalid")
+        params = {"stopPrice": stop_price, "newClientOrderId": client_id}
+        if test:
+            params["test"] = True
+        return params
+
+    def _protective_stop_id(self, lot):
+        stop = lot.get("protective_stop") or {}
+        return stop.get("order_id"), stop.get("client_order_id")
+
+    def ensure_protective_stop(self, lot):
+        """Validate a Binance.US STOP_LOSS order, then place and persist the live stop."""
+        if config.DRY_RUN:
+            lot["protective_stop"] = {"simulated": True, "stop_price": float(lot["stop_price"])}
+            self.store.save(self.state)
+            return
+        qty = self.amount_precision(float(lot["qty"]))
+        stop_price = float(self.exchange.price_to_precision(config.SYMBOL, float(lot["stop_price"])))
+        last = float(self.exchange.fetch_ticker(config.SYMBOL)["last"])
+        if qty <= 0 or stop_price <= 0 or stop_price >= last:
+            raise RuntimeError("Protective stop quantity/price is invalid or not below market")
+        test_id = ("turtle-st-" + uuid.uuid4().hex[:12])[:32]
+        live_id = ("turtle-sl-" + uuid.uuid4().hex[:12])[:32]
+        # Binance.US /order/test validates the exact STOP_LOSS parameters without
+        # entering the matching engine. Only then is the real protective order sent.
+        self.exchange.create_order(
+            config.SYMBOL, "STOP_LOSS", "sell", qty, None,
+            self._stop_params(lot, test_id, test=True)
+        )
+        lot["protective_stop"] = {
+            "client_order_id": live_id, "order_id": None,
+            "quantity": qty, "stop_price": stop_price, "status": "submitting"
+        }
+        self.store.save(self.state)
+        try:
+            order = self.exchange.create_order(
+                config.SYMBOL, "STOP_LOSS", "sell", qty, None,
+                self._stop_params(lot, live_id)
+            )
+        except Exception as submit_error:
+            try:
+                order = self.exchange.fetch_order(None, config.SYMBOL,
+                                                  {"origClientOrderId": live_id})
+            except Exception:
+                self.state["halted"] = True
+                self.store.save(self.state)
+                raise RuntimeError("Protective stop outcome is unknown; bot halted") from submit_error
+            if not order or not order.get("id"):
+                self.state["halted"] = True
+                self.store.save(self.state)
+                raise RuntimeError("Protective stop not found after uncertain submission; bot halted") from submit_error
+        if not order or not order.get("id") or order.get("status") not in (None, "open", "new"):
+            self.state["halted"] = True
+            self.store.save(self.state)
+            raise RuntimeError("Binance.US did not confirm an open protective stop; bot halted")
+        lot["protective_stop"]["order_id"] = str(order["id"])
+        lot["protective_stop"]["status"] = "open"
+        self.store.save(self.state)
+        log.info("Exchange-hosted STOP_LOSS confirmed | order_id=%s | qty=%.8f | stop=$%.2f",
+                 order["id"], qty, stop_price)
+
+    def reconcile_protective_stops(self):
+        """On restart, verify every bot-owned lot is covered by its persisted exchange stop."""
+        if config.DRY_RUN:
+            return
+        for lot in self.state.get("lots", []):
+            stop = lot.get("protective_stop") or {}
+            client_id = stop.get("client_order_id")
+            order_id = stop.get("order_id")
+            if not client_id and not order_id:
+                self.state["halted"] = True
+                self.store.save(self.state)
+                raise RuntimeError("Existing bot lot has no persisted exchange stop; live trading halted")
+            try:
+                order = self.exchange.fetch_order(order_id, config.SYMBOL,
+                    ({"origClientOrderId": client_id} if client_id else {}))
+            except Exception as exc:
+                self.state["halted"] = True
+                self.store.save(self.state)
+                raise RuntimeError("Cannot reconcile protective stop after restart; live trading halted") from exc
+            if not order or order.get("status") != "open":
+                self.state["halted"] = True
+                self.store.save(self.state)
+                raise RuntimeError("Protective stop is not open; manual reconciliation required")
+            remaining = float(order.get("remaining") if order.get("remaining") is not None
+                              else order.get("amount") or 0)
+            if remaining + 1e-10 < float(lot["qty"]):
+                self.state["halted"] = True
+                self.store.save(self.state)
+                raise RuntimeError("Protective stop quantity does not cover the persisted lot")
+            lot["protective_stop"]["order_id"] = str(order.get("id") or order_id)
+            lot["protective_stop"]["status"] = "open"
+        self.store.save(self.state)
+
+    def cancel_protective_stops(self, lots):
+        if config.DRY_RUN:
+            return
+        canceled_lots = []
+        try:
+            for lot in lots:
+                order_id, client_id = self._protective_stop_id(lot)
+                if not order_id and not client_id:
+                    raise RuntimeError("Refusing market exit: lot has no known protective stop")
+                self.exchange.cancel_order(order_id, config.SYMBOL,
+                    ({"origClientOrderId": client_id} if client_id else {}))
+                current = self.exchange.fetch_order(order_id, config.SYMBOL,
+                    ({"origClientOrderId": client_id} if client_id else {}))
+                if not current or current.get("status") != "canceled":
+                    raise RuntimeError("Protective stop may have triggered; refusing duplicate market sell")
+                lot["protective_stop"] = None
+                canceled_lots.append(lot)
+                self.store.save(self.state)
+        except Exception as exc:
+            # If a later cancellation fails, restore protection on lots whose
+            # stops were already confirmed canceled before halting the worker.
+            for canceled_lot in canceled_lots:
+                try:
+                    self.ensure_protective_stop(canceled_lot)
+                except Exception:
+                    log.exception("Could not restore a previously canceled protective stop")
+            self.state["halted"] = True
+            self.store.save(self.state)
+            raise RuntimeError("Protective-stop cancellation sequence failed; bot halted without market exit") from exc
+
     def close_lots(self, lots, tag, price):
         qty = sum(float(x["qty"]) for x in lots)
         if qty <= 0:
             return
+        self.cancel_protective_stops(lots)
         order = self.place_market("sell", qty, tag)
         filled, avg = self.confirmed_fill(order, qty)
         self._apply_paper_fill("sell", filled, avg)
@@ -244,6 +377,13 @@ class TurtleBot:
             pnl += (avg - float(lot["entry_price"])) * sold
             lot["qty"] = float(lot["qty"]) - sold
         self.state["lots"] = [x for x in self.state["lots"] if float(x["qty"]) > 1e-12]
+        # A market exit can be partially filled. Any residual live position
+        # must receive a fresh exchange stop because the original was canceled.
+        self.store.save(self.state)
+        if not config.DRY_RUN:
+            for remaining_lot in self.state["lots"]:
+                if not remaining_lot.get("protective_stop"):
+                    self.ensure_protective_stop(remaining_lot)
         self.state["campaign_pnl"] = float(self.state.get("campaign_pnl", 0.0)) + pnl
         if not self.state["lots"]:
             campaign_pnl = float(self.state.get("campaign_pnl", 0.0))
@@ -296,6 +436,8 @@ class TurtleBot:
         return True
 
     def run_once(self):
+        if self.state.get("halted"):
+            raise RuntimeError("Bot state is HALTED; refusing further order activity")
         candles = self.candles()
         levels = breakout_levels(candles)
         n = float(levels["n"])
@@ -426,16 +568,24 @@ class TurtleBot:
         filled, avg = self.confirmed_fill(order, qty)
         self._apply_paper_fill("buy", filled, avg)
         new_stop = avg - 2.0 * n
-        for existing_lot in self.state["lots"]:
-            existing_lot["stop_price"] = new_stop
-        self.state["lots"].append({
+        # Each entry keeps its own 2N stop. This avoids cancel/replace gaps and
+        # prevents a later add-on from silently moving an earlier lot's stop.
+        new_lot = {
             "qty": filled, "entry_price": avg, "stop_price": new_stop,
-            "system": system, "entry_day": today, "order_id": str(order.get("id"))
-        })
+            "system": system, "entry_day": today, "order_id": str(order.get("id")),
+            "protective_stop": None
+        }
+        self.state["lots"].append(new_lot)
         self.state["units_added"] = int(self.state.get("units_added", 0)) + 1
         self.state["campaign_system"] = system
         self.state["pending_order"] = None
         self.store.save(self.state)
+        try:
+            self.ensure_protective_stop(new_lot)
+        except Exception:
+            self.state["halted"] = True
+            self.store.save(self.state)
+            raise
         log.info("BUY S%d unit %d | qty=%.8f | avg=$%.2f | N=$%.2f | campaign stop=$%.2f",
                  system, unit_index, filled, avg, n, new_stop)
 
