@@ -335,27 +335,32 @@ class TurtleBot:
     def cancel_protective_stops(self, lots):
         if config.DRY_RUN:
             return
-        for lot in lots:
-            order_id, client_id = self._protective_stop_id(lot)
-            if not order_id and not client_id:
-                self.state["halted"] = True
-                self.store.save(self.state)
-                raise RuntimeError("Refusing market exit: lot has no known protective stop")
-            try:
+        canceled_lots = []
+        try:
+            for lot in lots:
+                order_id, client_id = self._protective_stop_id(lot)
+                if not order_id and not client_id:
+                    raise RuntimeError("Refusing market exit: lot has no known protective stop")
                 self.exchange.cancel_order(order_id, config.SYMBOL,
                     ({"origClientOrderId": client_id} if client_id else {}))
                 current = self.exchange.fetch_order(order_id, config.SYMBOL,
                     ({"origClientOrderId": client_id} if client_id else {}))
-            except Exception as exc:
-                self.state["halted"] = True
+                if not current or current.get("status") != "canceled":
+                    raise RuntimeError("Protective stop may have triggered; refusing duplicate market sell")
+                lot["protective_stop"] = None
+                canceled_lots.append(lot)
                 self.store.save(self.state)
-                raise RuntimeError("Could not confirm protective stop cancellation; refusing market exit") from exc
-            if not current or current.get("status") != "canceled":
-                self.state["halted"] = True
-                self.store.save(self.state)
-                raise RuntimeError("Protective stop may have triggered; refusing duplicate market sell")
-            lot["protective_stop"] = None
+        except Exception as exc:
+            # If a later cancellation fails, restore protection on lots whose
+            # stops were already confirmed canceled before halting the worker.
+            for canceled_lot in canceled_lots:
+                try:
+                    self.ensure_protective_stop(canceled_lot)
+                except Exception:
+                    log.exception("Could not restore a previously canceled protective stop")
+            self.state["halted"] = True
             self.store.save(self.state)
+            raise RuntimeError("Protective-stop cancellation sequence failed; bot halted without market exit") from exc
 
     def close_lots(self, lots, tag, price):
         qty = sum(float(x["qty"]) for x in lots)
@@ -372,6 +377,13 @@ class TurtleBot:
             pnl += (avg - float(lot["entry_price"])) * sold
             lot["qty"] = float(lot["qty"]) - sold
         self.state["lots"] = [x for x in self.state["lots"] if float(x["qty"]) > 1e-12]
+        # A market exit can be partially filled. Any residual live position
+        # must receive a fresh exchange stop because the original was canceled.
+        self.store.save(self.state)
+        if not config.DRY_RUN:
+            for remaining_lot in self.state["lots"]:
+                if not remaining_lot.get("protective_stop"):
+                    self.ensure_protective_stop(remaining_lot)
         self.state["campaign_pnl"] = float(self.state.get("campaign_pnl", 0.0)) + pnl
         if not self.state["lots"]:
             campaign_pnl = float(self.state.get("campaign_pnl", 0.0))
