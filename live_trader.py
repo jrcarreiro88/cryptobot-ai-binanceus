@@ -22,7 +22,7 @@ from urllib.parse import urlencode
 
 import requests
 from dashboard import start_dashboard
-from opening_range_reversal_strategy import analyze
+from neo_wilder_strategy import analyze
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper(),
                     format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -73,14 +73,23 @@ class BinanceUS:
         if signed:
             payload["timestamp"] = int(time.time() * 1000) + self.time_offset_ms
             payload["recvWindow"] = RECV_WINDOW
-            query = urlencode(payload)
-            payload["signature"] = hmac.new(self.api_secret.encode(), query.encode(), hashlib.sha256).hexdigest()
+            encoded_payload = urlencode(payload)
+            signature = hmac.new(
+                self.api_secret.encode(), encoded_payload.encode(), hashlib.sha256
+            ).hexdigest()
+            # Send exactly the percent-encoded bytes that were signed.
+            request_payload: Any = encoded_payload + "&signature=" + signature
+        else:
+            request_payload = payload
         url = API_BASE + path
         try:
             if method.upper() in ("GET", "DELETE"):
-                response = self.session.request(method.upper(), url, params=payload, timeout=(5, 20))
+                response = self.session.request(method.upper(), url, params=request_payload, timeout=(5, 20))
             else:
-                response = self.session.request(method.upper(), url, data=payload, timeout=(5, 20))
+                headers = {"Content-Type": "application/x-www-form-urlencoded"} if signed else None
+                response = self.session.request(
+                    method.upper(), url, data=request_payload, headers=headers, timeout=(5, 20)
+                )
         except requests.RequestException:
             # Never blindly retry a trade POST: its acceptance may be ambiguous.
             raise
@@ -106,6 +115,13 @@ class BinanceUS:
         item = symbols[0]
         if item.get("status") != "TRADING":
             raise RuntimeError(f"{SYMBOL} não está disponível para negociação: {item.get('status')}.")
+        if item.get("baseAsset") != "BTC" or item.get("quoteAsset") != "USD":
+            raise RuntimeError(f"Par inesperado para este robô: {item.get('symbol')}. Esperado BTC/USD.")
+        if item.get("isSpotTradingAllowed") is False:
+            raise RuntimeError(f"{SYMBOL} não permite Spot Trading.")
+        if item.get("quoteOrderQtyMarketAllowed") is False:
+            raise RuntimeError(f"{SYMBOL} não permite compra MARKET por valor em USD (quoteOrderQty).")
+        permission_sets = item.get("permissionSets") or []
         filters = {f["filterType"]: f for f in item.get("filters", [])}
         price_filter = filters.get("PRICE_FILTER", {})
         lot_filter = filters.get("LOT_SIZE", {})
@@ -123,7 +139,13 @@ class BinanceUS:
             "step_size": Decimal(str(lot_filter["stepSize"])),
             "min_qty": Decimal(str(lot_filter.get("minQty", "0"))),
             "min_notional": min_notional,
+            "permission_sets": permission_sets,
+            "max_asset_limits": {},
         }
+
+    def my_filters(self) -> dict[str, Any]:
+        """Fetch account-specific symbol/asset filters, including MAX_ASSET."""
+        return self._request("GET", "/api/v3/myFilters", {"symbol": SYMBOL}, signed=True)
 
     def klines(self, interval: str, limit: int = 120) -> list[list[Any]]:
         rows = self._request("GET", "/api/v3/klines", {"symbol": SYMBOL, "interval": interval, "limit": limit})
@@ -146,7 +168,7 @@ class BinanceUS:
         return self._request("GET", "/api/v3/openOrders", {"symbol": SYMBOL}, signed=True)
 
     def open_oco_lists(self) -> list[dict[str, Any]]:
-        return self._request("GET", "/api/v3/openOrderList", {}, signed=True)
+        return self._request("GET", "/api/v3/openOrderList", {"symbol": SYMBOL}, signed=True)
 
     def test_market_buy(self, quote_amount: Decimal) -> None:
         self._request("POST", "/api/v3/order/test", {
@@ -331,6 +353,10 @@ def attach_protection(api: BinanceUS, con: sqlite3.Connection,
             save_state(con, state)
         return
 
+    # Count a trading day only after an exchange-confirmed fill. A rejected or
+    # canceled attempt must not consume the user's daily entry allowance.
+    state["traded_date_utc"] = str(pending.get("trading_date", pending.get("session_id", "")))
+    save_state(con, state)
     summary = order_fill_summary(api, buy_order)
     net_qty = floor_to_step(summary["qty"] - summary["fee_base"], rules["step_size"])
     if net_qty < rules["min_qty"] or net_qty <= 0:
@@ -535,6 +561,12 @@ def maybe_enter(api: BinanceUS, con: sqlite3.Connection,
     risk_fraction = stop_distance / entry_reference
     risk_sized_notional = MAX_RISK_PER_TRADE_USD / risk_fraction
     budget = min(MAX_ORDER_USD, MAX_EXPOSURE_USD, risk_sized_notional, free_usd * Decimal("0.995"))
+    # Respect account-specific MAX_ASSET filters returned by /api/v3/myFilters.
+    asset_limits = rules.get("max_asset_limits", {})
+    if asset_limits.get("USD") is not None:
+        budget = min(budget, asset_limits["USD"])
+    if asset_limits.get("BTC") is not None:
+        budget = min(budget, asset_limits["BTC"] * entry_reference)
     if budget < rules["min_notional"] or budget <= 0:
         state["last_bar"] = bar
         state["last_signal"] = "BUY_BLOCKED_INSUFFICIENT_USD"
@@ -566,7 +598,6 @@ def maybe_enter(api: BinanceUS, con: sqlite3.Connection,
         "signal_bar": bar, "created_at": utc_now().isoformat(),
     }
     state["pending_entry"] = pending
-    state["traded_date_utc"] = trading_date
     state["last_bar"] = bar
     state["last_signal"] = "BUY_PENDING"
     save_state(con, state)  # durable intent before submitting the real order
@@ -643,6 +674,25 @@ def main() -> None:
     if account.get("canWithdraw") is True:
         raise RuntimeError("A chave/API informa canWithdraw=true. Desative a permissão de saques na Binance.US antes de ligar o robô.")
 
+    # Binance.US now publishes symbol permission requirements in permissionSets.
+    # Check them against account permissions when the account payload includes them.
+    account_permissions = set(account.get("permissions") or [])
+    permission_sets = rules.get("permission_sets") or []
+    if account_permissions and any(
+        group and not (set(group) & account_permissions) for group in permission_sets
+    ):
+        raise RuntimeError("As permissões desta conta não satisfazem permissionSets exigidos para BTC/USD.")
+
+    account_filters = api.my_filters()
+    asset_limits: dict[str, Decimal] = {}
+    for filter_item in account_filters.get("assetFilters", []) if isinstance(account_filters, dict) else []:
+        if filter_item.get("filterType") == "MAX_ASSET":
+            asset = str(filter_item.get("asset", "")).upper()
+            limit = filter_item.get("limit")
+            if asset and limit is not None:
+                asset_limits[asset] = Decimal(str(limit))
+    rules["max_asset_limits"] = asset_limits
+
     was_setup_required = bool(state.get("setup_required"))
     state["setup_required"] = False
     if was_setup_required and not state.get("position") and not state.get("pending_entry"):
@@ -699,6 +749,13 @@ def main() -> None:
                             "daily_atr14": analysis.get("daily_atr14"),
                             "trading_date": analysis.get("trading_date"),
                             "reward_risk": analysis.get("reward_risk"),
+                            "confluence_score": analysis.get("confluence_score"),
+                            "confluences": analysis.get("confluences"),
+                            "poc": analysis.get("poc"),
+                            "vwap": analysis.get("vwap"),
+                            "liquidity_sweep": analysis.get("liquidity_sweep"),
+                            "order_block": analysis.get("order_block"),
+                            "bullish_structure": analysis.get("bullish_structure"),
                         })
                         save_state(con, state)
                         maybe_enter(api, con, state, rules, analysis, bar)
