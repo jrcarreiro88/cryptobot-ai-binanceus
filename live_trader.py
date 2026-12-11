@@ -132,6 +132,13 @@ class BinanceUS:
         market_lot = filters.get("MARKET_LOT_SIZE", lot_filter)
         if not price_filter.get("tickSize") or not lot_filter.get("stepSize"):
             raise RuntimeError("Filtros PRICE_FILTER/LOT_SIZE não foram retornados pela Binance.US.")
+        market_step = Decimal(str(market_lot.get("stepSize", "0") or "0"))
+        if market_step <= 0:
+            market_step = Decimal(str(lot_filter["stepSize"]))
+        market_min_qty = Decimal(str(market_lot.get("minQty", "0") or "0"))
+        if market_min_qty <= 0:
+            market_min_qty = Decimal(str(lot_filter.get("minQty", "0") or "0"))
+        market_max_qty = Decimal(str(market_lot.get("maxQty", "0") or "0"))
         market_min_notional = Decimal("0")
         market_max_notional = None
         mn = filters.get("MIN_NOTIONAL")
@@ -148,9 +155,9 @@ class BinanceUS:
             "tick_size": Decimal(str(price_filter["tickSize"])),
             "step_size": Decimal(str(lot_filter["stepSize"])),
             "min_qty": Decimal(str(lot_filter.get("minQty", "0"))),
-            "market_step_size": Decimal(str(market_lot.get("stepSize", lot_filter["stepSize"]))),
-            "market_min_qty": Decimal(str(market_lot.get("minQty", lot_filter.get("minQty", "0")))),
-            "market_max_qty": Decimal(str(market_lot.get("maxQty", "0"))),
+            "market_step_size": market_step,
+            "market_min_qty": market_min_qty,
+            "market_max_qty": market_max_qty,
             "min_notional": market_min_notional,
             "market_max_notional": market_max_notional,
             "permission_sets": permission_sets,
@@ -198,6 +205,14 @@ class BinanceUS:
         }, signed=True)
 
     def market_sell(self, quantity: Decimal, client_order_id: str) -> dict[str, Any]:
+        if self.rules:
+            quantity = floor_to_step(quantity, self.rules.get("market_step_size", self.rules["step_size"]))
+            minimum = self.rules.get("market_min_qty", self.rules["min_qty"])
+            maximum = self.rules.get("market_max_qty", Decimal("0"))
+            if quantity <= 0 or quantity < minimum:
+                raise RuntimeError("Quantidade abaixo do MARKET_LOT_SIZE mínimo para venda de emergência.")
+            if maximum > 0 and quantity > maximum:
+                raise RuntimeError("Quantidade acima do MARKET_LOT_SIZE máximo para venda de emergência.")
         return self._request("POST", "/api/v3/order", {
             "symbol": SYMBOL, "side": "SELL", "type": "MARKET",
             "quantity": format(quantity, "f"),
