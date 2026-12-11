@@ -154,5 +154,25 @@ class TurtleBotSafetyTests(unittest.TestCase):
         self.assertEqual(bot.state["daily_start_equity_usd"], 100.0)
 
 
+
+    def test_live_submit_timeout_reconciles_by_client_id_without_retry(self):
+        from unittest.mock import MagicMock, patch
+        bot = object.__new__(TurtleBot)
+        bot.state = {"lots": []}
+        bot.store = MagicMock()
+        bot.exchange = FakeExchange()
+        bot.exchange.create_order = MagicMock(side_effect=TimeoutError("response lost"))
+        recovered = {"id": "exchange-123", "status": "closed", "filled": 0.0001,
+                     "average": 50000.0, "cost": 5.0}
+        bot.exchange.fetch_order = MagicMock(return_value=recovered)
+        with patch.object(config, "DRY_RUN", False):
+            order = bot.place_market("buy", 0.0001, "s1u1")
+        self.assertEqual(order["id"], "exchange-123")
+        bot.exchange.create_order.assert_called_once()
+        bot.exchange.fetch_order.assert_called_once()
+        self.assertEqual(bot.state["pending_order"]["client_order_id"],
+                         bot.exchange.create_order.call_args.args[5]["newClientOrderId"])
+
+
 if __name__ == "__main__":
     unittest.main()
