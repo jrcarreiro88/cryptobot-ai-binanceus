@@ -64,14 +64,24 @@ def main():
             if pos:
                 stop_price=float(pos["stop"])
                 target=float(pos["target"])
-                # Closed-bar exits; no intrabar fill assumptions.
-                if price<=stop_price or price>=target:
-                    gross=(price-float(pos["entry"]))*float(pos["qty"])
-                    fees=(float(pos["entry"])+price)*float(pos["qty"])*FEE_RATE
-                    pnl=gross-fees
-                    state["cash"]+=float(pos["qty"])*price*(1-FEE_RATE)
+                # Closed-bar OHLC exits; if stop and target are both touched, assume stop first.
+                candle_low=float(closed5[-1][3]); candle_high=float(closed5[-1][2])
+                if candle_low<=stop_price:
+                    exit_price=min(price,stop_price)
+                    exit_reason="stop"
+                elif candle_high>=target:
+                    exit_price=target
+                    exit_reason="net_target"
+                else:
+                    exit_price=None
+                if exit_price is not None:
+                    gross=(exit_price-float(pos["entry"]))*float(pos["qty"])
+                    fees=(float(pos["entry"])+exit_price)*float(pos["qty"])*FEE_RATE
+                    slippage=(float(pos["entry"])+exit_price)*float(pos["qty"])*0.0015
+                    pnl=gross-fees-slippage
+                    state["cash"]+=float(pos["qty"])*exit_price*(1-FEE_RATE-0.0015)
                     state["daily_pnl"]+=pnl
-                    con.execute("INSERT INTO events(ts,kind,payload) VALUES(?,?,?)",(now.isoformat(),"PAPER_SELL",json.dumps({"price":price,"qty":pos["qty"],"net_pnl":pnl,"reason":"stop" if price<=stop_price else "target"})))
+                    con.execute("INSERT INTO events(ts,kind,payload) VALUES(?,?,?)",(now.isoformat(),"PAPER_SELL",json.dumps({"price":exit_price,"qty":pos["qty"],"net_pnl":pnl,"reason":exit_reason})))
                     state["position"]=None; action="PAPER_SELL"
             elif signal_data["signal"]=="BUY" and bar>int(state.get("last_bar",0)) and state["daily_pnl"]>-5.0:
                 notional=min(ORDER_CAP,EXPOSURE_CAP,float(state["cash"]))
