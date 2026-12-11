@@ -22,7 +22,7 @@ from urllib.parse import urlencode
 
 import requests
 from dashboard import start_dashboard
-from fair_pricing_strategy import analyze
+from opening_range_reversal_strategy import analyze
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper(),
                     format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -36,7 +36,6 @@ MAX_ORDER_USD = Decimal(os.getenv("MAX_ORDER_USD", "10"))
 MAX_EXPOSURE_USD = Decimal(os.getenv("MAX_EXPOSURE_USD", "20"))
 MAX_DAILY_LOSS_USD = Decimal(os.getenv("MAX_DAILY_LOSS_USD", "5"))
 MAX_RISK_PER_TRADE_USD = Decimal(os.getenv("MAX_RISK_PER_TRADE_USD", "0.50"))
-MAX_CONSECUTIVE_SESSION_LOSSES = 3
 RECV_WINDOW = 5000
 
 stop_event = Event()
@@ -473,26 +472,13 @@ def reconcile_position(api: BinanceUS, con: sqlite3.Connection,
                 return
 
     state["daily_pnl"] = float(Decimal(str(state.get("daily_pnl", 0))) + pnl)
-    closed_session_id = str(position.get("session_id", ""))
-    if closed_session_id:
-        if state.get("session_id") != closed_session_id:
-            state["session_id"] = closed_session_id
-            state["session_losses"] = 0
-        if pnl < 0:
-            state["session_losses"] = int(state.get("session_losses", 0)) + 1
-        else:
-            state["session_losses"] = 0
-        if int(state.get("session_losses", 0)) >= MAX_CONSECUTIVE_SESSION_LOSSES:
-            state["session_halted_id"] = closed_session_id
-            state["halted"] = True
-            state["halt_reason"] = "Três perdas consecutivas nesta sessão; novas entradas pausadas até a próxima sessão."
+    trading_date = str(position.get("session_id", ""))
     state["position"] = None
     add_event(con, "LIVE_SELL", {
         "price": float(sold["quote"] / sold["qty"]), "qty": float(sold["qty"]),
         "quote": float(sold["quote"]), "net_pnl": float(pnl),
         "reason": "OCO exit", "oco_list_id": position["oco_list_id"],
-        "session_id": closed_session_id,
-        "consecutive_session_losses": int(state.get("session_losses", 0)),
+        "trading_date": trading_date,
     })
     if Decimal(str(state["daily_pnl"])) <= -MAX_DAILY_LOSS_USD:
         state["halted"] = True
@@ -511,21 +497,8 @@ def recover_pending(api: BinanceUS, con: sqlite3.Connection,
 def maybe_enter(api: BinanceUS, con: sqlite3.Connection,
                 state: dict[str, Any], rules: dict[str, Any],
                 signal_data: dict[str, Any], bar: int) -> None:
-    session_id = str(signal_data.get("session_id", ""))
-    if not session_id:
-        return
-    if state.get("session_id") != session_id and not state.get("position") and not state.get("pending_entry"):
-        state["session_id"] = session_id
-        state["session_losses"] = 0
-        if state.get("session_halted_id") != session_id and str(state.get("halt_reason", "")).startswith("Três perdas consecutivas"):
-            state["halted"] = False
-            state["halt_reason"] = ""
-        save_state(con, state)
-    if state.get("session_halted_id") == session_id:
-        return
-    if signal_data.get("setup_type") == "OPENING_CONTINUATION" and state.get("continuation_taken_session") == session_id:
-        state["last_bar"] = max(int(state.get("last_bar", 0)), bar)
-        save_state(con, state)
+    trading_date = str(signal_data.get("trading_date", ""))
+    if not trading_date or state.get("traded_date_utc") == trading_date:
         return
     if state.get("position") or state.get("pending_entry") or state.get("halted"):
         return
@@ -585,13 +558,13 @@ def maybe_enter(api: BinanceUS, con: sqlite3.Connection,
         "risk_distance": float(signal_data["risk_distance"]),
         "reward_distance": float(signal_data["reward_distance"]),
         "fair_price": float(signal_data["fair_price"]),
-        "session_id": session_id,
+        "session_id": trading_date,
+        "trading_date": trading_date,
         "setup_type": str(signal_data["setup_type"]),
         "signal_bar": bar, "created_at": utc_now().isoformat(),
     }
     state["pending_entry"] = pending
-    if signal_data.get("setup_type") == "OPENING_CONTINUATION":
-        state["continuation_taken_session"] = session_id
+    state["traded_date_utc"] = trading_date
     state["last_bar"] = bar
     state["last_signal"] = "BUY_PENDING"
     save_state(con, state)  # durable intent before submitting the real order
@@ -701,20 +674,28 @@ def main() -> None:
                 elif state.get("position"):
                     reconcile_position(api, con, state)
                 else:
-                    candles1 = api.klines("1m", 800)
-                    candles5 = api.klines("5m", 120)
-                    closed1, closed5 = candles1[:-1], candles5[:-1]
-                    if len(closed1) >= 722 and len(closed5) >= 60:
-                        analysis = analyze(closed1, closed5)
-                        bar = int(closed1[-1][0])
+                    candles5 = api.klines("5m", 300)
+                    candles15 = api.klines("15m", 120)
+                    candles1d = api.klines("1d", 100)
+                    closed5 = candles5[:-1]
+                    closed15 = candles15[:-1]
+                    closed1d = candles1d[:-1]
+                    if len(closed5) >= 20 and len(closed15) >= 2 and len(closed1d) >= 51:
+                        analysis = analyze(closed5, closed15, closed1d)
+                        bar = int(closed5[-1][0])
                         state["last_signal"] = analysis.get("signal", "HOLD")
                         if analysis.get("signal") != "BUY":
                             state["last_bar"] = max(int(state.get("last_bar", 0)), bar)
                         add_event(con, "ANALYSIS", {
                             "signal": analysis.get("signal"), "price": analysis.get("entry_price"),
                             "reason": analysis.get("reason"), "setup_type": analysis.get("setup_type"),
-                            "fair_price": analysis.get("fair_price"), "bias": analysis.get("bias"),
-                            "session_id": analysis.get("session_id"),
+                            "opening_range_high": analysis.get("opening_range_high"),
+                            "opening_range_low": analysis.get("opening_range_low"),
+                            "opening_range": analysis.get("opening_range"),
+                            "daily_bias": analysis.get("daily_bias"),
+                            "daily_sma50": analysis.get("daily_sma50"),
+                            "daily_atr14": analysis.get("daily_atr14"),
+                            "trading_date": analysis.get("trading_date"),
                             "reward_risk": analysis.get("reward_risk"),
                         })
                         save_state(con, state)
