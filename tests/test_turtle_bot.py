@@ -164,6 +164,50 @@ class TurtleBotSafetyTests(unittest.TestCase):
         self.assertTrue(bot.state["halted"])
         bot.store.save.assert_called()
 
+    def test_cancel_sequence_restores_earlier_stop_before_halt(self):
+        from unittest.mock import MagicMock, patch
+        bot = object.__new__(TurtleBot)
+        first = {"qty": 0.0001, "stop_price": 45000.0, "protective_stop": {
+            "order_id": "stop-1", "client_order_id": "client-1"
+        }}
+        second = {"qty": 0.0001, "stop_price": 44000.0, "protective_stop": {
+            "order_id": "stop-2", "client_order_id": "client-2"
+        }}
+        bot.state = {"lots": [first, second], "halted": False}
+        bot.store = MagicMock()
+        bot.exchange = MagicMock()
+        bot.exchange.fetch_order.side_effect = [
+            {"id": "stop-1", "status": "canceled"},
+            RuntimeError("cancel lookup failed")
+        ]
+        bot.exchange.cancel_order.side_effect = [None, RuntimeError("cancel failed")]
+        with patch.object(config, "DRY_RUN", False), \
+             patch.object(bot, "ensure_protective_stop") as restore:
+            with self.assertRaisesRegex(RuntimeError, "cancellation sequence failed"):
+                bot.cancel_protective_stops([first, second])
+        restore.assert_called_once_with(first)
+        self.assertTrue(bot.state["halted"])
+        self.assertIsNone(first["protective_stop"])
+
+    def test_partial_market_exit_recreates_stop_for_remaining_live_lot(self):
+        from unittest.mock import MagicMock, patch
+        bot = object.__new__(TurtleBot)
+        lot = {"qty": 0.0001, "entry_price": 40000.0, "stop_price": 35000.0,
+               "system": 1, "protective_stop": None}
+        bot.state = {"lots": [lot], "campaign_pnl": 0.0, "campaign_system": 1,
+                     "units_added": 1, "pending_order": None}
+        bot.store = MagicMock()
+        bot.cancel_protective_stops = MagicMock()
+        bot.place_market = MagicMock(return_value={"id": "sell-1"})
+        bot.confirmed_fill = MagicMock(return_value=(0.00004, 50000.0))
+        bot._apply_paper_fill = MagicMock()
+        with patch.object(config, "DRY_RUN", False), \
+             patch.object(bot, "ensure_protective_stop") as protect:
+            bot.close_lots([lot], "test-exit", 50000.0)
+        self.assertAlmostEqual(lot["qty"], 0.00006)
+        protect.assert_called_once_with(lot)
+        self.assertIn(lot, bot.state["lots"])
+
     def test_sqlite_state_survives_store_recreation(self):
         import tempfile
         from pathlib import Path
