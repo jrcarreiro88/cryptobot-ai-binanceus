@@ -259,6 +259,20 @@ class BinanceUSLive:
     def _query_oco_by_client_id(self, client_id):
         return self._private("privateGetOrderList", {"origClientOrderId": client_id})
 
+    def _oco_has_two_live_legs(self, oco):
+        legs = oco.get("orderReports") or oco.get("orders") or []
+        if len(legs) != 2:
+            return False
+        for leg in legs:
+            detail = leg
+            if not _status(leg):
+                detail = self._private("privateGetOrder", {
+                    "symbol": RAW_SYMBOL, "orderId": leg.get("orderId")
+                })
+            if _status(detail) != "NEW":
+                return False
+        return True
+
     def _trades_for_order(self, order_id):
         return self._private("privateGetMyTrades", {
             "symbol": RAW_SYMBOL, "orderId": order_id, "limit": 1000
@@ -314,10 +328,8 @@ class BinanceUSLive:
         if list_id is None:
             raise LiveExecutionError("A Binance.US não confirmou o identificador da OCO.")
         verified = self._query_oco(list_id)
-        reports = verified.get("orderReports") or []
-        orders = verified.get("orders") or []
         list_status = str(verified.get("listOrderStatus", "")).upper()
-        if list_status not in ("EXECUTING", "EXEC_STARTED") or len(reports or orders) != 2:
+        if list_status not in ("EXECUTING", "EXEC_STARTED") or not self._oco_has_two_live_legs(verified):
             raise LiveExecutionError("OCO criada, mas suas duas pernas não foram confirmadas ativas.")
         position["orderListId"] = int(list_id)
         position["listClientOrderId"] = list_client_id
@@ -546,10 +558,12 @@ class BinanceUSLive:
             raise LiveExecutionError("Falha ao consultar OCO; posição não será alterada.") from exc
         status = str(oco.get("listOrderStatus", "")).upper()
         if status in ("EXECUTING", "EXEC_STARTED"):
-            if len(oco.get("orders") or []) != 2:
+            if not self._oco_has_two_live_legs(oco):
                 state["halted"] = True
+                position["protection"] = "UNKNOWN"
+                state["position"] = position
                 self._save(state)
-                raise LiveExecutionError("OCO não apresenta duas pernas; novas compras bloqueadas.")
+                raise LiveExecutionError("Estado de uma perna OCO mudou; proteção não será presumida.")
             return "PROTECTED"
         if status == "ALL_DONE":
             legs = oco.get("orderReports") or oco.get("orders") or []
