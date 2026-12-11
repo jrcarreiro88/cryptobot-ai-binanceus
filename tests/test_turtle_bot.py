@@ -11,7 +11,7 @@ except ImportError:
     sys.modules["ccxt"] = types.SimpleNamespace(binanceus=lambda *_args, **_kwargs: None)
 
 import config
-from turtle_bot import TurtleBot
+from turtle_bot import TurtleBot, crossed_above
 
 
 class FakeExchange:
@@ -30,6 +30,17 @@ class FakeExchange:
 
 
 class TurtleBotSafetyTests(unittest.TestCase):
+    def test_fixed_buy_trigger_requires_a_new_upward_crossing(self):
+        self.assertFalse(crossed_above(None, 46000.0, 45539.0))
+        self.assertFalse(crossed_above(46000.0, 46100.0, 45539.0))
+        self.assertFalse(crossed_above(45539.0, 45600.0, 45539.0))
+        self.assertTrue(crossed_above(45538.99, 45539.0, 45539.0))
+        self.assertTrue(crossed_above(45000.0, 46000.0, 45539.0))
+
+    def test_fixed_buy_trigger_rejects_invalid_prices(self):
+        with self.assertRaises(ValueError):
+            crossed_above(-1.0, 46000.0, 45539.0)
+
     def test_dry_run_buy_and_sell_never_call_create_order(self):
         bot = object.__new__(TurtleBot)
         bot.exchange = FakeExchange()
