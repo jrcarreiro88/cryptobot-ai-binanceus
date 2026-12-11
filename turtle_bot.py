@@ -240,6 +240,9 @@ class TurtleBot:
     def run_once(self):
         candles = self.candles()
         levels = breakout_levels(candles)
+        n = float(levels["n"])
+        if not math.isfinite(n) or n <= 0:
+            raise RuntimeError("Invalid ATR/N value")
         price = float(self.exchange.fetch_ticker(config.SYMBOL)["last"])
         if not math.isfinite(price) or price <= 0 or levels["n"] <= 0:
             raise RuntimeError("Invalid ticker or ATR value")
