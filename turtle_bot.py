@@ -75,8 +75,14 @@ class TurtleBot:
                 raise RuntimeError("Binance.US returned invalid USD/BTC free balances; refusing live startup")
             log.info("Binance.US private account read verified | USD_free=%s | BTC_free=%s",
                      usd_free, btc_free)
+        if not config.DRY_RUN or config.VERIFY_TRADE_PERMISSIONS:
+            try:
+                self.verify_live_order_capabilities()
+            except Exception:
+                if not config.DRY_RUN:
+                    raise
+                log.exception("Spot trade/STOP_LOSS preflight failed; DRY_RUN remains enabled")
         if not config.DRY_RUN:
-            self.verify_live_order_capabilities()
             self.reconcile_protective_stops()
         if not math.isfinite(config.DAILY_LOSS_LIMIT_USD) or config.DAILY_LOSS_LIMIT_USD <= 0:
             raise RuntimeError("DAILY_LOSS_LIMIT_USD must be positive and finite")
