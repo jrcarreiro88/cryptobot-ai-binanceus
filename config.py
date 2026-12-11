@@ -1,0 +1,22 @@
+import os
+
+def env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+SYMBOL = os.getenv("SYMBOL", "BTC/USD")
+TIMEFRAME = "1d"
+POLL_SECONDS = int(os.getenv("POLL_SECONDS", "30"))
+DRY_RUN = env_bool("DRY_RUN", True)
+API_KEY = os.getenv("BINANCEUS_API_KEY", "")
+API_SECRET = os.getenv("BINANCEUS_API_SECRET", "")
+DB_PATH = os.getenv("DB_PATH", "/data/turtle.sqlite3")
+RISK_PER_UNIT = float(os.getenv("RISK_PER_UNIT", "0.01"))
+MAX_ORDER_USD = float(os.getenv("MAX_ORDER_USD", "5"))
+MAX_POSITION_USD = float(os.getenv("MAX_POSITION_USD", "25"))
+MAX_UNITS = int(os.getenv("MAX_UNITS", "4"))
+FEE_BUFFER = float(os.getenv("FEE_BUFFER", "0.003"))
+MIN_QUOTE_RESERVE = float(os.getenv("MIN_QUOTE_RESERVE", "1"))
+ALLOW_EMPTY_STATE = env_bool("ALLOW_EMPTY_STATE", False)
