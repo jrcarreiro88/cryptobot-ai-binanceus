@@ -164,6 +164,21 @@ class TurtleBotSafetyTests(unittest.TestCase):
         self.assertTrue(bot.state["halted"])
         bot.store.save.assert_called()
 
+    def test_sqlite_state_survives_store_recreation(self):
+        import tempfile
+        from pathlib import Path
+        from state import StateStore
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = str(Path(tmp) / "state.sqlite3")
+            first = StateStore(db_path, allow_initialize=True)
+            payload = {"lots": [{"qty": 0.0002, "protective_stop": {
+                "order_id": "stop-abc", "client_order_id": "client-abc"
+            }}], "pending_order": None, "halted": False}
+            first.save(payload)
+            # A new object simulates a worker process restart reading the same volume.
+            second = StateStore(db_path, allow_initialize=False)
+            self.assertEqual(second.load(), payload)
+
     def test_live_daily_loss_guard_persists_baseline_and_blocks_at_limit(self):
         from unittest.mock import MagicMock, patch
         bot = object.__new__(TurtleBot)
