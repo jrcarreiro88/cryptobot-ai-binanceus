@@ -61,7 +61,7 @@ Set these on the service (not in Git):
 - `BINANCEUS_SYMBOL=BTCUSD`
 - `DB_PATH=/data/live_daytrader.sqlite3`
 
-The REST client signs system-generated HMAC API keys using the percent-encoded request payload before HMAC-SHA256 (the Binance.US requirement introduced in the 2026 spot API upgrade). It checks the current exchangeInfo Spot/quoteOrderQty flags and permissionSets, reads account-specific MAX_ASSET filters through /api/v3/myFilters at startup, verifies account trading permission and market availability, and submits a non-executing test order before each live entry. Self-generated Ed25519/RSA API keys are not supported by this worker; use a system-generated HMAC Exchange API key. No first trade is guaranteed: the signal rules must be satisfied and the USD balance must meet the exchange minimum.
+The REST client signs system-generated HMAC API keys using the percent-encoded request payload before HMAC-SHA256 (the Binance.US requirement introduced in the 2026 spot API upgrade). It checks the current exchangeInfo Spot/quoteOrderQty flags and permissionSets, reads account-specific MAX_ASSET filters through /api/v3/myFilters at startup, verifies account trading permission and market availability, and submits a non-executing test order before each live entry. The `canWithdraw` field returned by `/api/v3/account` is an account-level capability, not the API-key withdrawal scope; it is not used as a startup gate. This worker contains no withdrawal or transfer endpoint calls. Self-generated Ed25519/RSA API keys are not supported by this worker; use a system-generated HMAC Exchange API key. No first trade is guaranteed: the signal rules must be satisfied and the USD balance must meet the exchange minimum.
 
 ## Local verification
 
