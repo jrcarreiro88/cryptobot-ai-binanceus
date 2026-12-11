@@ -1,30 +1,52 @@
-# BTC Day Trader — Binance.US Spot
+# CryptoBot AI — Binance.US BTC/USD Day Trader
 
-The sole active worker is a conservative BTC/USD day trader. It reads completed 5-minute candles for entries and completed 15-minute candles for trend confirmation. Indicators: EMA 9/21, RSI(14), MACD histogram, session VWAP, volume confirmation and ATR(14).
+This repository contains a live-capable, spot-only BTC/USD day-trading worker for Binance.US. Railway runs `live_trader.py` from the Dockerfile. The older `daytrader.py` is retained as a legacy paper simulator and is **not** the production entry point.
 
-## Safety state
-- This release is **paper-only**. It refuses startup unless `DRY_RUN=true`; it has no live order submission path.
-- Hard-coded maximum simulated order: USD 10.
-- Hard-coded maximum simulated position exposure: USD 20.
-- Simulated wallet starts at USD 20 and persists in SQLite.
-- BTC/USD only; no leverage, no withdrawals, no shorting.
-- Simulated stop: 1.5 ATR; target: 2.5% gross, reserving estimated round-trip fees and 0.15% slippage per side to target approximately 2% net in the model. Exits use completed-candle OHLC and assume the stop first if both levels are touched. Fills are simulated, not exchange executions.
-- Daily simulated loss stop: USD 5.
-- SQLite audit/events persist at `/data/daytrader.sqlite3`.
-- Exchange/network outages can interrupt scanning; 24/7 uptime is not guaranteed.
+## Production mode and safety gates
 
-## Run
-`python -m pip install -r requirements.txt`
-`python -m unittest discover -s tests -v`
-`python daytrader.py`
+The production service is configured for `BOT_MODE=live`, `DRY_RUN=false`, and `LIVE_TRADING_ENABLED=true`. It will **not** submit orders until both `BINANCEUS_API_KEY` and `BINANCEUS_API_SECRET` are provided as Railway service secrets. When credentials are missing it stays online in setup-wait mode and the dashboard health endpoint remains available.
 
-Live execution is intentionally not enabled in this release. Before live trading, a separate reviewed implementation must add exchange-hosted protective stops, reconcile partial/ambiguous fills and restarts, validate minimum notional/precision/fees, and pass Binance.US test-order and lifecycle checks. Never set `DRY_RUN=false` on this paper-only build.
+Use a Binance.US **system-generated HMAC Exchange API key** with Spot Trading enabled and **withdrawals disabled**. Do not put API keys in GitHub, source code, chat messages, or a public dashboard. Store them only in Railway Variables. Use IP restrictions where the deployment's outbound IP setup permits it.
 
+Risk defaults (all configurable as Railway variables):
 
-## Read-only dashboard
-- The worker serves a responsive Portuguese dashboard on `PORT` (default 8080).
-- Set a long random `DASHBOARD_TOKEN` in Railway secrets before exposing the service. API data requires an Authorization Bearer token; the page does not store the token in browser storage.
-- Dashboard is strictly read-only: it cannot submit, cancel, or modify orders.
-- Displays BTC/USD quote, worker mode, paper position, exposure, entry/exit history, stop and target, balances available in paper mode, and latest 100 events.
-- `/health` is a minimal unauthenticated health probe; all trading/account data is protected.
-- Expose the service on Railway port 8080 only after setting a strong dashboard token.
+- BTC/USD spot only; no margin, leverage, shorts, transfers, or withdrawals.
+- Maximum order: USD 10.
+- Maximum bot exposure: USD 20.
+- Daily realized-loss stop: USD 5; the pause resets at the next UTC day boundary.
+- 5-minute closed-candle entries with 15-minute trend confirmation; EMA 9/21, RSI(14), MACD histogram, VWAP, volume and ATR(14).
+- Target: 2% above entry; protective stop: 1.5 ATR below entry.
+- A market buy uses `quoteOrderQty`; after fill reconciliation, the worker places a Binance.US OCO sell with an exchange-hosted take-profit limit and stop-market leg.
+- If OCO protection cannot be confirmed, the worker attempts an emergency market exit and pauses. If order submission has an ambiguous network outcome, it reconciles by client order ID and does not blindly retry a buy.
+- One bot position at a time. Existing open BTCUSD orders/OCOs block new entries to avoid conflicting with manual orders.
+- Order intents, fills, events, state and daily P&L are persisted in SQLite at `/data/live_daytrader.sqlite3`; Railway must mount a persistent volume at `/data`.
+- The dashboard is read-only and token-protected. `/health` is available for Railway health checks.
+
+## Railway service variables
+
+Set these on the service (not in Git):
+
+- `BOT_MODE=live`
+- `DRY_RUN=false`
+- `LIVE_TRADING_ENABLED=true`
+- `BINANCEUS_API_KEY=<your system-generated API key>`
+- `BINANCEUS_API_SECRET=<your API secret>`
+- `DASHBOARD_TOKEN=<long random secret>`
+- `MAX_ORDER_USD=10`
+- `MAX_EXPOSURE_USD=20`
+- `MAX_DAILY_LOSS_USD=5`
+- `POLL_SECONDS=30`
+- `BINANCEUS_SYMBOL=BTCUSD`
+- `DB_PATH=/data/live_daytrader.sqlite3`
+
+When the API credentials become available, the worker verifies account trading permission, market availability, exchange filters and a non-executing test order before each live entry. No first trade is guaranteed: the signal rules must be satisfied and the USD balance must meet the exchange minimum.
+
+## Local verification
+
+```bash
+python -m pip install -r requirements.txt
+python -m unittest discover -s tests -v
+python live_trader.py
+```
+
+Live trading is financially risky. Stops do not guarantee a fill at the stop price; market gaps, exchange outages, API restrictions, fees, liquidity and partial fills can cause losses. Monitor the service and exchange account.
