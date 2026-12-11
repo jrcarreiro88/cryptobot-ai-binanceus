@@ -72,6 +72,8 @@ class TurtleBot:
             log.info("Binance.US private account read verified | USD_free=%s | BTC_free=%s",
                      (account.get("USD") or {}).get("free", 0),
                      (account.get("BTC") or {}).get("free", 0))
+        if not math.isfinite(config.DAILY_LOSS_LIMIT_USD) or config.DAILY_LOSS_LIMIT_USD <= 0:
+            raise RuntimeError("DAILY_LOSS_LIMIT_USD must be positive and finite")
         if config.DRY_RUN:
             # One-time migration from the earlier fixed-$1,000 paper wallet.
             if "paper_usd" not in self.state:
@@ -237,6 +239,46 @@ class TurtleBot:
         self.store.save(self.state)
         log.info("Closed %s; gross realized PnL approximately $%.4f", tag, pnl)
 
+    def check_daily_loss(self, price):
+        """Persist a UTC-day equity baseline and block new entries at the hard loss cap."""
+        if config.DRY_RUN:
+            return True
+        account = self.exchange.fetch_balance()
+        total = account.get("total") or {}
+        usd = float(total.get("USD") or 0)
+        btc = float(total.get("BTC") or 0)
+        equity = usd + btc * float(price)
+        if not math.isfinite(equity) or equity <= 0:
+            raise RuntimeError("Cannot verify live account equity; refusing new orders")
+        day = datetime.now(timezone.utc).date().isoformat()
+        baseline_day = self.state.get("daily_loss_day")
+        baseline = self.state.get("daily_start_equity_usd")
+        if baseline_day != day:
+            self.state["daily_loss_day"] = day
+            self.state["daily_start_equity_usd"] = equity
+            self.state["daily_loss_halted_day"] = None
+            self.store.save(self.state)
+            log.info("Daily loss baseline initialized | UTC=%s | equity=$%.2f | hard_limit=$%.2f",
+                     day, equity, config.DAILY_LOSS_LIMIT_USD)
+            return True
+        try:
+            baseline = float(baseline)
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError("Daily equity baseline is missing/corrupt; refusing new orders") from exc
+        if not math.isfinite(baseline) or baseline <= 0:
+            raise RuntimeError("Daily equity baseline is invalid; refusing new orders")
+        loss = baseline - equity
+        if loss >= config.DAILY_LOSS_LIMIT_USD:
+            self.state["daily_loss_halted_day"] = day
+            self.store.save(self.state)
+            log.error("DAILY LOSS LIMIT reached | loss=$%.2f | limit=$%.2f | new entries blocked",
+                      loss, config.DAILY_LOSS_LIMIT_USD)
+            return False
+        if self.state.get("daily_loss_halted_day") == day:
+            log.error("Daily loss halt remains active for UTC day %s", day)
+            return False
+        return True
+
     def run_once(self):
         candles = self.candles()
         levels = breakout_levels(candles)
@@ -290,6 +332,9 @@ class TurtleBot:
             if price <= campaign_stop:
                 self.close_lots(lots, "2N-stop", price)
                 return
+
+        if not self.check_daily_loss(price):
+            return
 
         lots = self.state["lots"]
         if int(self.state.get("units_added", len(lots))) >= config.MAX_UNITS:
