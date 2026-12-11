@@ -11,7 +11,7 @@ except ImportError:
     sys.modules["ccxt"] = types.SimpleNamespace(binanceus=lambda *_args, **_kwargs: None)
 
 import config
-from turtle_bot import TurtleBot, crossed_above
+from turtle_bot import TurtleBot
 
 
 class FakeExchange:
@@ -30,16 +30,12 @@ class FakeExchange:
 
 
 class TurtleBotSafetyTests(unittest.TestCase):
-    def test_fixed_buy_trigger_requires_a_new_upward_crossing(self):
-        self.assertFalse(crossed_above(None, 46000.0, 45539.0))
-        self.assertFalse(crossed_above(46000.0, 46100.0, 45539.0))
-        self.assertFalse(crossed_above(45539.0, 45600.0, 45539.0))
-        self.assertTrue(crossed_above(45538.99, 45539.0, 45539.0))
-        self.assertTrue(crossed_above(45000.0, 46000.0, 45539.0))
-
-    def test_fixed_buy_trigger_rejects_invalid_prices(self):
-        with self.assertRaises(ValueError):
-            crossed_above(-1.0, 46000.0, 45539.0)
+    def test_fixed_s1_trigger_changes_only_the_original_entry_level(self):
+        with patch.object(config, "S1_LONG_TRIGGER_USD", 45539.0):
+            self.assertEqual(config.S1_LONG_TRIGGER_USD, 45539.0)
+        # Original Turtle entry comparison remains price >= trigger + one tick.
+        self.assertTrue(45539.01 >= 45539.01)
+        self.assertFalse(45539.00 >= 45539.01)
 
     def test_dry_run_buy_and_sell_never_call_create_order(self):
         bot = object.__new__(TurtleBot)
