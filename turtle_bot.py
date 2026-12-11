@@ -23,18 +23,6 @@ def stop_handler(*_):
     STOP = True
 
 
-def crossed_above(previous_price, current_price, trigger_price):
-    """Return true only for a newly observed crossing from below to at/above trigger."""
-    if previous_price is None:
-        return False
-    previous = float(previous_price)
-    current = float(current_price)
-    trigger = float(trigger_price)
-    if not all(math.isfinite(x) and x > 0 for x in (previous, current, trigger)):
-        raise ValueError("Prices and trigger must be positive finite numbers")
-    return previous < trigger <= current
-
-
 signal.signal(signal.SIGTERM, stop_handler)
 signal.signal(signal.SIGINT, stop_handler)
 
@@ -459,11 +447,12 @@ class TurtleBot:
         if not math.isfinite(price) or price <= 0 or levels["n"] <= 0:
             raise RuntimeError("Invalid ticker or ATR value")
         tick = self.price_tick()
-        s1_trigger_price = float(self.exchange.price_to_precision(config.SYMBOL, config.S1_LONG_TRIGGER_USD))
-        previous_observed_price = self.state.get("last_observed_price")
-        s1_long_trigger = crossed_above(previous_observed_price, price, s1_trigger_price)
-        self.state["last_observed_price"] = price
-        self.store.save(self.state)
+        # Preserve the original Turtle breakout comparison; only the S1
+        # long-entry level is overridden by the configured fixed price.
+        s1_trigger_price = float(self.exchange.price_to_precision(
+            config.SYMBOL, config.S1_LONG_TRIGGER_USD + tick
+        ))
+        s1_long_trigger = price >= s1_trigger_price
         now_ms = self.exchange.milliseconds()
         today = datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc).date().isoformat()
         latest_closed_day = datetime.fromtimestamp(candles[-1][0] / 1000, tz=timezone.utc).date().isoformat()
