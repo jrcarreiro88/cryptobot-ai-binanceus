@@ -694,7 +694,7 @@ def main() -> None:
                     recover_pending(api, con, state, rules)
                 elif state.get("position"):
                     reconcile_position(api, con, state)
-                elif not state.get("halted"):
+                else:
                     candles1 = api.klines("1m", 800)
                     candles5 = api.klines("5m", 120)
                     closed1, closed5 = candles1[:-1], candles5[:-1]
