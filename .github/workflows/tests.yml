@@ -1,4 +1,4 @@
-name: Turtle BTC tests
+name: BTC Day Trader tests
 
 on:
   push:
