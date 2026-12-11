@@ -150,8 +150,9 @@ class LiveExecutionTests(unittest.TestCase):
     def test_btc_funding_converts_only_the_quote_shortfall(self):
         self.exchange.usd = 0.0
         before_btc = self.exchange.btc
-        self.live.preflight(10.0)
-        self.assertGreater(self.exchange.usd, 10.0)
+        result = self.live.preflight(10.0)
+        self.assertGreaterEqual(self.exchange.usd, 10.0)
+        self.assertLessEqual(result["quote_usd"], 10.0)
         self.assertLess(self.exchange.btc, before_btc)
         self.assertGreater(self.exchange.btc, 0.0)
 
