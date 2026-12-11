@@ -285,6 +285,19 @@ def trade_fee_quote(trades: list[dict[str, Any]], reference_price: Decimal,
 def order_fill_summary(api: BinanceUS, order: dict[str, Any]) -> dict[str, Decimal]:
     order_id = int(order["orderId"])
     trades = api.my_trades(order_id)
+    # FULL order responses include fills; use them if the account-trades endpoint
+    # has not indexed this execution yet.
+    if not trades and order.get("fills"):
+        trades = []
+        for fill in order["fills"]:
+            fill_qty = Decimal(str(fill.get("qty", "0")))
+            fill_price = Decimal(str(fill.get("price", "0")))
+            trades.append({
+                "qty": str(fill_qty),
+                "quoteQty": str(fill_qty * fill_price),
+                "commission": fill.get("commission", "0"),
+                "commissionAsset": fill.get("commissionAsset", "USD"),
+            })
     qty = Decimal(str(order.get("executedQty", "0") or "0"))
     quote = Decimal(str(order.get("cummulativeQuoteQty", "0") or "0"))
     if trades:
@@ -308,8 +321,9 @@ def get_oco_or_none(api: BinanceUS, client_id: str) -> dict[str, Any] | None:
 
 def attach_protection(api: BinanceUS, con: sqlite3.Connection,
                       state: dict[str, Any], pending: dict[str, Any],
-                      rules: dict[str, Any]) -> None:
-    buy_order = api.get_order(pending["buy_client_id"])
+                      rules: dict[str, Any],
+                      buy_order_override: dict[str, Any] | None = None) -> None:
+    buy_order = buy_order_override or api.get_order(pending["buy_client_id"])
     executed = Decimal(str(buy_order.get("executedQty", "0") or "0"))
     if buy_order.get("status") not in ("FILLED", "PARTIALLY_FILLED") and executed <= 0:
         if buy_order.get("status") in ("CANCELED", "REJECTED", "EXPIRED"):
@@ -531,7 +545,7 @@ def maybe_enter(api: BinanceUS, con: sqlite3.Connection,
     save_state(con, state)  # durable intent before submitting the real order
 
     try:
-        api.market_buy(budget, buy_id)
+        buy_response = api.market_buy(budget, buy_id)
     except requests.RequestException as exc:
         state["last_error"] = "Resultado da compra incerto; reconciliando por client order ID: " + str(exc)[:200]
         save_state(con, state)
@@ -543,7 +557,7 @@ def maybe_enter(api: BinanceUS, con: sqlite3.Connection,
         save_state(con, state)
         add_event(con, "BUY_REJECTED", {"reason": str(exc)[:500], "quote_budget": float(budget)})
         return
-    attach_protection(api, con, state, pending, rules)
+    attach_protection(api, con, state, pending, rules, buy_response)
 
 
 def set_setup_state(con: sqlite3.Connection, message: str) -> None:
