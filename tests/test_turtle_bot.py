@@ -63,7 +63,7 @@ class TurtleBotSafetyTests(unittest.TestCase):
         bot.confirmed_fill = MagicMock(return_value=(0.00018054, 50000.0))
         bot.store = MagicMock()
         bot.balances = MagicMock(side_effect=[{"USD": 0.0, "BTC": 0.0005},
-                                              {"USD": 9.97, "BTC": 0.0003}])
+                                              {"USD": 9.0, "BTC": 0.00031946}])
         bot.bot_qty = MagicMock(return_value=0.0)
         with patch.object(config, "DRY_RUN", False), patch.object(config, "MAX_ORDER_USD", 10.0), \
              patch.object(config, "MIN_QUOTE_RESERVE", 1.0), patch.object(config, "FEE_BUFFER", 0.003), \
