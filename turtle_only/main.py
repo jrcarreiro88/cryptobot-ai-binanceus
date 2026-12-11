@@ -14,7 +14,11 @@ from pathlib import Path
 
 import ccxt
 
-import btc_1m_worker
+try:
+    import btc_1m_worker
+except ModuleNotFoundError:
+    from turtle_only import btc_1m_worker
+
 import turtle_trading
 
 LOG = logging.getLogger("btc-1m-pro")
