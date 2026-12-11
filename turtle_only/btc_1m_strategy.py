@@ -1,143 +1,139 @@
-"""Confirmed-candle BTC/USD 1-minute strategy matching BTC 1M Pro inputs.
+"""Combined BTC 1M Pro + CCI/Bollinger Spot strategy.
 
-Signals are advisory only. This module never sends exchange orders.
+This ports the repository's existing BTC 1M Pro confirmation and CCI/Bollinger
+decision paths into the isolated worker. It produces signals only; no orders.
 """
-from math import isfinite
+import os
+from math import sqrt
 
-
-def _rma(values, period):
-    out = [None] * len(values)
-    seed = None
-    for i, value in enumerate(values):
-        if value is None:
-            continue
-        if seed is None:
-            window = values[max(0, i - period + 1):i + 1]
-            if len(window) == period and all(x is not None for x in window):
-                seed = sum(window) / period
-                out[i] = seed
-        else:
-            seed = (seed * (period - 1) + value) / period
-            out[i] = seed
-    return out
+try:
+    import btc_1m_pro
+except ModuleNotFoundError:
+    from turtle_only import btc_1m_pro
 
 
 def _sma(values, period):
-    out = [None] * len(values)
-    for i in range(period - 1, len(values)):
-        window = values[i - period + 1:i + 1]
-        if all(x is not None for x in window):
-            out[i] = sum(window) / period
-    return out
+    if len(values) < period:
+        return None
+    return sum(float(x) for x in values[-period:]) / period
 
 
-def _ema(values, period):
-    out = [None] * len(values)
-    alpha = 2.0 / (period + 1.0)
-    previous = None
-    for i, value in enumerate(values):
-        if previous is None:
-            window = values[max(0, i - period + 1):i + 1]
-            if len(window) == period:
-                previous = sum(window) / period
-                out[i] = previous
+def _bollinger(closes, period=20, deviations=2.6):
+    window = [float(x) for x in closes[-period:]]
+    middle = sum(window) / period
+    variance = sum((x - middle) ** 2 for x in window) / period
+    sigma = sqrt(variance)
+    return middle, middle + deviations * sigma, middle - deviations * sigma
+
+
+def _cci_series(candles, period=14):
+    typical = [(float(row[2]) + float(row[3]) + float(row[4])) / 3.0 for row in candles]
+    values = []
+    for end in range(period, len(typical) + 1):
+        window = typical[end - period:end]
+        mean = sum(window) / period
+        mean_deviation = sum(abs(value - mean) for value in window) / period
+        values.append((window[-1] - mean) / (0.015 * mean_deviation) if mean_deviation > 0 else 0.0)
+    return values
+
+
+def evaluate(candles, *, adx_min=22.0, volume_factor=1.2, bb_mult=None):
+    rows = list(candles or [])
+    if len(rows) < 220:
+        return {"signal": "WAIT", "ready": False, "reason": "Need at least 220 closed 1m candles", "bars": len(rows)}
+    multiplier = min(3.0, max(2.0, float(
+        os.getenv("BB_MULT", "2.6") if bb_mult is None else bb_mult
+    )))
+    pro = btc_1m_pro.evaluate(
+        rows, session_candles=rows, adx_min=adx_min, volume_factor=volume_factor
+    )
+    if not pro.get("ready"):
+        return {
+            "signal": "WAIT", "ready": False, "confirmed": True,
+            "reason": pro.get("reason", "BTC 1M Pro indicators not ready"),
+            "btc_1m_pro": pro,
+        }
+
+    opens = [float(row[1]) for row in rows]
+    highs = [float(row[2]) for row in rows]
+    lows = [float(row[3]) for row in rows]
+    closes = [float(row[4]) for row in rows]
+    volumes = [float(row[5] or 0.0) for row in rows]
+    cci_values = _cci_series(rows, 14)
+    if len(cci_values) < 3:
+        return {"signal": "WAIT", "ready": False, "confirmed": True, "reason": "CCI warmup incomplete"}
+    cci_averages = [
+        sum(cci_values[i - 2:i + 1]) / 3.0
+        for i in range(2, len(cci_values))
+    ]
+    cci_average = cci_averages[-1]
+    cci_previous = cci_averages[-2] if len(cci_averages) >= 2 else None
+    bb_mid, bb_upper, bb_lower = _bollinger(closes, 20, multiplier)
+    ema9 = btc_1m_pro._ema(closes, 9)
+    ema21 = btc_1m_pro._ema(closes, 21)
+    rsi14 = btc_1m_pro._rsi_series(closes, 14)[-1]
+    volume_average = _sma(volumes, 20)
+    volume_ratio = volumes[-1] / volume_average if volume_average and volume_average > 0 else None
+    typical = [(highs[i] + lows[i] + closes[i]) / 3.0 for i in range(len(rows) - 20, len(rows))]
+    vwap_volumes = volumes[-20:]
+    vwap_denominator = sum(vwap_volumes)
+    vwap20 = sum(p * v for p, v in zip(typical, vwap_volumes)) / vwap_denominator if vwap_denominator > 0 else None
+    close = closes[-1]
+    previous_close = closes[-2]
+    lower_touch = close <= bb_lower
+    upper_touch = close >= bb_upper
+    cci_recovering = cci_previous is not None and cci_average > cci_previous
+    price_recovering = close > previous_close
+    continuation_entry = (
+        ema9[-1] > ema21[-1] and close > ema9[-1] and vwap20 is not None
+        and close > vwap20 and rsi14 is not None and 50.0 <= rsi14 <= 72.0
+        and volume_ratio is not None and volume_ratio >= 1.05 and price_recovering
+    )
+    pro_buy = pro.get("signal") == "BUY"
+    pro_sell = pro.get("signal") == "SELL"
+    oversold_band_entry = cci_average <= -60.0 and lower_touch
+    recovering_entry = cci_average <= -60.0 and cci_recovering and price_recovering
+
+    if oversold_band_entry or recovering_entry or continuation_entry or pro_buy:
+        signal = "BUY"
+        if pro_buy and not (oversold_band_entry or recovering_entry or continuation_entry):
+            reason = "BUY BTC 1M Pro confirmado: " + str(pro.get("reason", "condições Pro alinhadas."))
+        elif oversold_band_entry:
+            reason = f"BUY CCI+Bollinger: CCI média {cci_average:.2f} <= -60 e fechamento tocou a banda inferior {bb_lower:.2f}."
+        elif recovering_entry:
+            reason = f"BUY recuperação: CCI média {cci_average:.2f} <= -60, CCI e preço subindo no candle fechado."
         else:
-            previous = alpha * value + (1.0 - alpha) * previous
-            out[i] = previous
-    return out
+            reason = "BUY continuação: EMA9>EMA21, preço acima de EMA9/VWAP20, RSI14 50–72, volume >=1,05x e candle positivo."
+    elif cci_average >= 100.0 or upper_touch or pro_sell:
+        signal = "SELL"
+        if pro_sell and cci_average < 100.0 and not upper_touch:
+            reason = "SELL BTC 1M Pro confirmado: " + str(pro.get("reason", "condições Pro alinhadas."))
+        else:
+            trigger = "CCI >= +100" if cci_average >= 100.0 else "banda superior Bollinger"
+            reason = f"SELL CCI+Bollinger: saída da posição comprada por {trigger}."
+    else:
+        signal = "WAIT"
+        blockers = []
+        if cci_average > -60.0:
+            blockers.append(f"CCI {cci_average:.2f} acima da zona de compra -60")
+        elif not lower_touch and not (cci_recovering and price_recovering):
+            blockers.append("aguardando toque na banda inferior ou recuperação confirmada")
+        if pro.get("signal") == "WAIT":
+            blockers.append(str(pro.get("reason", "BTC 1M Pro sem confirmação")))
+        reason = "WAIT CCI+Bollinger + BTC 1M Pro: " + "; ".join(blockers) + "."
 
-
-def _validate(candles):
-    rows = []
-    for row in candles or []:
-        if len(row) < 6:
-            raise ValueError("Expected OHLCV candles with six fields")
-        ts = int(row[0])
-        o, h, low, close, volume = map(float, row[1:6])
-        if not all(isfinite(x) for x in (o, h, low, close, volume)):
-            raise ValueError("Non-finite OHLCV value")
-        if min(o, h, low, close) <= 0 or volume < 0 or h < max(o, low, close) or low > min(o, close):
-            raise ValueError("Invalid OHLCV candle")
-        rows.append((ts, o, h, low, close, volume))
-    rows.sort(key=lambda x: x[0])
-    if len({r[0] for r in rows}) != len(rows):
-        raise ValueError("Duplicate candle timestamps")
-    return rows
-
-
-def evaluate(candles, *, adx_min=22.0, volume_factor=1.2):
-    """Evaluate the final fully-closed 1m candle supplied by the caller."""
-    rows = _validate(candles)
-    if len(rows) < 250:
-        return {"signal": "WAIT", "ready": False, "reason": "Need at least 250 closed 1m candles", "bars": len(rows)}
-    ts, opens, highs, lows, closes, volumes = zip(*rows)
-    n = len(rows)
-    ema9, ema21, ema200 = _ema(closes, 9), _ema(closes, 21), _ema(closes, 200)
-
-    gains, losses = [None], [None]
-    for i in range(1, n):
-        change = closes[i] - closes[i - 1]
-        gains.append(max(change, 0.0))
-        losses.append(max(-change, 0.0))
-    avg_gain, avg_loss = _rma(gains, 9), _rma(losses, 9)
-    rsi = [None] * n
-    for i in range(n):
-        if avg_gain[i] is not None and avg_loss[i] is not None:
-            if avg_loss[i] == 0:
-                rsi[i] = 100.0 if avg_gain[i] > 0 else 50.0
-            else:
-                rs = avg_gain[i] / avg_loss[i]
-                rsi[i] = 100.0 - (100.0 / (1.0 + rs))
-
-    tr, plus_dm, minus_dm = [None], [None], [None]
-    for i in range(1, n):
-        tr.append(max(highs[i] - lows[i], abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1])))
-        up, down = highs[i] - highs[i - 1], lows[i - 1] - lows[i]
-        plus_dm.append(up if up > down and up > 0 else 0.0)
-        minus_dm.append(down if down > up and down > 0 else 0.0)
-    atr = _rma(tr, 14)
-    atr_sma20 = _sma(atr, 20)
-    sm_tr, sm_plus, sm_minus = _rma(tr, 14), _rma(plus_dm, 14), _rma(minus_dm, 14)
-    dx = [None] * n
-    for i in range(n):
-        if sm_tr[i] and sm_tr[i] > 0 and sm_plus[i] is not None and sm_minus[i] is not None:
-            pdi = 100.0 * sm_plus[i] / sm_tr[i]
-            mdi = 100.0 * sm_minus[i] / sm_tr[i]
-            denom = pdi + mdi
-            dx[i] = 100.0 * abs(pdi - mdi) / denom if denom else 0.0
-    adx = _rma(dx, 14)
-    vol_sma20 = _sma(volumes, 20)
-
-    # VWAP is reset at 00:00 UTC, as in the bot's prior configuration.
-    current_day = ts[-1] // 86_400_000
-    cumulative_pv = cumulative_volume = 0.0
-    for i in range(n):
-        if ts[i] // 86_400_000 == current_day:
-            typical = (highs[i] + lows[i] + closes[i]) / 3.0
-            cumulative_pv += typical * volumes[i]
-            cumulative_volume += volumes[i]
-    vwap = cumulative_pv / cumulative_volume if cumulative_volume > 0 else None
-
-    i = n - 1
-    if any(series[i] is None for series in (ema9, ema21, ema200, rsi, atr, atr_sma20, adx, vol_sma20)) or any(series[i - 1] is None for series in (ema9, ema21)) or vwap is None:
-        return {"signal": "WAIT", "ready": False, "reason": "Indicators are warming up", "candle_time": ts[-1]}
-    candle_range = highs[i] - lows[i]
-    body_ratio = abs(closes[i] - opens[i]) / candle_range if candle_range > 0 else 0.0
-    volatility_ok = atr[i] > atr_sma20[i]
-    volume_ok = volumes[i] > vol_sma20[i] * float(volume_factor)
-    candle_ok = body_ratio > 0.55
-    strength_ok = adx[i] > float(adx_min)
-    filters_ok = volatility_ok and volume_ok and candle_ok and strength_ok
-    crossed_up = ema9[i] > ema21[i] and ema9[i - 1] <= ema21[i - 1]
-    crossed_down = ema9[i] < ema21[i] and ema9[i - 1] >= ema21[i - 1]
-    buy = crossed_up and closes[i] > vwap and closes[i] > ema200[i] and filters_ok and 53.0 <= rsi[i] <= 75.0
-    sell = crossed_down and closes[i] < vwap and closes[i] < ema200[i] and filters_ok and 25.0 <= rsi[i] <= 47.0
-    signal = "BUY" if buy else "SELL" if sell else "WAIT"
     return {
-        "signal": signal, "ready": True, "confirmed": True, "candle_time": ts[i],
-        "close": closes[i], "ema9": ema9[i], "ema21": ema21[i], "ema200": ema200[i],
-        "vwap_utc": vwap, "adx": adx[i], "atr": atr[i], "atr_sma20": atr_sma20[i],
-        "volume": volumes[i], "volume_sma20": vol_sma20[i], "rsi9": rsi[i],
-        "body_ratio": body_ratio, "filters_ok": filters_ok,
-        "reason": "BTC 1M Pro confirmed BUY" if buy else "BTC 1M Pro confirmed SELL" if sell else "No confirmed BTC 1M Pro signal",
+        "signal": signal, "ready": True, "confirmed": True,
+        "candle_time": int(rows[-1][0]), "close": close,
+        "ema9": ema9[-1], "ema21": ema21[-1], "ema200": pro.get("ema200"),
+        "vwap_utc": pro.get("vwap"), "vwap20": vwap20,
+        "adx": pro.get("adx14"), "atr": pro.get("atr14"),
+        "atr_sma20": pro.get("atr_sma20"), "rsi9": pro.get("rsi9"),
+        "rsi14": rsi14, "volume": volumes[-1], "volume_sma20": volume_average,
+        "volume_ratio": volume_ratio, "cci14": cci_values[-1],
+        "cci_average": cci_average, "cci_average_prev": cci_previous,
+        "bollinger_mid": bb_mid, "bollinger_upper": bb_upper,
+        "bollinger_lower": bb_lower, "bollinger_mult": multiplier,
+        "lower_band_touched": lower_touch, "upper_band_touched": upper_touch,
+        "btc_1m_pro": pro, "reason": reason,
     }
