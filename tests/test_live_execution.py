@@ -9,6 +9,7 @@ class FakeBinanceUS:
     def __init__(self, partial=False, usd=20.0, can_trade=True, fail_oco=False):
         self.partial = partial
         self.usd = usd
+        self.btc = 1.0
         self.can_trade = can_trade
         self.fail_oco = fail_oco
         self.order = None
@@ -27,7 +28,7 @@ class FakeBinanceUS:
         return {"canTrade": self.can_trade}
 
     def fetch_balance(self):
-        return {"USD": {"free": self.usd}, "BTC": {"free": 0.0005}}
+        return {"USD": {"free": self.usd}, "BTC": {"free": self.btc}}
 
     def fetch_trading_fee(self, symbol):
         return {"maker": 0.001, "taker": 0.001}
@@ -51,6 +52,20 @@ class FakeBinanceUS:
         return {}
 
     def privatePostOrder(self, params):
+        if params["side"] == "SELL":
+            quote = float(params["quoteOrderQty"])
+            qty = quote / 100.0
+            self.btc -= qty
+            self.usd += quote
+            self.order = {
+                "orderId": 499, "clientOrderId": params["newClientOrderId"],
+                "status": "FILLED", "executedQty": str(qty),
+                "cummulativeQuoteQty": str(quote),
+                "fills": [{"price": "100", "qty": str(qty),
+                           "quoteQty": str(quote), "commission": "0",
+                           "commissionAsset": "USD"}]
+            }
+            return self.order
         qty = 0.1 if not self.partial else 0.04
         self.order = {
             "orderId": 501, "clientOrderId": params["newClientOrderId"],
@@ -116,13 +131,22 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertTrue(self.exchange.deleted)
         self.assertAlmostEqual(float(self.exchange.oco_params["quantity"]), 0.0399, places=6)
 
+    def test_btc_funding_converts_only_the_quote_shortfall(self):
+        self.exchange.usd = 0.0
+        before_btc = self.exchange.btc
+        self.live.preflight(10.0)
+        self.assertGreater(self.exchange.usd, 10.0)
+        self.assertLess(self.exchange.btc, before_btc)
+        self.assertGreater(self.exchange.btc, 0.0)
+
     def test_missing_trade_permission_fails_closed(self):
         self.exchange.can_trade = False
         with self.assertRaises(LiveExecutionError):
             self.live.preflight(10.0)
 
-    def test_insufficient_usd_does_not_sell_manual_btc(self):
+    def test_insufficient_usd_and_btc_fails_without_order(self):
         self.exchange.usd = 0.0
+        self.exchange.btc = 0.0
         with self.assertRaises(LiveExecutionError):
             self.live.preflight(10.0)
         self.assertFalse(self.exchange.deleted)
