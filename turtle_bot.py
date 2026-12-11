@@ -108,6 +108,29 @@ class TurtleBot:
             raise RuntimeError(f"Need 56 completed daily candles; received {len(closed)}")
         return closed
 
+    def min_order_cost(self):
+        """Read market minimum notional, including Binance market-only filters."""
+        limits = self.market.get("limits") or {}
+        minimum = float((limits.get("cost") or {}).get("min") or 0)
+        filters = ((self.market.get("info") or {}).get("filters") or [])
+        for item in filters:
+            kind = item.get("filterType")
+            if kind == "MIN_NOTIONAL" and item.get("applyToMarket", True):
+                minimum = max(minimum, float(item.get("minNotional") or 0))
+            elif kind == "NOTIONAL" and item.get("applyMinToMarket", True):
+                minimum = max(minimum, float(item.get("minNotional") or 0))
+        return minimum
+
+    def min_order_amount(self):
+        """Read the market amount minimum from CCXT and Binance lot-size filters."""
+        limits = self.market.get("limits") or {}
+        minimum = float((limits.get("amount") or {}).get("min") or 0)
+        filters = ((self.market.get("info") or {}).get("filters") or [])
+        for item in filters:
+            if item.get("filterType") in ("LOT_SIZE", "MARKET_LOT_SIZE"):
+                minimum = max(minimum, float(item.get("minQty") or 0))
+        return minimum
+
     def price_tick(self):
         filters = ((self.market or {}).get("info") or {}).get("filters") or []
         for item in filters:
@@ -123,16 +146,15 @@ class TurtleBot:
     def verify_live_order_capabilities(self):
         """Use Binance.US test-order endpoint to verify Spot TRADE permission without a fill."""
         price = float(self.exchange.fetch_ticker(config.SYMBOL)["last"])
-        limits = self.market.get("limits") or {}
-        min_cost = float((limits.get("cost") or {}).get("min") or 0)
-        min_amount = float((limits.get("amount") or {}).get("min") or 0)
-        qty = self.amount_precision(max(min_amount, min_cost / price if min_cost else min_amount))
+        min_cost = self.min_order_cost()
+        min_amount = self.min_order_amount()
+        stop_price = float(self.exchange.price_to_precision(config.SYMBOL, price * 0.95))
+        qty = self.amount_precision(max(min_amount, (min_cost * 1.02) / stop_price if min_cost else min_amount))
         if qty <= 0 or qty * price > config.MAX_ORDER_USD + 1e-8:
-            raise RuntimeError("Cannot safely preflight a market order within MAX_ORDER_USD")
+            raise RuntimeError("Cannot safely preflight market and STOP_LOSS orders within MAX_ORDER_USD")
         test_id = ("turtle-perm-" + uuid.uuid4().hex[:10])[:32]
         self.exchange.create_order(config.SYMBOL, "market", "buy", qty, None,
                                    {"newClientOrderId": test_id, "test": True})
-        stop_price = float(self.exchange.price_to_precision(config.SYMBOL, price * 0.95))
         stop_lot = {"qty": qty, "stop_price": stop_price}
         stop_id = ("turtle-stoptest-" + uuid.uuid4().hex[:8])[:32]
         self.exchange.create_order(config.SYMBOL, "STOP_LOSS", "sell", qty, None,
@@ -157,9 +179,8 @@ class TurtleBot:
             log.warning("USD funding skipped: insufficient unallocated BTC within the $%.2f conversion cap",
                         config.MAX_ORDER_USD)
             return balances["USD"]
-        limits = self.market.get("limits") or {}
-        min_cost = float((limits.get("cost") or {}).get("min") or 0)
-        min_amount = float((limits.get("amount") or {}).get("min") or 0)
+        min_cost = self.min_order_cost()
+        min_amount = self.min_order_amount()
         if qty < min_amount or qty * price < min_cost:
             log.warning("USD funding skipped: BTC conversion is below exchange minimum")
             return balances["USD"]
@@ -631,9 +652,8 @@ class TurtleBot:
         qty = self.amount_precision(notional / price)
         if qty <= 0:
             return
-        limits = self.market.get("limits") or {}
-        min_cost = float((limits.get("cost") or {}).get("min") or 0)
-        min_amount = float((limits.get("amount") or {}).get("min") or 0)
+        min_cost = self.min_order_cost()
+        min_amount = self.min_order_amount()
         if qty < min_amount or qty * price < min_cost:
             log.info("Signal skipped: below exchange minimum (qty=%s, notional=$%.4f)", qty, qty * price)
             return
