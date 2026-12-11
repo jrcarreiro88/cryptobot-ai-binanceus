@@ -11,13 +11,11 @@ persistent volume at `/data`.
 - Paper execution and ledger: `btc_1m_worker.py`
 - Market/account filter helpers: `turtle_exchange_filters.py`
 - The signal engine evaluates completed 1-minute BTC/USD candles only.
-- Indicators: EMA 9/21/200, UTC-day VWAP, DMI/ADX(14,14), ATR(14) compared
-  with its 20-period SMA, volume compared with 20-period SMA × 1.2,
-  candle body/range > 0.55, and RSI(9).
-- BUY: confirmed EMA9 crossover above EMA21, close above VWAP and EMA200,
-  ADX > 22, volatility/volume/candle filters pass, RSI 53–75.
-- SELL: confirmed EMA9 crossunder below EMA21, close below VWAP and EMA200,
-  same volatility/volume/candle filters, RSI 25–47.
+- Combined signal engine preserves the repository's CCI(14)/SMA(3) + Bollinger(20) entry/exit paths and the BTC 1M Pro confirmation path.
+- Bollinger deviation defaults to 2.6 (`BB_MULT`, safely clamped to 2.0–3.0) to keep more 1m opportunities; 3.0 is stricter and produces fewer signals.
+- BTC 1M Pro uses EMA 9/21/200, UTC-day VWAP, DMI/ADX(14,14), ATR(14) versus its 20-period SMA, volume versus SMA20 × 1.2, candle body/range > 0.55, and RSI(9).
+- CCI/Bollinger BUY paths: CCI average <= -60 with lower-band touch; confirmed CCI/price recovery from oversold; continuation when EMA9>EMA21, close>EMA9/VWAP20, RSI14 50–72, volume >=1.05x and price rising; or BTC 1M Pro BUY.
+- SELL/exit paths: CCI average >= +100, upper Bollinger touch, or BTC 1M Pro SELL. No short positions are opened.
 - VWAP uses the complete current UTC day; the worker pages through the Binance.US
   1-minute candle endpoint to avoid calculating VWAP from a partial day.
 
@@ -29,7 +27,8 @@ persistent volume at `/data`.
 - Daily paper loss breaker: USD 10.
 - Paper fee estimate defaults to 0.1% and can be configured with
   `TURTLE_FEE_RATE`. It is not a claim about the user's actual exchange rate.
-- Paper exits occur on the confirmed SELL signal or a 2% net take-profit target after modeled entry and exit fees (configurable with `BTC_1M_NET_TAKE_PROFIT`).\n- Paper orders are simulated from confirmed candle closes and persisted to
+- Paper exits occur on the confirmed SELL signal or a 2% net take-profit target after modeled entry and exit fees (configurable with `BTC_1M_NET_TAKE_PROFIT`).
+- Paper orders are simulated from confirmed candle closes and persisted to
   `/data/btc_1m_pro_paper.json`.
 
 ## Live release gate
