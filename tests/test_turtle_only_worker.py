@@ -19,14 +19,16 @@ class FakeExchange:
         self.last = last
 
     def milliseconds(self):
-        return 200 * 86_400_000
+        return 200 * 86_400_000 + 301 * 60_000
 
-    def fetch_ohlcv(self, symbol, timeframe, limit):
+    def fetch_ohlcv(self, symbol, timeframe, limit=500, since=None):
         rows = []
-        for i in range(100):
-            close = 50000 + i * 10
-            rows.append([i * 86_400_000, close - 5, close + 20, close - 20, close, 100])
-        return rows
+        for i in range(300):
+            close = 50000 + i * 2
+            row = [200 * 86_400_000 + i * 60_000, close - 1, close + 5, close - 5, close, 100]
+            if since is None or row[0] >= since:
+                rows.append(row)
+        return rows[:limit] if since is not None else rows[-limit:]
 
     def fetch_ticker(self, symbol):
         return {"last": self.last}
@@ -123,14 +125,14 @@ class TurtleOnlyWorkerTests(unittest.TestCase):
     def test_paper_cycle_uses_turtle_engine_and_persists_state(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "turtle_only_state.json"
-            original = worker.STATE_PATH
+            original = worker.btc_1m_worker.STATE_PATH
             try:
-                worker.STATE_PATH = path
+                worker.btc_1m_worker.STATE_PATH = path
                 worker.run_once(FakeExchange())
                 self.assertTrue(path.exists())
-                self.assertEqual(worker._load_state()["version"], 2)
+                self.assertEqual(json.loads(path.read_text())["version"], 1)
             finally:
-                worker.STATE_PATH = original
+                worker.btc_1m_worker.STATE_PATH = original
 
 
 
