@@ -652,9 +652,8 @@ class TurtleBot:
         qty = self.amount_precision(notional / price)
         if qty <= 0:
             return
-        limits = self.market.get("limits") or {}
-        min_cost = float((limits.get("cost") or {}).get("min") or 0)
-        min_amount = float((limits.get("amount") or {}).get("min") or 0)
+        min_cost = self.min_order_cost()
+        min_amount = self.min_order_amount()
         if qty < min_amount or qty * price < min_cost:
             log.info("Signal skipped: below exchange minimum (qty=%s, notional=$%.4f)", qty, qty * price)
             return
