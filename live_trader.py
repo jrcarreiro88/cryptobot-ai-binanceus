@@ -751,6 +751,35 @@ def main() -> None:
                     closed1d = candles1d[:-1]
                     if len(closed5) >= 20 and len(closed15) >= 2 and len(closed1d) >= 51:
                         analysis = analyze(closed5, closed15, closed1d)
+                        # Diagnostic-only shadow pass: evaluate intraday structure when
+                        # the daily SMA50 gate blocks the live strategy. This result is
+                        # recorded for research and is NEVER passed to maybe_enter().
+                        if (
+                            analysis.get("signal") == "HOLD"
+                            and analysis.get("daily_bias_blocked") is True
+                        ):
+                            shadow = analyze(
+                                closed5, closed15, closed1d, enforce_daily_bias=False
+                            )
+                            add_event(con, "SHADOW_ANALYSIS", {
+                                "signal": shadow.get("signal"),
+                                "reason": shadow.get("reason"),
+                                "daily_bias": shadow.get("daily_bias"),
+                                "daily_sma50": shadow.get("daily_sma50"),
+                                "entry_price": shadow.get("entry_price"),
+                                "stop_price": shadow.get("stop_price"),
+                                "target_price": shadow.get("target_price"),
+                                "reward_risk": shadow.get("reward_risk"),
+                                "confluence_score": shadow.get("confluence_score"),
+                                "confluences": shadow.get("confluences"),
+                                "trading_date": shadow.get("trading_date"),
+                                "execution": "DISABLED_SHADOW_ONLY",
+                            })
+                            log.info(
+                                "SHADOW_ANALYSIS | signal=%s | daily_bias=%s | confluence=%s | reason=%s | execution=DISABLED",
+                                shadow.get("signal"), shadow.get("daily_bias"),
+                                shadow.get("confluence_score"), shadow.get("reason"),
+                            )
                         bar = int(closed5[-1][0])
                         state["last_signal"] = analysis.get("signal", "HOLD")
                         if analysis.get("signal") != "BUY":
