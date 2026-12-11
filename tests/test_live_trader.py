@@ -4,7 +4,9 @@ import unittest
 from decimal import Decimal
 from unittest.mock import Mock, patch
 
-from live_trader import (BinanceUS, floor_to_step, ceil_to_step,\n                          validate_account_trading_permission)
+from live_trader import (
+    BinanceUS, floor_to_step, ceil_to_step, validate_account_trading_permission
+)
 
 class DecimalRuleTests(unittest.TestCase):
     def test_floor_quantity_to_exchange_step(self):
