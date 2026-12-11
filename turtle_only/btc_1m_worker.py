@@ -58,6 +58,18 @@ def _utc_day():
     return datetime.now(timezone.utc).date().isoformat()
 
 
+def net_take_profit_price(position, fee_rate, target_net=0.02):
+    """Price required to realize target net return after modeled entry/exit fees."""
+    qty = float(position.get("qty", 0.0))
+    entry_cost = float(position.get("cost_usd", 0.0))
+    entry_fee = float(position.get("entry_fee_usd", 0.0))
+    fee_rate = max(0.0, float(fee_rate))
+    if qty <= 0 or entry_cost <= 0 or fee_rate >= 1.0:
+        raise ValueError("Invalid position or fee rate for net take-profit calculation.")
+    required_net_proceeds = (entry_cost + entry_fee) * (1.0 + max(0.0, float(target_net)))
+    return required_net_proceeds / (qty * (1.0 - fee_rate))
+
+
 def run_once(exchange):
     limits = _limits()
     now_ms = exchange.milliseconds()
@@ -137,7 +149,11 @@ def run_once(exchange):
             else:
                 LOG.info("BTC_1M_PRO_BUY_BLOCKED reasons=%s", ",".join(checked["reasons"]))
 
-    elif signal["signal"] == "SELL" and position is not None:
+    elif position is not None and (
+        signal["signal"] == "SELL"
+        or price >= net_take_profit_price(position, limits["fee_rate"], limits["net_take_profit"])
+    ):
+        exit_reason = "BTC_1M_PRO_SELL_SIGNAL" if signal["signal"] == "SELL" else "NET_TAKE_PROFIT"
         checked = turtle_exchange_filters.validate_market_order(
             qty, price, market, account_filters=[]
         )
@@ -156,7 +172,7 @@ def run_once(exchange):
                 "entry_price": position["entry_price"], "exit_price": price,
                 "qty": sell_qty, "net_pnl_usd": net_pnl,
                 "entry_candle_time": position["entry_candle_time"],
-                "exit_candle_time": candle_time,
+                "exit_candle_time": candle_time, "exit_reason": exit_reason,
             })
             state["trades"] = state["trades"][-200:]
             state["position"] = None
