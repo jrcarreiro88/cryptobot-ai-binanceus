@@ -148,13 +148,13 @@ class TurtleBot:
         price = float(self.exchange.fetch_ticker(config.SYMBOL)["last"])
         min_cost = self.min_order_cost()
         min_amount = self.min_order_amount()
-        qty = self.amount_precision(max(min_amount, (min_cost * 1.02) / price if min_cost else min_amount))
+        stop_price = float(self.exchange.price_to_precision(config.SYMBOL, price * 0.95))
+        qty = self.amount_precision(max(min_amount, (min_cost * 1.02) / stop_price if min_cost else min_amount))
         if qty <= 0 or qty * price > config.MAX_ORDER_USD + 1e-8:
-            raise RuntimeError("Cannot safely preflight a market order within MAX_ORDER_USD")
+            raise RuntimeError("Cannot safely preflight market and STOP_LOSS orders within MAX_ORDER_USD")
         test_id = ("turtle-perm-" + uuid.uuid4().hex[:10])[:32]
         self.exchange.create_order(config.SYMBOL, "market", "buy", qty, None,
                                    {"newClientOrderId": test_id, "test": True})
-        stop_price = float(self.exchange.price_to_precision(config.SYMBOL, price * 0.95))
         stop_lot = {"qty": qty, "stop_price": stop_price}
         stop_id = ("turtle-stoptest-" + uuid.uuid4().hex[:8])[:32]
         self.exchange.create_order(config.SYMBOL, "STOP_LOSS", "sell", qty, None,
