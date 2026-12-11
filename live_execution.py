@@ -110,7 +110,10 @@ class BinanceUSLive:
         if usd + 1e-8 >= quote_usd:
             return
         shortfall = quote_usd - usd
-        target_quote = min(ORDER_CAP_USD + 0.25, shortfall * (1 + fee_rate + 0.002))
+        market = self.exchange.market(SYMBOL)
+        min_cost = _f(((market.get("limits") or {}).get("cost") or {}).get("min"), 1.0)
+        target_quote = min(ORDER_CAP_USD + 0.25,
+                           max(min_cost, shortfall * (1 + fee_rate + 0.002)))
         book = self.exchange.fetch_order_book(SYMBOL, limit=50)
         bids = book.get("bids") or []
         if not bids:
@@ -333,6 +336,15 @@ class BinanceUSLive:
             return "DAILY_STOP"
         quote = min(ORDER_CAP_USD, EXPOSURE_CAP_USD)
         preflight = self.preflight(quote)
+        atr_value = _f(atr_value)
+        if atr_value <= 0:
+            raise LiveExecutionError("ATR inválido; compra bloqueada.")
+        estimated_stop = preflight["estimated_avg"] - 1.5 * atr_value
+        estimated_last = _f(self.exchange.fetch_ticker(SYMBOL).get("last"))
+        friction = preflight["fee_rate"] + MAX_SLIPPAGE
+        estimated_risk = (preflight["estimated_avg"] - estimated_stop) * preflight["estimated_qty"] + quote * 2 * friction
+        if not (0 < estimated_stop < estimated_last) or estimated_risk > DAILY_LOSS_LIMIT_USD:
+            raise LiveExecutionError("Stop/risk pré-calculado não cabe no limite diário de perda; compra bloqueada.")
         client_id = "BTCDTBUY" + uuid.uuid4().hex[:20]
         state["intent"] = {"clientOrderId": client_id, "bar": int(bar),
                            "quote": quote, "atr": float(atr_value),
@@ -444,6 +456,11 @@ class BinanceUSLive:
 
     def reconcile(self):
         state = self._state()
+        today = datetime.now(timezone.utc).date().isoformat()
+        if state.get("day") != today:
+            state["day"] = today
+            state["daily_pnl"] = 0.0
+            self._save(state)
         if state.get("fundingIntent"):
             funding = state["fundingIntent"]
             try:
@@ -453,9 +470,19 @@ class BinanceUSLive:
                 self._save(state)
                 raise LiveExecutionError("Conversão BTC/USD pendente não pôde ser reconciliada.") from exc
             if _status(order) in ("NEW", "PARTIALLY_FILLED"):
+                try:
+                    self._private("privateDeleteOrder", {
+                        "symbol": RAW_SYMBOL, "origClientOrderId": funding["clientOrderId"]
+                    })
+                    order = self._query_order_by_client_id(funding["clientOrderId"])
+                except Exception as exc:
+                    state["halted"] = True
+                    self._save(state)
+                    raise LiveExecutionError("Não foi possível cancelar/reconciliar conversão parcial.") from exc
+            if _status(order) not in ("FILLED", "EXPIRED", "CANCELED", "REJECTED"):
                 state["halted"] = True
                 self._save(state)
-                raise LiveExecutionError("Conversão ainda aberta após reinício; revisão necessária.")
+                raise LiveExecutionError("Conversão ainda não está em estado terminal.")
             if _f(order.get("cummulativeQuoteQty")) <= 0:
                 state["halted"] = True
                 self._save(state)
