@@ -198,14 +198,14 @@ class BinanceUSLive:
         fee_rate = self._fee_rate()
         if quote_usd > ORDER_CAP_USD or quote_usd > EXPOSURE_CAP_USD:
             raise LiveExecutionError("Limite interno de ordem/exposição excedido.")
-        self._fund_quote_from_btc(quote_usd, fee_rate)
-        usd, _ = self._balances()
-        if usd + 1e-8 < quote_usd:
-            raise LiveExecutionError("Saldo USD livre insuficiente após conversão limitada.")
         market = self.exchange.market(SYMBOL)
         min_cost = _f(((market.get("limits") or {}).get("cost") or {}).get("min"), 0)
         if min_cost and quote_usd + 1e-8 < min_cost:
             raise LiveExecutionError("Ordem abaixo do notional mínimo do mercado.")
+        self._fund_quote_from_btc(quote_usd, fee_rate)
+        usd, _ = self._balances()
+        if usd + 1e-8 < quote_usd:
+            raise LiveExecutionError("Saldo USD livre insuficiente após conversão limitada.")
         book = self.exchange.fetch_order_book(SYMBOL, limit=50)
         asks = book.get("asks") or []
         if not asks:
