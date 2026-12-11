@@ -67,5 +67,53 @@ class TurtleBotSafetyTests(unittest.TestCase):
             self.assertIs(config.env_bool("DRY_RUN", True), False)
 
 
+    def test_run_once_uses_validated_atr_n_for_existing_position(self):
+        from datetime import datetime, timezone
+        from unittest.mock import MagicMock, patch
+
+        bot = object.__new__(TurtleBot)
+        bot.state = {
+            "lots": [{"qty": 0.0001, "entry_price": 49000.0, "stop_price": 40000.0,
+                      "system": 1, "entry_day": "2026-12-10", "order_id": "existing"}],
+            "units_added": 1, "campaign_pnl": 0.0, "campaign_system": 1,
+            "s1_filter_version": 1, "s1_virtual_signal": None,
+            "last_s1_breakout_winner": None, "last_processed_bar": None,
+            "last_s1_signal_day": None, "last_s2_signal_day": None,
+        }
+        bot.store = MagicMock()
+        bot.exchange = MagicMock()
+        bot.exchange.fetch_ticker.return_value = {"last": 50000.0}
+        now = datetime(2026, 12, 11, tzinfo=timezone.utc)
+        bot.exchange.milliseconds.return_value = int(now.timestamp() * 1000)
+        candles = [[int((now.timestamp() - (56-i)*86400) * 1000), 49000, 50000, 48000, 49500, 1]
+                   for i in range(56)]
+        levels = {
+            "n": 3000.0, "s1_entry": 51000.0, "s1_short_entry": 47000.0,
+            "s2_entry": 52000.0, "s1_exit": 45000.0, "s1_exit_high": 51000.0,
+            "s2_exit": 44000.0, "s2_exit_high": 52000.0,
+        }
+        with patch.object(bot, "candles", return_value=candles), \
+             patch.object(bot, "price_tick", return_value=0.01), \
+             patch("turtle_bot.breakout_levels", return_value=levels):
+            bot.run_once()
+        bot.store.save.assert_called()
+
+    def test_run_once_rejects_invalid_atr_n(self):
+        from datetime import datetime, timezone
+        from unittest.mock import MagicMock, patch
+
+        bot = object.__new__(TurtleBot)
+        bot.state = {"lots": [], "s1_filter_version": 1, "s1_virtual_signal": None}
+        bot.store = MagicMock()
+        bot.exchange = MagicMock()
+        bot.exchange.milliseconds.return_value = int(datetime(2026, 12, 11, tzinfo=timezone.utc).timestamp() * 1000)
+        candles = [[int((datetime(2026, 12, 11, tzinfo=timezone.utc).timestamp() - (56-i)*86400) * 1000),
+                    49000, 50000, 48000, 49500, 1] for i in range(56)]
+        levels = {"n": 0.0}
+        with patch.object(bot, "candles", return_value=candles), \
+             patch("turtle_bot.breakout_levels", return_value=levels):
+            with self.assertRaisesRegex(RuntimeError, "Invalid ATR/N"):
+                bot.run_once()
+
 if __name__ == "__main__":
     unittest.main()
