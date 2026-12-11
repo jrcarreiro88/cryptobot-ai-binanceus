@@ -31,8 +31,8 @@ class TurtleBot:
             raise ValueError("MAX_UNITS must be between 1 and 4")
         if config.MAX_ORDER_USD <= 0 or config.MAX_POSITION_USD <= 0:
             raise ValueError("Order and position caps must be positive")
-        if not config.DRY_RUN and (not config.API_KEY or not config.API_SECRET):
-            raise RuntimeError("Live mode requires Binance.US API key and secret")
+        if (not config.DRY_RUN or config.VERIFY_ACCOUNT_READS) and (not config.API_KEY or not config.API_SECRET):
+            raise RuntimeError("Account verification/live mode requires Binance.US API key and secret")
         self.exchange = ccxt.binanceus({
             "apiKey": config.API_KEY, "secret": config.API_SECRET,
             "enableRateLimit": True, "timeout": 15000,
@@ -55,8 +55,13 @@ class TurtleBot:
             raise RuntimeError("Unreconciled pending order exists; bot halted to prevent duplicate execution")
         if self.state.get("halted"):
             raise RuntimeError("Bot state is HALTED; manual reconciliation is required")
-        if not config.DRY_RUN and not self.exchange.fetch_balance():
-            raise RuntimeError("Could not verify Binance.US account")
+        if (not config.DRY_RUN or config.VERIFY_ACCOUNT_READS):
+            account = self.exchange.fetch_balance()
+            if not account:
+                raise RuntimeError("Could not verify Binance.US account balance")
+            log.info("Binance.US private account read verified | USD_free=%s | BTC_free=%s",
+                     (account.get("USD") or {}).get("free", 0),
+                     (account.get("BTC") or {}).get("free", 0))
         log.info("Turtle BTC initialized | symbol=%s | dry_run=%s | per_order_cap=$%.2f | position_cap=$%.2f",
                  config.SYMBOL, config.DRY_RUN, config.MAX_ORDER_USD, config.MAX_POSITION_USD)
 
@@ -69,7 +74,7 @@ class TurtleBot:
         return closed
 
     def balances(self):
-        if config.DRY_RUN:
+        if config.DRY_RUN and not config.VERIFY_ACCOUNT_READS:
             return {"USD": 1000.0, "BTC": 0.0}
         b = self.exchange.fetch_balance()
         return {"USD": float((b.get("USD") or {}).get("free", 0)),
