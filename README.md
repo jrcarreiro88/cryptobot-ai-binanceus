@@ -1,16 +1,21 @@
 # BTC Day Trader — Binance.US Spot
 
-The sole active worker is a conservative BTC/USD day trader. It reads completed 5-minute candles for entries and completed 15-minute candles for trend confirmation. Indicators: EMA 9/21, RSI(14), MACD histogram, session VWAP, volume confirmation and ATR(14).
+The active worker reads completed 5-minute candles for entries and completed 15-minute candles for trend confirmation. Indicators: EMA 9/21, RSI(14), MACD histogram, session VWAP, volume confirmation and ATR(14).
 
 ## Safety state
-- This release is **paper-only**. It refuses startup unless `DRY_RUN=true`; it has no live order submission path.
-- Hard-coded maximum simulated order: USD 10.
-- Hard-coded maximum simulated position exposure: USD 20.
-- Simulated wallet starts at USD 20 and persists in SQLite.
-- BTC/USD only; no leverage, no withdrawals, no shorting.
-- Simulated stop: 1.5 ATR; target: 2.5% gross, reserving estimated round-trip fees and 0.15% slippage per side to target approximately 2% net in the model. Exits use completed-candle OHLC and assume the stop first if both levels are touched. Fills are simulated, not exchange executions.
-- Daily simulated loss stop: USD 5.
-- SQLite audit/events persist at `/data/daytrader.sqlite3`.
+- Production remains **paper-only** unless both `DRY_RUN=false` and `LIVE_TRADING_ENABLED=true` are explicitly set.
+- Live order/exposure limits are hard-coded: maximum USD 10 per entry and USD 20 total bot exposure; one bot-owned BTC position at a time.
+- BTC/USD spot only; no leverage, shorting, margin, or withdrawal calls.
+- The live executor checks account trade permission, USD free balance, market depth/slippage, actual taker fee, market-order test endpoint and STOP_LOSS test endpoint before an entry.
+- Live entries use MARKET with a unique client order ID. Partial fills are reconciled and the unfilled remainder is canceled before protection.
+- Each filled entry is persisted before an exchange-hosted OCO SELL is submitted. The OCO pairs a take-profit LIMIT with a Binance.US STOP_LOSS market leg. The OCO is queried back and both legs must be confirmed before the bot considers the position protected.
+- The target is dynamically sized to model approximately 2% net after the retrieved taker fee and 0.15% estimated slippage on each side. Actual fees, spreads, liquidity and gaps can still produce a different result.
+- If USD is short, the bot may sell only the minimum free BTC needed to fund one capped entry (never more than USD 10 per conversion order), after checking bid depth and a 0.15% slippage ceiling; the remaining BTC is left untouched. It does not otherwise sell manually held BTC and never places a discretionary emergency market sell.
+- Restart recovery queries the original client order ID and OCO list. Unknown, canceled, incomplete or unprotected states halt new entries. Partial OCO exits are reconciled and the residual bot position is re-protected before another entry.
+- Daily realized-loss stop: USD 5.
+- The exchange test-order endpoint does **not** validate an OCO list as a whole or simulate fills. A live OCO acceptance and complete real fill/exit lifecycle still require an account-level validation; this build therefore does not enable live mode in production.
+- Binance.US stop orders and OCOs are exchange-hosted, but a stop-market execution can still slip during gaps or low liquidity. Protection is not a guarantee against loss.
+- SQLite audit/events persist at `/data/daytrader.sqlite3`. Historical Turtle database is not read by this worker.
 - Exchange/network outages can interrupt scanning; 24/7 uptime is not guaranteed.
 
 ## Run
@@ -18,4 +23,4 @@ The sole active worker is a conservative BTC/USD day trader. It reads completed 
 `python -m unittest discover -s tests -v`
 `python daytrader.py`
 
-Live execution is intentionally not enabled in this release. Before live trading, a separate reviewed implementation must add exchange-hosted protective stops, reconcile partial/ambiguous fills and restarts, validate minimum notional/precision/fees, and pass Binance.US test-order and lifecycle checks. Never set `DRY_RUN=false` on this paper-only build.
+Keep `DRY_RUN=true` and `LIVE_TRADING_ENABLED=false` until the Binance.US account-level OCO and lifecycle checks have passed. Never commit API credentials.
