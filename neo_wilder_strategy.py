@@ -151,6 +151,8 @@ def analyze(
     closed_5m: list[list[Any]],
     closed_15m: list[list[Any]],
     closed_1d: list[list[Any]],
+    *,
+    enforce_daily_bias: bool = True,
 ) -> dict[str, Any]:
     """Produce a long-only setup from multi-timeframe Neo Wilder confluence.
 
@@ -176,10 +178,11 @@ def analyze(
     daily_bias = "LONG" if daily_close > daily_sma50 else (
         "SHORT" if daily_close < daily_sma50 else "NEUTRAL"
     )
-    if daily_bias != "LONG":
+    if daily_bias != "LONG" and enforce_daily_bias:
         return _hold(
             "Viés diário não comprador; BTC/USD spot não abre posições vendidas.",
             trading_date=trading_day, daily_bias=daily_bias, daily_sma50=daily_sma50,
+            daily_bias_blocked=True,
         )
 
     swing_highs, swing_lows = confirmed_swings(closed_15m)
@@ -253,7 +256,7 @@ def analyze(
     )
 
     confluences = {
-        "daily_sma50_bias": True,
+        "daily_sma50_bias": daily_bias == "LONG",
         "market_structure_hh_hl_or_bos": bullish_structure,
         "liquidity_sweep": liquidity_sweep,
         "volume_profile_poc_reclaim": poc_reclaim,
