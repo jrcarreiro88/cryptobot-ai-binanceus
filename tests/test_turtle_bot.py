@@ -116,6 +116,54 @@ class TurtleBotSafetyTests(unittest.TestCase):
                 bot.run_once()
 
 
+    def test_live_protective_stop_is_validated_then_placed_and_persisted(self):
+        from unittest.mock import MagicMock, patch
+        bot = object.__new__(TurtleBot)
+        bot.state = {"lots": []}
+        bot.store = MagicMock()
+        bot.exchange = MagicMock()
+        bot.exchange.price_to_precision.return_value = "45000.00"
+        bot.exchange.fetch_ticker.return_value = {"last": 50000.0}
+        bot.exchange.create_order.return_value = {"id": "stop-123", "status": "open"}
+        lot = {"qty": 0.0001, "stop_price": 45000.0}
+        with patch.object(config, "DRY_RUN", False), patch.object(config, "SYMBOL", "BTC/USD"):
+            bot.ensure_protective_stop(lot)
+        self.assertEqual(bot.exchange.create_order.call_count, 2)
+        test_params = bot.exchange.create_order.call_args_list[0].args[5]
+        live_params = bot.exchange.create_order.call_args_list[1].args[5]
+        self.assertTrue(test_params["test"])
+        self.assertNotIn("test", live_params)
+        self.assertEqual(lot["protective_stop"]["order_id"], "stop-123")
+        self.assertEqual(lot["protective_stop"]["status"], "open")
+
+    def test_restart_reconciles_persisted_open_protective_stop(self):
+        from unittest.mock import MagicMock, patch
+        bot = object.__new__(TurtleBot)
+        bot.state = {"lots": [{"qty": 0.0001, "protective_stop": {
+            "order_id": "stop-123", "client_order_id": "stop-client"
+        }}]}
+        bot.store = MagicMock()
+        bot.exchange = MagicMock()
+        bot.exchange.fetch_order.return_value = {
+            "id": "stop-123", "status": "open", "amount": 0.0001, "remaining": 0.0001
+        }
+        with patch.object(config, "DRY_RUN", False), patch.object(config, "SYMBOL", "BTC/USD"):
+            bot.reconcile_protective_stops()
+        self.assertEqual(bot.state["lots"][0]["protective_stop"]["status"], "open")
+        bot.store.save.assert_called_once()
+
+    def test_restart_halts_when_protective_stop_is_missing(self):
+        from unittest.mock import MagicMock, patch
+        bot = object.__new__(TurtleBot)
+        bot.state = {"lots": [{"qty": 0.0001}]}
+        bot.store = MagicMock()
+        bot.exchange = MagicMock()
+        with patch.object(config, "DRY_RUN", False):
+            with self.assertRaisesRegex(RuntimeError, "no persisted exchange stop"):
+                bot.reconcile_protective_stops()
+        self.assertTrue(bot.state["halted"])
+        bot.store.save.assert_called()
+
     def test_live_daily_loss_guard_persists_baseline_and_blocks_at_limit(self):
         from unittest.mock import MagicMock, patch
         bot = object.__new__(TurtleBot)
