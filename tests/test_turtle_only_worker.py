@@ -100,29 +100,28 @@ class TurtleOnlyWorkerTests(unittest.TestCase):
 
     def test_daily_loss_breaker_blocks_new_entries(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "turtle_only_state.json"
-            original = worker.STATE_PATH
-            original_day = worker._utc_day
+            path = Path(tmp) / "btc_1m_state.json"
+            original_path = worker.btc_1m_worker.STATE_PATH
+            original_day = worker.btc_1m_worker._utc_day
             try:
-                worker.STATE_PATH = path
-                worker._utc_day = lambda: "2026-12-10"
-                state = worker.turtle_trading.initial_state(25)
+                worker.btc_1m_worker.STATE_PATH = path
+                worker.btc_1m_worker._utc_day = lambda: "2026-12-10"
+                state = worker.btc_1m_worker._initial_state(25)
                 state["cash_usd"] = 14
-                state["paper_starting_cash_migrated"] = True
                 state["daily_guard"] = {
                     "day": "2026-12-10", "start_equity_usd": 25, "halted": False
                 }
-                worker._save_state(state)
-                worker.run_once(FakeExchange(last=52000))
+                worker.btc_1m_worker._save_state(state)
+                worker.run_once(FakeExchange())
                 loaded = json.loads(path.read_text())
                 self.assertTrue(loaded["daily_guard"]["halted"])
                 self.assertEqual(loaded["daily_guard"]["halt_reason"], "MAX_DAILY_LOSS")
                 self.assertFalse(loaded["position"])
             finally:
-                worker.STATE_PATH = original
-                worker._utc_day = original_day
+                worker.btc_1m_worker.STATE_PATH = original_path
+                worker.btc_1m_worker._utc_day = original_day
 
-    def test_paper_cycle_uses_turtle_engine_and_persists_state(self):
+    def test_paper_cycle_uses_btc_1m_pro_and_persists_state(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "turtle_only_state.json"
             original = worker.btc_1m_worker.STATE_PATH
