@@ -1,0 +1,432 @@
+"""Fail-closed live execution for Binance.US BTC/USD spot.
+
+Live orders are opt-in, bounded, exchange-protected with a server-side OCO,
+and reconciled from Binance after timeouts/restarts. No withdrawal endpoints.
+"""
+import json
+import logging
+import os
+import uuid
+from datetime import datetime, timezone
+
+log = logging.getLogger("btc-daytrader.live")
+SYMBOL = "BTC/USD"
+RAW_SYMBOL = "BTCUSD"
+ORDER_CAP_USD = 10.0
+EXPOSURE_CAP_USD = 20.0
+DAILY_LOSS_LIMIT_USD = 5.0
+MAX_SLIPPAGE = 0.0015
+FEE_FALLBACK = None
+
+
+class LiveExecutionError(RuntimeError):
+    pass
+
+
+def _f(value, default=0.0):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _status(order):
+    return str((order or {}).get("status", "")).upper()
+
+
+class BinanceUSLive:
+    """One bot-owned BTC position at a time; never sells untracked BTC."""
+
+    def __init__(self, exchange, connection):
+        self.exchange = exchange
+        self.con = connection
+        self.con.execute(
+            "CREATE TABLE IF NOT EXISTS live_state "
+            "(id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)"
+        )
+        self.con.execute(
+            "CREATE TABLE IF NOT EXISTS live_events "
+            "(id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, "
+            "kind TEXT NOT NULL, payload TEXT NOT NULL)"
+        )
+        self.con.execute(
+            "INSERT OR IGNORE INTO live_state(id,payload) VALUES(1,?)",
+            (json.dumps({
+                "position": None, "intent": None, "halted": False,
+                "last_bar": 0, "daily_pnl": 0.0, "day": ""
+            }),)
+        )
+        self.con.commit()
+
+    def _state(self):
+        row = self.con.execute(
+            "SELECT payload FROM live_state WHERE id=1"
+        ).fetchone()
+        return json.loads(row[0])
+
+    def _save(self, state):
+        self.con.execute(
+            "UPDATE live_state SET payload=? WHERE id=1",
+            (json.dumps(state, separators=(",", ":")),)
+        )
+        self.con.commit()
+
+    def _event(self, kind, payload):
+        self.con.execute(
+            "INSERT INTO live_events(ts,kind,payload) VALUES(?,?,?)",
+            (datetime.now(timezone.utc).isoformat(), kind,
+             json.dumps(payload, separators=(",", ":"), default=str))
+        )
+        self.con.commit()
+
+    def _private(self, method, params=None):
+        fn = getattr(self.exchange, method, None)
+        if not callable(fn):
+            raise LiveExecutionError("CCXT não oferece o endpoint privado " + method)
+        return fn(params or {})
+
+    def _account(self):
+        account = self._private("privateGetAccount")
+        if account.get("canTrade") is not True:
+            raise LiveExecutionError("A chave Binance.US não confirmou permissão de trade.")
+        return account
+
+    def _balances(self):
+        balance = self.exchange.fetch_balance()
+        usd = _f((balance.get("USD") or {}).get("free"))
+        btc = _f((balance.get("BTC") or {}).get("free"))
+        return usd, btc
+
+    def _fee_rate(self):
+        fee = self.exchange.fetch_trading_fee(SYMBOL)
+        rate = _f((fee or {}).get("taker"), -1)
+        if rate < 0 or rate >= 0.02:
+            raise LiveExecutionError("Taxa taker não pôde ser confirmada; compra bloqueada.")
+        return rate
+
+    def preflight(self, quote_usd):
+        """Validate account, free quote balance, market depth, and test endpoints."""
+        self._account()
+        usd, _ = self._balances()
+        fee_rate = self._fee_rate()
+        if quote_usd > ORDER_CAP_USD or quote_usd > EXPOSURE_CAP_USD:
+            raise LiveExecutionError("Limite interno de ordem/exposição excedido.")
+        if usd + 1e-8 < quote_usd:
+            raise LiveExecutionError(
+                "Saldo USD livre insuficiente. Nenhum BTC manual será vendido automaticamente."
+            )
+        market = self.exchange.market(SYMBOL)
+        min_cost = _f(((market.get("limits") or {}).get("cost") or {}).get("min"), 0)
+        if min_cost and quote_usd + 1e-8 < min_cost:
+            raise LiveExecutionError("Ordem abaixo do notional mínimo do mercado.")
+        book = self.exchange.fetch_order_book(SYMBOL, limit=50)
+        asks = book.get("asks") or []
+        if not asks:
+            raise LiveExecutionError("Livro de ofertas sem asks; compra bloqueada.")
+        best_ask = _f(asks[0][0])
+        remaining = quote_usd
+        estimated_qty = 0.0
+        estimated_cost = 0.0
+        for price, amount in asks:
+            price, amount = _f(price), _f(amount)
+            if price <= 0 or amount <= 0:
+                continue
+            if price > best_ask * (1 + MAX_SLIPPAGE):
+                break
+            take = min(amount, remaining / price)
+            estimated_qty += take
+            estimated_cost += take * price
+            remaining -= take * price
+            if remaining <= 1e-8:
+                break
+        if remaining > 0.01:
+            raise LiveExecutionError("Liquidez insuficiente dentro do limite de slippage de 0,15%.")
+        avg = estimated_cost / estimated_qty if estimated_qty else 0
+        if avg > best_ask * (1 + MAX_SLIPPAGE):
+            raise LiveExecutionError("Slippage estimado excede 0,15%.")
+        qty = self.exchange.amount_to_precision(SYMBOL, estimated_qty)
+        stop = self.exchange.price_to_precision(SYMBOL, best_ask * 0.98)
+        # Binance.US test endpoint validates signed order syntax/permissions, not fills.
+        self._private("privatePostOrderTest", {
+            "symbol": RAW_SYMBOL, "side": "BUY", "type": "MARKET",
+            "quoteOrderQty": self.exchange.cost_to_precision(SYMBOL, quote_usd),
+            "newOrderRespType": "FULL"
+        })
+        self._private("privatePostOrderTest", {
+            "symbol": RAW_SYMBOL, "side": "SELL", "type": "STOP_LOSS",
+            "quantity": qty, "stopPrice": stop
+        })
+        return {"fee_rate": fee_rate, "estimated_qty": estimated_qty,
+                "estimated_avg": avg, "usd_free": usd, "btc_free": self._balances()[1]}
+
+    def _query_order_by_client_id(self, client_id):
+        return self._private("privateGetOrder", {
+            "symbol": RAW_SYMBOL, "origClientOrderId": client_id
+        })
+
+    def _query_oco(self, order_list_id):
+        return self._private("privateGetOrderList", {"orderListId": order_list_id})
+
+    def _query_oco_by_client_id(self, client_id):
+        return self._private("privateGetOrderList", {"origClientOrderId": client_id})
+
+    def _trades_for_order(self, order_id):
+        return self._private("privateGetMyTrades", {
+            "symbol": RAW_SYMBOL, "orderId": order_id, "limit": 1000
+        })
+
+    def _buy_fills(self, order):
+        order_id = order.get("orderId")
+        fills = order.get("fills") or []
+        if not fills and order_id is not None:
+            fills = self._trades_for_order(order_id)
+        executed = _f(order.get("executedQty"))
+        quote = _f(order.get("cummulativeQuoteQty"))
+        base_fee = 0.0
+        quote_fee = 0.0
+        fee_other = 0.0
+        for fill in fills:
+            commission = _f(fill.get("commission"))
+            asset = str(fill.get("commissionAsset", "")).upper()
+            if asset == "BTC":
+                base_fee += commission
+            elif asset == "USD":
+                quote_fee += commission
+            elif commission:
+                fee_other += commission
+        net_qty = max(0.0, executed - base_fee)
+        if quote <= 0 and fills:
+            quote = sum(_f(x.get("quoteQty"), _f(x.get("qty")) * _f(x.get("price"))) for x in fills)
+        return net_qty, quote + quote_fee, base_fee, fee_other
+
+    def _protect(self, position, client_prefix):
+        qty = self.exchange.amount_to_precision(SYMBOL, position["qty"])
+        if _f(qty) <= 0:
+            raise LiveExecutionError("Quantidade preenchida ficou abaixo da precisão negociável.")
+        last = _f(self.exchange.fetch_ticker(SYMBOL).get("last"))
+        stop = _f(position["stop"])
+        target = _f(position["target"])
+        if not (0 < stop < last < target):
+            raise LiveExecutionError("Preço atual não satisfaz as condições de preço da OCO.")
+        list_client_id = client_prefix[:30]
+        result = self._private("privatePostOrderOco", {
+            "symbol": RAW_SYMBOL, "side": "SELL", "quantity": qty,
+            "price": self.exchange.price_to_precision(SYMBOL, target),
+            "stopPrice": self.exchange.price_to_precision(SYMBOL, stop),
+            # Omitting stopLimitPrice requests Binance.US STOP_LOSS (market) leg.
+            "listClientOrderId": list_client_id,
+            "newOrderRespType": "FULL"
+        })
+        list_id = result.get("orderListId")
+        if list_id is None:
+            # A lost/ambiguous response must be reconciled, never blindly retried.
+            result = self._query_oco_by_client_id(list_client_id)
+            list_id = result.get("orderListId")
+        if list_id is None:
+            raise LiveExecutionError("A Binance.US não confirmou o identificador da OCO.")
+        verified = self._query_oco(list_id)
+        reports = verified.get("orderReports") or []
+        orders = verified.get("orders") or []
+        list_status = str(verified.get("listOrderStatus", "")).upper()
+        if list_status not in ("EXECUTING", "EXEC_STARTED") or len(reports or orders) != 2:
+            raise LiveExecutionError("OCO criada, mas suas duas pernas não foram confirmadas ativas.")
+        position["orderListId"] = int(list_id)
+        position["listClientOrderId"] = list_client_id
+        position["protection"] = "CONFIRMED"
+        position["protectedQty"] = _f(qty)
+        return verified
+
+    def enter(self, atr_value, bar):
+        state = self._state()
+        if state.get("halted") or state.get("position") or state.get("intent"):
+            return "BLOCKED"
+        now_day = datetime.now(timezone.utc).date().isoformat()
+        if state.get("day") != now_day:
+            state["day"], state["daily_pnl"] = now_day, 0.0
+        if _f(state.get("daily_pnl")) <= -DAILY_LOSS_LIMIT_USD:
+            state["halted"] = True
+            self._save(state)
+            return "DAILY_STOP"
+        quote = min(ORDER_CAP_USD, EXPOSURE_CAP_USD)
+        preflight = self.preflight(quote)
+        client_id = "BTCDTBUY" + uuid.uuid4().hex[:20]
+        state["intent"] = {"clientOrderId": client_id, "bar": int(bar),
+                           "quote": quote, "createdAt": datetime.now(timezone.utc).isoformat()}
+        state["last_bar"] = int(bar)
+        self._save(state)
+        self._event("BUY_INTENT", {"clientOrderId": client_id, "quote": quote})
+        try:
+            order = self._private("privatePostOrder", {
+                "symbol": RAW_SYMBOL, "side": "BUY", "type": "MARKET",
+                "quoteOrderQty": self.exchange.cost_to_precision(SYMBOL, quote),
+                "newClientOrderId": client_id, "newOrderRespType": "FULL"
+            })
+        except Exception:
+            # Network timeout can occur after the exchange accepted the order.
+            try:
+                order = self._query_order_by_client_id(client_id)
+            except Exception as exc:
+                state = self._state()
+                state["halted"] = True
+                self._save(state)
+                self._event("BUY_UNKNOWN", {"clientOrderId": client_id, "error": str(exc)})
+                raise LiveExecutionError("Estado da compra desconhecido; robô travado para evitar duplicidade.") from exc
+        status = _status(order)
+        if status not in ("FILLED", "PARTIALLY_FILLED", "EXPIRED", "CANCELED"):
+            state = self._state()
+            state["halted"] = True
+            self._save(state)
+            raise LiveExecutionError("Compra sem estado terminal/confirmado; novas ordens bloqueadas.")
+        net_qty, quote_cost, base_fee, fee_other = self._buy_fills(order)
+        if net_qty <= 0:
+            state = self._state()
+            state["intent"] = None
+            self._save(state)
+            self._event("BUY_NO_FILL", {"status": status, "orderId": order.get("orderId")})
+            return "NO_FILL"
+        avg = quote_cost / max(_f(order.get("executedQty")), 1e-12)
+        if avg <= 0:
+            raise LiveExecutionError("Preço médio de preenchimento não pôde ser calculado.")
+        fee_rate = preflight["fee_rate"]
+        # Target aims for >=2% net after modeled taker fee and slippage on both sides.
+        friction = fee_rate + MAX_SLIPPAGE
+        gross_target = (1.02 * (1 + friction) / (1 - friction)) - 1
+        target = avg * (1 + gross_target)
+        stop = avg - 1.5 * _f(atr_value)
+        if stop <= 0 or stop >= avg:
+            raise LiveExecutionError("Stop calculado inválido; posição não será ampliada.")
+        position = {
+            "entryOrderId": order.get("orderId"), "entryClientOrderId": client_id,
+            "entry": avg, "qty": net_qty, "quoteCost": quote_cost,
+            "baseFee": base_fee, "otherFee": fee_other,
+            "stop": stop, "target": target, "entryStatus": status,
+            "enteredAt": datetime.now(timezone.utc).isoformat()
+        }
+        # Persist acquired inventory before trying to protect it.
+        state = self._state()
+        state["position"] = position
+        state["intent"] = None
+        self._save(state)
+        self._event("BUY_FILLED", position)
+        try:
+            oco = self._protect(position, "BTCDTOCO" + uuid.uuid4().hex[:18])
+            state = self._state()
+            state["position"] = position
+            self._save(state)
+            self._event("OCO_CONFIRMED", {
+                "orderListId": position["orderListId"],
+                "stop": stop, "target": target, "qty": position["protectedQty"]
+            })
+        except Exception as exc:
+            state = self._state()
+            state["halted"] = True
+            state["position"] = position
+            state["position"]["protection"] = "UNKNOWN"
+            self._save(state)
+            self._event("PROTECTION_FAILED", {"error": str(exc), "position": position})
+            raise LiveExecutionError(
+                "Compra preenchida, mas a proteção OCO não foi confirmada. Robô travado; "
+                "não fará nova compra nem venda automática de emergência."
+            ) from exc
+        return "LIVE_BUY_PROTECTED"
+
+    def reconcile(self):
+        state = self._state()
+        if state.get("intent"):
+            intent = state["intent"]
+            try:
+                order = self._query_order_by_client_id(intent["clientOrderId"])
+            except Exception as exc:
+                state["halted"] = True
+                self._save(state)
+                raise LiveExecutionError("Não foi possível reconciliar a intenção de compra.") from exc
+            if _status(order) in ("NEW", "PARTIALLY_FILLED"):
+                state["halted"] = True
+                self._save(state)
+                raise LiveExecutionError("Compra ainda aberta após reinicialização; revisão necessária.")
+            state["halted"] = True
+            self._save(state)
+            raise LiveExecutionError("Intenção pendente recuperada; estado exige revisão antes de operar.")
+        position = state.get("position")
+        if not position:
+            # Only inspect bot-tagged open orders; manual BTC/orders are never touched.
+            open_lists = self._private("privateGetOpenOrderList")
+            tagged = [x for x in open_lists if str(x.get("listClientOrderId", "")).startswith("BTCDTOCO")]
+            if tagged:
+                state["halted"] = True
+                self._save(state)
+                raise LiveExecutionError("Há OCO do robô sem posição local; novas compras bloqueadas.")
+            return "FLAT"
+        list_id = position.get("orderListId")
+        if not list_id:
+            state["halted"] = True
+            self._save(state)
+            raise LiveExecutionError("Posição sem ID OCO; robô travado.")
+        try:
+            oco = self._query_oco(list_id)
+        except Exception as exc:
+            state["halted"] = True
+            self._save(state)
+            raise LiveExecutionError("Falha ao consultar OCO; posição não será alterada.") from exc
+        status = str(oco.get("listOrderStatus", "")).upper()
+        if status in ("EXECUTING", "EXEC_STARTED"):
+            if len(oco.get("orders") or []) != 2:
+                state["halted"] = True
+                self._save(state)
+                raise LiveExecutionError("OCO não apresenta duas pernas; novas compras bloqueadas.")
+            return "PROTECTED"
+        if status == "ALL_DONE":
+            reports = oco.get("orderReports") or []
+            filled = [r for r in reports if _status(r) == "FILLED"]
+            if not filled:
+                state["halted"] = True
+                self._save(state)
+                raise LiveExecutionError("OCO finalizada sem execução identificável.")
+            exit_quote = 0.0
+            for report in filled:
+                for trade in self._trades_for_order(report.get("orderId")):
+                    q = _f(trade.get("quoteQty"), _f(trade.get("qty")) * _f(trade.get("price")))
+                    fee = _f(trade.get("commission"))
+                    asset = str(trade.get("commissionAsset", "")).upper()
+                    if asset == "USD":
+                        q -= fee
+                    elif asset == "BTC":
+                        q -= fee * _f(trade.get("price"))
+                    elif fee:
+                        # Do not guess the USD value of third-asset commissions.
+                        state["halted"] = True
+                        self._save(state)
+                        raise LiveExecutionError("Taxa em ativo terceiro; PnL exige reconciliação.")
+                    exit_quote += q
+            pnl = exit_quote - _f(position.get("quoteCost"))
+            state["daily_pnl"] = _f(state.get("daily_pnl")) + pnl
+            state["position"] = None
+            state["intent"] = None
+            if state["daily_pnl"] <= -DAILY_LOSS_LIMIT_USD:
+                state["halted"] = True
+            self._save(state)
+            self._event("LIVE_EXIT_RECONCILED", {
+                "orderListId": list_id, "exitQuoteNet": exit_quote,
+                "entryQuoteCost": position.get("quoteCost"), "netPnl": pnl
+            })
+            return "EXITED"
+        state["halted"] = True
+        self._save(state)
+        raise LiveExecutionError("OCO cancelada/expirada ou estado desconhecido; robô travado.")
+
+    def process(self, signal_data, bar):
+        result = self.reconcile()
+        if result == "EXITED":
+            return "LIVE_EXIT"
+        state = self._state()
+        if state.get("halted"):
+            return "HALTED"
+        if state.get("position"):
+            return "PROTECTED"
+        if signal_data.get("signal") != "BUY" or int(bar) <= int(state.get("last_bar", 0)):
+            return "HOLD"
+        if _f(state.get("daily_pnl")) <= -DAILY_LOSS_LIMIT_USD:
+            state["halted"] = True
+            self._save(state)
+            return "DAILY_STOP"
+        return self.enter(_f(signal_data.get("atr14")), int(bar))
