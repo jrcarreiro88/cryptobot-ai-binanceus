@@ -50,6 +50,17 @@ class TurtleBot:
         })
         self.store = StateStore(config.DB_PATH, allow_initialize=(config.DRY_RUN or config.ALLOW_EMPTY_STATE))
         self.state = self.store.load()
+        lots = self.state.get("lots", [])
+        log.info(
+            "READ_ONLY_STATE_AUDIT | db_exists=%s | lots=%d | bot_qty=%.8f | pending_order=%s | halted=%s | units_added=%s | stop_records=%s | state_keys=%s",
+            os.path.exists(config.DB_PATH), len(lots),
+            sum(float(x.get("qty", 0)) for x in lots),
+            bool(self.state.get("pending_order")), bool(self.state.get("halted")),
+            self.state.get("units_added", 0),
+            [bool((x.get("protective_stop") or {}).get("order_id") or
+                  (x.get("protective_stop") or {}).get("simulated")) for x in lots],
+            sorted(self.state.keys())
+        )
         self.market = None
 
     def initialize(self):
