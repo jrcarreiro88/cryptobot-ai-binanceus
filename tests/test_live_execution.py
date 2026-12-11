@@ -14,6 +14,7 @@ class FakeBinanceUS:
         self.fail_oco = fail_oco
         self.order = None
         self.oco_params = None
+        self.trade_rows = {}
         self.deleted = False
         self.oco = {
             "orderListId": 77, "listOrderStatus": "EXECUTING",
@@ -97,8 +98,11 @@ class FakeBinanceUS:
         self.oco_params = params
         if self.fail_oco:
             raise RuntimeError("simulated OCO rejection")
-        return {"orderListId": 77, "listOrderStatus": "EXECUTING",
-                "orders": [{"orderId": 801}, {"orderId": 802}]}
+        self.oco = {"orderListId": 77, "listOrderStatus": "EXECUTING",
+                    "orders": [{"orderId": 801}, {"orderId": 802}],
+                    "orderReports": [{"orderId": 801, "status": "NEW"},
+                                     {"orderId": 802, "status": "NEW"}]}
+        return self.oco
 
     def privateGetOrderList(self, params):
         return self.oco
@@ -107,6 +111,8 @@ class FakeBinanceUS:
         return []
 
     def privateGetMyTrades(self, params):
+        if params.get("orderId") in self.trade_rows:
+            return self.trade_rows[params["orderId"]]
         if params.get("orderId") == 802:
             return [{"quoteQty": "10.40", "qty": "0.1", "price": "104",
                      "commission": "0.01", "commissionAsset": "USD"}]
@@ -170,6 +176,22 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertEqual(self.live.reconcile(), "LIVE_BUY_PROTECTED")
         self.assertTrue(self.exchange.deleted)
         self.assertEqual(self.live._state()["position"]["protection"], "CONFIRMED")
+
+    def test_partial_oco_exit_reprotects_remaining_btc(self):
+        self.live.enter(atr_value=2.0, bar=12351)
+        self.exchange.oco = {
+            "orderListId": 77, "listOrderStatus": "ALL_DONE",
+            "orders": [{"orderId": 801}, {"orderId": 802}]
+        }
+        self.exchange.trade_rows[802] = [{
+            "quoteQty": "4.16", "qty": "0.04", "price": "104",
+            "commission": "0.00004", "commissionAsset": "BTC"
+        }]
+        self.assertEqual(self.live.reconcile(), "PARTIAL_EXIT_REPROTECTED")
+        pos = self.live._state()["position"]
+        self.assertAlmostEqual(pos["qty"], 0.05986, places=6)
+        self.assertEqual(pos["protection"], "CONFIRMED")
+        self.assertNotEqual(pos["orderListId"], 77)
 
     def test_oco_completion_reconciles_actual_net_proceeds(self):
         self.live.enter(atr_value=2.0, bar=12350)
