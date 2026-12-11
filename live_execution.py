@@ -537,23 +537,74 @@ class BinanceUSLive:
                 self._save(state)
                 raise LiveExecutionError("OCO finalizada sem execução identificável.")
             exit_quote = 0.0
+            base_out = 0.0
             for report in filled:
-                for trade in self._trades_for_order(report.get("orderId")):
-                    q = _f(trade.get("quoteQty"), _f(trade.get("qty")) * _f(trade.get("price")))
+                trades = self._trades_for_order(report.get("orderId"))
+                if not trades and _f(report.get("executedQty")) > 0:
+                    state["halted"] = True
+                    self._save(state)
+                    raise LiveExecutionError("Fill da OCO sem histórico de trades; saldo não reconciliado.")
+                for trade in trades:
+                    qty = _f(trade.get("qty"))
+                    q = _f(trade.get("quoteQty"), qty * _f(trade.get("price")))
                     fee = _f(trade.get("commission"))
                     asset = str(trade.get("commissionAsset", "")).upper()
                     if asset == "USD":
                         q -= fee
                     elif asset == "BTC":
-                        q -= fee * _f(trade.get("price"))
+                        base_out += fee
                     elif fee:
-                        # Do not guess the USD value of third-asset commissions.
                         state["halted"] = True
                         self._save(state)
                         raise LiveExecutionError("Taxa em ativo terceiro; PnL exige reconciliação.")
                     exit_quote += q
-            pnl = exit_quote - _f(position.get("quoteCost"))
+                    base_out += qty
+            original_qty = _f(position.get("qty"))
+            if base_out <= 0 or base_out > original_qty + 1e-8:
+                state["halted"] = True
+                self._save(state)
+                raise LiveExecutionError("Quantidade de saída excede ou não corresponde à posição do robô.")
+            cost_basis_out = _f(position.get("quoteCost")) * min(1.0, base_out / original_qty)
+            pnl = exit_quote - cost_basis_out
+            remaining_qty = max(0.0, original_qty - base_out)
             state["daily_pnl"] = _f(state.get("daily_pnl")) + pnl
+            if remaining_qty > 1e-8:
+                protected_qty = _f(self.exchange.amount_to_precision(SYMBOL, remaining_qty))
+                if protected_qty <= 0 or abs(protected_qty - remaining_qty) > 1e-8:
+                    state["halted"] = True
+                    position["qty"] = remaining_qty
+                    position["quoteCost"] = max(0.0, _f(position.get("quoteCost")) - cost_basis_out)
+                    position["protection"] = "DUST_UNPROTECTED"
+                    state["position"] = position
+                    self._save(state)
+                    raise LiveExecutionError("Restou BTC abaixo da precisão protegível; robô travado.")
+                position["qty"] = protected_qty
+                position["quoteCost"] = max(0.0, _f(position.get("quoteCost")) - cost_basis_out)
+                position["orderListId"] = None
+                position["protection"] = "PENDING"
+                state["position"] = position
+                if state["daily_pnl"] <= -DAILY_LOSS_LIMIT_USD:
+                    state["halted"] = True
+                self._save(state)
+                try:
+                    self._protect(position, "BTCDTOCO" + uuid.uuid4().hex[:18])
+                    state = self._state()
+                    state["position"] = position
+                    self._save(state)
+                except Exception as exc:
+                    state = self._state()
+                    state["halted"] = True
+                    state["position"] = position
+                    state["position"]["protection"] = "UNKNOWN"
+                    self._save(state)
+                    self._event("PARTIAL_EXIT_REPROTECT_FAILED", {"error": str(exc), "position": position})
+                    raise LiveExecutionError("Saída parcial deixou BTC residual sem nova OCO confirmada.") from exc
+                self._event("LIVE_PARTIAL_EXIT_REPROTECTED", {
+                    "previousOrderListId": list_id, "remainingQty": protected_qty,
+                    "exitQuoteNet": exit_quote, "realizedNetPnl": pnl,
+                    "newOrderListId": position["orderListId"]
+                })
+                return "PARTIAL_EXIT_REPROTECTED"
             state["position"] = None
             state["intent"] = None
             if state["daily_pnl"] <= -DAILY_LOSS_LIMIT_USD:
@@ -561,7 +612,7 @@ class BinanceUSLive:
             self._save(state)
             self._event("LIVE_EXIT_RECONCILED", {
                 "orderListId": list_id, "exitQuoteNet": exit_quote,
-                "entryQuoteCost": position.get("quoteCost"), "netPnl": pnl
+                "entryQuoteCostAllocated": cost_basis_out, "netPnl": pnl
             })
             return "EXITED"
         state["halted"] = True
