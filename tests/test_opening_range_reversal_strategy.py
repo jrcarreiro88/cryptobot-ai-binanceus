@@ -31,7 +31,8 @@ def make_market():
 
     # Range = 4.0, while daily ATR is approximately 10.0; threshold is 2.5.
     opening_15m = [day_ms, 101.0, 104.0, 100.0, 102.0, 100.0]
-    closed_15m = [opening_15m]
+    next_15m = [day_ms + 15 * 60_000, 102.0, 102.2, 101.5, 101.8, 90.0]
+    closed_15m = [opening_15m, next_15m]
 
     closed_5m = []
     # Pre-session candles make ATR14(5m) available.
