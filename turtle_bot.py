@@ -74,7 +74,9 @@ class TurtleBot:
         return closed
 
     def balances(self):
-        if config.DRY_RUN and not config.VERIFY_ACCOUNT_READS:
+        # Paper trading must use its own virtual wallet, never the live account balance.
+        # VERIFY_ACCOUNT_READS is only for the separate startup connectivity check.
+        if config.DRY_RUN:
             return {"USD": 1000.0, "BTC": 0.0}
         b = self.exchange.fetch_balance()
         return {"USD": float((b.get("USD") or {}).get("free", 0)),
@@ -187,6 +189,12 @@ class TurtleBot:
         if self.state.get("last_processed_bar") != today:
             self.state["last_processed_bar"] = today
             self.store.save(self.state)
+
+        log.info(
+            "Cycle OK | symbol=%s | timeframe=1d | completed_candles=%d | latest_closed_utc=%s | price=$%.2f | S1_entry=$%.2f | S2_entry=$%.2f | dry_run=%s",
+            config.SYMBOL, len(candles), today, price, levels["s1_entry"],
+            levels["s2_entry"], config.DRY_RUN
+        )
 
         lots = self.state["lots"]
         if lots:
