@@ -148,6 +148,12 @@ class TurtleBot:
         price = float(self.exchange.fetch_ticker(config.SYMBOL)["last"])
         min_cost = self.min_order_cost()
         min_amount = self.min_order_amount()
+        raw_filters = ((self.market.get("info") or {}).get("filters") or [])
+        log.info("BTC/USD market preflight metadata | min_cost=%s | min_amount=%s | filters=%s",
+                 min_cost, min_amount,
+                 [(x.get("filterType"), x.get("minNotional"), x.get("applyToMarket"),
+                   x.get("applyMinToMarket"), x.get("minQty"), x.get("stepSize"))
+                  for x in raw_filters])
         stop_price = float(self.exchange.price_to_precision(config.SYMBOL, price * 0.95))
         qty = self.amount_precision(max(min_amount, (min_cost * 1.02) / stop_price if min_cost else min_amount))
         if qty <= 0 or qty * price > config.MAX_ORDER_USD + 1e-8:
