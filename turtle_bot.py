@@ -424,6 +424,8 @@ class TurtleBot:
         return True
 
     def run_once(self):
+        if self.state.get("halted"):
+            raise RuntimeError("Bot state is HALTED; refusing further order activity")
         candles = self.candles()
         levels = breakout_levels(candles)
         n = float(levels["n"])
@@ -566,7 +568,12 @@ class TurtleBot:
         self.state["campaign_system"] = system
         self.state["pending_order"] = None
         self.store.save(self.state)
-        self.ensure_protective_stop(new_lot)
+        try:
+            self.ensure_protective_stop(new_lot)
+        except Exception:
+            self.state["halted"] = True
+            self.store.save(self.state)
+            raise
         log.info("BUY S%d unit %d | qty=%.8f | avg=$%.2f | N=$%.2f | campaign stop=$%.2f",
                  system, unit_index, filled, avg, n, new_stop)
 
