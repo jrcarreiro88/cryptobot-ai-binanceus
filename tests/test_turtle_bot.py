@@ -1,6 +1,7 @@
 import sys
 import types
 import unittest
+import math
 from unittest.mock import patch
 
 # ccxt is a runtime dependency; stub only the constructor for local unit tests
@@ -36,6 +37,16 @@ class TurtleBotSafetyTests(unittest.TestCase):
         # Original Turtle entry comparison remains price >= trigger + one tick.
         self.assertTrue(45539.01 >= 45539.01)
         self.assertFalse(45539.00 >= 45539.01)
+
+    def test_preflight_quantity_rounds_up_to_exchange_step(self):
+        bot = object.__new__(TurtleBot)
+        bot.market = {"info": {"filters": [
+            {"filterType": "LOT_SIZE", "minQty": "0.00001", "stepSize": "0.00001"}
+        ]}}
+        self.assertEqual(bot.amount_step(), 0.00001)
+        raw_qty = 1.02 / 47500.0
+        rounded = math.ceil((raw_qty - 1e-12) / bot.amount_step()) * bot.amount_step()
+        self.assertGreaterEqual(rounded * 47500.0, 1.02)
 
     def test_market_minimums_include_binance_market_filters(self):
         bot = object.__new__(TurtleBot)

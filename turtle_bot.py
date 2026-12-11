@@ -121,6 +121,19 @@ class TurtleBot:
                 minimum = max(minimum, float(item.get("minNotional") or 0))
         return minimum
 
+    def amount_step(self):
+        """Return the exchange amount increment used to round test quantities upward."""
+        filters = ((self.market.get("info") or {}).get("filters") or [])
+        for item in filters:
+            if item.get("filterType") == "LOT_SIZE":
+                step = float(item.get("stepSize") or 0)
+                if step > 0:
+                    return step
+        precision = (self.market.get("precision") or {}).get("amount")
+        if isinstance(precision, int) and precision >= 0:
+            return 10.0 ** (-precision)
+        return 0.0
+
     def min_order_amount(self):
         """Read the market amount minimum from CCXT and Binance lot-size filters."""
         limits = self.market.get("limits") or {}
@@ -155,7 +168,11 @@ class TurtleBot:
                    x.get("applyMinToMarket"), x.get("minQty"), x.get("stepSize"))
                   for x in raw_filters])
         stop_price = float(self.exchange.price_to_precision(config.SYMBOL, price * 0.95))
-        qty = self.amount_precision(max(min_amount, (min_cost * 1.02) / stop_price if min_cost else min_amount))
+        raw_qty = max(min_amount, (min_cost * 1.02) / stop_price if min_cost else min_amount)
+        step = self.amount_step()
+        if step > 0:
+            raw_qty = math.ceil((raw_qty - 1e-12) / step) * step
+        qty = self.amount_precision(raw_qty)
         if qty <= 0 or qty * price > config.MAX_ORDER_USD + 1e-8:
             raise RuntimeError("Cannot safely preflight market and STOP_LOSS orders within MAX_ORDER_USD")
         test_id = ("turtle-perm-" + uuid.uuid4().hex[:10])[:32]
