@@ -8,15 +8,16 @@ The production worker now uses a rules-based, long-only adaptation of the Neo Wi
 
 The signal engine combines:
 
-- Daily directional bias: latest completed daily close above SMA50; bearish/neutral conditions do not open positions.
+- Daily SMA50: a risk-regime modifier, not an absolute intraday veto. LONG/NEUTRAL regimes require 3 of 4 independent groups; SHORT requires all 4 groups and a completed 5-minute bullish reversal.
 - Market structure: non-repainting confirmed 15-minute swing highs/lows, higher-high/higher-low structure or a confirmed bullish break of structure (BOS).
-- Liquidity: a completed 15-minute wick below a confirmed swing low that closes back above it.
-- Volume Profile: an anchored 48-bin point-of-control (POC) estimate over the latest swing range.
+- Liquidity: scans the last 16 completed 15-minute candles for sweeps of recent confirmed lows (not only the newest pivot).
+- Volume Profile: anchored POC estimate using each candle's typical price and reported volume in a 48-bin histogram; still OHLCV approximation, not trade-at-price data.
 - VWAP: UTC-day anchored VWAP and volume-weighted one-standard-deviation bands.
-- Supply/demand and order blocks: a conservative candle-based approximation of the last bearish 15-minute candle before a bullish BOS.
-- Entry confirmation: a completed bullish 5-minute reversal that closes above the previous candle high and reclaims POC or VWAP.
+- Supply/demand and order blocks: a candle-based estimate of the last bearish 15-minute candle before a bullish BOS.
+- Score: counts four less-correlated groups; POC and VWAP are combined into one value-area reclaim group so correlated signals are not double-counted.
+- Entry confirmation: completed bullish 5-minute reversal and a POC or VWAP reclaim.
 
-At least 4 of 6 confluences, a confirmed 5-minute bullish reversal, and projected reward/risk of at least 1:1.5 are required before a BUY signal. The structural stop is placed below the recent confirmed structure/liquidity low with an ATR buffer; the target is the nearest confirmed swing high above entry, or a conservative 2R projection when no overhead swing high is mapped. Only one confirmed entry per UTC day is allowed by the current safety guard. All short-side concepts are filters only: this is BTC/USD spot, with no shorting, margin or leverage.
+A BUY signal requires the regime-adjusted score, a confirmed 5-minute bullish reversal, and projected reward/risk of at least 1:1.5. The structural stop is placed below the recent confirmed structure/liquidity low with an ATR buffer; the target is the nearest confirmed swing high above entry, or a conservative 2R projection when no overhead swing high is mapped. Only one confirmed entry per UTC day is allowed by the current safety guard. All short-side concepts are filters only: this is BTC/USD spot, with no shorting, margin or leverage.
 
 Important methodology limits:
 - Standard Binance.US klines provide candle OHLCV, not full volume-at-each-price data. The POC is therefore an approximation that distributes each candle's reported volume across its price range; it is not the TradingView fixed-range trade-level Volume Profile.
@@ -32,11 +33,12 @@ Use a Binance.US **system-generated HMAC Exchange API key** with Spot Trading en
 Risk defaults (all configurable as Railway variables):
 
 - BTC/USD spot only; no margin, leverage, shorts, transfers, or withdrawals.
-- Maximum order: USD 10.
+- Maximum order: USD 15 (production variable; not a guaranteed order size).
 - Maximum bot exposure: USD 20.
 - Daily realized-loss stop: USD 5; the pause resets at the next UTC day boundary.
-- Maximum estimated risk per trade: USD 0.50, further capped by the USD 10 order and USD 20 exposure limits.
-- Neo Wilder BTC/USD setup: daily SMA50 bias, confirmed market structure/BOS, liquidity sweep, candle-estimated Volume Profile POC, UTC VWAP bands, approximate demand/order-block retest, 5-minute reversal confirmation, minimum 1:1.5 reward/risk, and at most one confirmed entry per UTC day.
+- Maximum estimated risk per trade: USD 0.50, further capped by the USD 15 order and USD 20 exposure limits.
+- Intraday strategy: regime-adjusted SMA50, 4 independent confluence groups, 5-minute reversal, minimum 1:1.5 reward/risk, and at most one confirmed entry per UTC day.
+- Live entry execution is separately gated by `LIVE_STRATEGY_ENABLED=true` and defaults to disabled. Do not enable until walk-forward backtest results have been reviewed.
 - A market buy uses `quoteOrderQty`; after fill reconciliation, the worker places a Binance.US OCO sell with an exchange-hosted take-profit limit and stop-market leg.
 - If OCO protection cannot be confirmed, the worker attempts an emergency market exit and pauses. If order submission has an ambiguous network outcome, it reconciles by client order ID and does not blindly retry a buy.
 - One bot position at a time. Existing open BTCUSD orders/OCOs block new entries to avoid conflicting with manual orders.
@@ -53,7 +55,8 @@ Set these on the service (not in Git):
 - `BINANCEUS_API_KEY=<your system-generated API key>`
 - `BINANCEUS_API_SECRET=<your API secret>`
 - `DASHBOARD_TOKEN=<long random secret>`
-- `MAX_ORDER_USD=10`
+- `MAX_ORDER_USD=15`
+- `LIVE_STRATEGY_ENABLED=false` until historical validation is reviewed
 - `MAX_EXPOSURE_USD=20`
 - `MAX_DAILY_LOSS_USD=5`
 - `MAX_RISK_PER_TRADE_USD=0.50`
@@ -72,3 +75,14 @@ python live_trader.py
 ```
 
 Live trading is financially risky. Stops do not guarantee a fill at the stop price; market gaps, exchange outages, API restrictions, fees, liquidity and partial fills can cause losses. Monitor the service and exchange account.
+
+
+## Historical validation (required before enabling live entries)
+
+Run the public-data, no-credentials backtest locally:
+
+```bash
+python backtest_intraday.py --days 180 --fee 0.0002 --slippage-bps 5
+```
+
+The runner uses only candles closed at each simulated decision, enters on the next 5-minute open, limits to one entry per UTC day, models 0.02% fee per side by default, models 5 bps slippage per side, and assumes the stop fills first if stop and target are both touched in the same candle. It writes a JSON summary and CSV trade log. Fewer than 30 trades is explicitly flagged as weak evidence. Historical performance is not a guarantee; use walk-forward and out-of-sample periods before enabling live execution.
