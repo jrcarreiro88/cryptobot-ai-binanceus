@@ -37,6 +37,42 @@ class TurtleBotSafetyTests(unittest.TestCase):
         self.assertTrue(45539.01 >= 45539.01)
         self.assertFalse(45539.00 >= 45539.01)
 
+    def test_live_order_preflight_uses_only_test_endpoint(self):
+        from unittest.mock import MagicMock, patch
+        bot = object.__new__(TurtleBot)
+        bot.exchange = MagicMock()
+        bot.exchange.fetch_ticker.return_value = {"last": 50000.0}
+        bot.exchange.price_to_precision.side_effect = lambda _s, p: f"{p:.2f}"
+        bot.exchange.amount_to_precision.side_effect = lambda _s, q: f"{q:.8f}"
+        bot.market = {"limits": {"cost": {"min": 1.0}, "amount": {"min": 0.00001}}}
+        with patch.object(config, "SYMBOL", "BTC/USD"), patch.object(config, "MAX_ORDER_USD", 10.0):
+            bot.verify_live_order_capabilities()
+        self.assertEqual(bot.exchange.create_order.call_count, 2)
+        self.assertTrue(all(call.args[5]["test"] for call in bot.exchange.create_order.call_args_list))
+
+    def test_quote_funding_sells_only_unallocated_btc_and_respects_cap(self):
+        from unittest.mock import MagicMock, patch
+        bot = object.__new__(TurtleBot)
+        bot.state = {"lots": [], "pending_order": None}
+        bot.market = {"limits": {"cost": {"min": 1.0}, "amount": {"min": 0.00001}}}
+        bot.exchange = MagicMock()
+        bot.exchange.amount_to_precision.side_effect = lambda _s, q: f"{q:.8f}"
+        bot.exchange.create_order.return_value = {}
+        bot.place_market = MagicMock(return_value={"id": "convert-1", "filled": 0.00018054,
+                                                    "average": 50000.0, "status": "closed"})
+        bot.confirmed_fill = MagicMock(return_value=(0.00018054, 50000.0))
+        bot.store = MagicMock()
+        bot.balances = MagicMock(side_effect=[{"USD": 0.0, "BTC": 0.0005},
+                                              {"USD": 9.0, "BTC": 0.00031946}])
+        bot.bot_qty = MagicMock(return_value=0.0)
+        with patch.object(config, "DRY_RUN", False), patch.object(config, "MAX_ORDER_USD", 10.0), \
+             patch.object(config, "MIN_QUOTE_RESERVE", 1.0), patch.object(config, "FEE_BUFFER", 0.003), \
+             patch.object(config, "SYMBOL", "BTC/USD"):
+            usd = bot.ensure_quote_funds(8.0, 50000.0)
+        self.assertAlmostEqual(usd, 9.0)
+        bot.place_market.assert_called_once()
+        self.assertLessEqual(bot.place_market.call_args.args[1] * 50000.0, 10.0)
+
     def test_dry_run_buy_and_sell_never_call_create_order(self):
         bot = object.__new__(TurtleBot)
         bot.exchange = FakeExchange()
