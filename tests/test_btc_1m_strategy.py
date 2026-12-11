@@ -30,6 +30,13 @@ class BTC1MStrategyTests(unittest.TestCase):
             self.assertIn(key, result)
             self.assertIsInstance(result[key], float)
 
+    def test_net_take_profit_price_accounts_for_entry_and_exit_fees(self):
+        from turtle_only import btc_1m_worker
+        position = {"qty": 0.0001, "cost_usd": 5.0, "entry_fee_usd": 0.005}
+        target = btc_1m_worker.net_take_profit_price(position, 0.001, 0.02)
+        net_proceeds = position["qty"] * target * (1.0 - 0.001)
+        self.assertAlmostEqual(net_proceeds - 5.005, 5.005 * 0.02, places=8)
+
     def test_rejects_duplicate_candle_timestamps(self):
         rows = candles()
         rows[-1] = list(rows[-2])
