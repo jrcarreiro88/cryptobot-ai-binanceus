@@ -239,8 +239,7 @@ class TurtleBot:
             return
 
         order = self.place_market("buy", qty, f"s{system}u{unit_index}")
-        filled = float(order.get("filled") or qty)
-        avg = float(order.get("average") or price)
+        filled, avg = self.confirmed_fill(order, qty)
         new_stop = avg - 2.0 * n
         for existing_lot in self.state["lots"]:
             existing_lot["stop_price"] = new_stop
