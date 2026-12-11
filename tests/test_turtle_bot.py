@@ -115,5 +115,44 @@ class TurtleBotSafetyTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Invalid ATR/N"):
                 bot.run_once()
 
+
+    def test_live_daily_loss_guard_persists_baseline_and_blocks_at_limit(self):
+        from unittest.mock import MagicMock, patch
+        bot = object.__new__(TurtleBot)
+        bot.state = {"daily_loss_day": "2026-12-11", "daily_start_equity_usd": 100.0}
+        bot.store = MagicMock()
+        bot.exchange = MagicMock()
+        bot.exchange.fetch_balance.return_value = {"total": {"USD": 89.0, "BTC": 0.0}}
+        with patch.object(config, "DRY_RUN", False), patch.object(config, "DAILY_LOSS_LIMIT_USD", 10.0):
+            self.assertFalse(bot.check_daily_loss(50000.0))
+        self.assertEqual(bot.state["daily_loss_halted_day"], "2026-12-11")
+        bot.store.save.assert_called()
+
+    def test_live_daily_loss_guard_fails_closed_without_baseline(self):
+        from unittest.mock import MagicMock, patch
+        bot = object.__new__(TurtleBot)
+        bot.state = {"daily_loss_day": "2026-12-11", "daily_start_equity_usd": None}
+        bot.store = MagicMock()
+        bot.exchange = MagicMock()
+        bot.exchange.fetch_balance.return_value = {"total": {"USD": 100.0, "BTC": 0.0}}
+        with patch.object(config, "DRY_RUN", False):
+            with self.assertRaisesRegex(RuntimeError, "baseline is missing"):
+                bot.check_daily_loss(50000.0)
+
+    def test_live_daily_loss_guard_initializes_new_utc_day(self):
+        from unittest.mock import MagicMock, patch
+        from datetime import datetime, timezone
+        bot = object.__new__(TurtleBot)
+        bot.state = {"daily_loss_day": "2026-12-10", "daily_start_equity_usd": 90.0}
+        bot.store = MagicMock()
+        bot.exchange = MagicMock()
+        bot.exchange.fetch_balance.return_value = {"total": {"USD": 100.0, "BTC": 0.0}}
+        with patch.object(config, "DRY_RUN", False), patch("turtle_bot.datetime") as dt:
+            dt.now.return_value = datetime(2026, 12, 11, tzinfo=timezone.utc)
+            self.assertTrue(bot.check_daily_loss(50000.0))
+        self.assertEqual(bot.state["daily_loss_day"], "2026-12-11")
+        self.assertEqual(bot.state["daily_start_equity_usd"], 100.0)
+
+
 if __name__ == "__main__":
     unittest.main()
