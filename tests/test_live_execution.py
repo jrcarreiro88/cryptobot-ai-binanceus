@@ -83,6 +83,11 @@ class FakeBinanceUS:
         return self.order
 
     def privateGetOrder(self, params):
+        order_id = params.get("orderId")
+        if order_id == 801:
+            return {"orderId": 801, "status": "CANCELED"}
+        if order_id == 802:
+            return {"orderId": 802, "status": "FILLED"}
         return self.order
 
     def fetch_ticker(self, symbol):
@@ -102,6 +107,9 @@ class FakeBinanceUS:
         return []
 
     def privateGetMyTrades(self, params):
+        if params.get("orderId") == 802:
+            return [{"quoteQty": "10.40", "qty": "0.1", "price": "104",
+                     "commission": "0.01", "commissionAsset": "USD"}]
         return []
 
 
@@ -138,6 +146,41 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertGreater(self.exchange.usd, 10.0)
         self.assertLess(self.exchange.btc, before_btc)
         self.assertGreater(self.exchange.btc, 0.0)
+
+    def test_restart_reconciles_exchange_hosted_oco(self):
+        self.live.enter(atr_value=2.0, bar=12348)
+        restarted = BinanceUSLive(self.exchange, self.con)
+        self.assertEqual(restarted.reconcile(), "PROTECTED")
+
+    def test_partial_fill_intent_is_recovered_after_restart(self):
+        self.exchange.partial = True
+        state = self.live._state()
+        state["intent"] = {
+            "clientOrderId": "BTCDTBUYRECOVERY", "bar": 12349,
+            "quote": 10.0, "atr": 2.0, "fee_rate": 0.001
+        }
+        self.live._save(state)
+        self.exchange.order = {
+            "orderId": 501, "clientOrderId": "BTCDTBUYRECOVERY",
+            "status": "PARTIALLY_FILLED", "executedQty": "0.04",
+            "cummulativeQuoteQty": "4.0",
+            "fills": [{"price": "100", "qty": "0.04", "quoteQty": "4.0",
+                       "commission": "0.0001", "commissionAsset": "BTC"}]
+        }
+        self.assertEqual(self.live.reconcile(), "LIVE_BUY_PROTECTED")
+        self.assertTrue(self.exchange.deleted)
+        self.assertEqual(self.live._state()["position"]["protection"], "CONFIRMED")
+
+    def test_oco_completion_reconciles_actual_net_proceeds(self):
+        self.live.enter(atr_value=2.0, bar=12350)
+        self.exchange.oco = {
+            "orderListId": 77, "listOrderStatus": "ALL_DONE",
+            "orders": [{"orderId": 801}, {"orderId": 802}]
+        }
+        self.assertEqual(self.live.reconcile(), "EXITED")
+        state = self.live._state()
+        self.assertIsNone(state["position"])
+        self.assertAlmostEqual(state["daily_pnl"], 0.39, places=6)
 
     def test_missing_trade_permission_fails_closed(self):
         self.exchange.can_trade = False
