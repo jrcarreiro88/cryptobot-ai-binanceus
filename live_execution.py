@@ -52,7 +52,7 @@ class BinanceUSLive:
         self.con.execute(
             "INSERT OR IGNORE INTO live_state(id,payload) VALUES(1,?)",
             (json.dumps({
-                "position": None, "intent": None, "halted": False,
+                "position": None, "intent": None, "fundingIntent": None, "halted": False,
                 "last_bar": 0, "daily_pnl": 0.0, "day": ""
             }),)
         )
@@ -104,17 +104,101 @@ class BinanceUSLive:
             raise LiveExecutionError("Taxa taker não pôde ser confirmada; compra bloqueada.")
         return rate
 
+    def _fund_quote_from_btc(self, quote_usd, fee_rate):
+        """Convert only the shortfall needed for one capped entry, per prior user approval."""
+        usd, btc = self._balances()
+        if usd + 1e-8 >= quote_usd:
+            return
+        shortfall = quote_usd - usd
+        target_quote = min(ORDER_CAP_USD + 0.25, shortfall * (1 + fee_rate + 0.002))
+        book = self.exchange.fetch_order_book(SYMBOL, limit=50)
+        bids = book.get("bids") or []
+        if not bids:
+            raise LiveExecutionError("Sem bids para converter somente o BTC necessário.")
+        best_bid = _f(bids[0][0])
+        remaining = target_quote
+        estimated_qty = 0.0
+        for price, amount in bids:
+            price, amount = _f(price), _f(amount)
+            if price <= 0 or amount <= 0:
+                continue
+            if price < best_bid * (1 - MAX_SLIPPAGE):
+                break
+            take = min(amount, remaining / price)
+            estimated_qty += take
+            remaining -= take * price
+            if remaining <= 1e-8:
+                break
+        if remaining > 0.01 or estimated_qty <= 0:
+            raise LiveExecutionError("Liquidez insuficiente para converter BTC dentro do slippage.")
+        if btc + 1e-12 < estimated_qty * 1.002:
+            raise LiveExecutionError("BTC livre insuficiente para converter apenas o valor necessário.")
+        client_id = "BTCDTFUND" + uuid.uuid4().hex[:18]
+        self._private("privatePostOrderTest", {
+            "symbol": RAW_SYMBOL, "side": "SELL", "type": "MARKET",
+            "quoteOrderQty": self.exchange.cost_to_precision(SYMBOL, target_quote),
+            "newOrderRespType": "FULL"
+        })
+        state = self._state()
+        if state.get("fundingIntent"):
+            raise LiveExecutionError("Conversão anterior pendente; novas conversões bloqueadas.")
+        state["fundingIntent"] = {
+            "clientOrderId": client_id, "quote": target_quote,
+            "createdAt": datetime.now(timezone.utc).isoformat()
+        }
+        self._save(state)
+        self._event("BTC_TO_USD_INTENT", {"clientOrderId": client_id, "quote": target_quote})
+        try:
+            order = self._private("privatePostOrder", {
+                "symbol": RAW_SYMBOL, "side": "SELL", "type": "MARKET",
+                "quoteOrderQty": self.exchange.cost_to_precision(SYMBOL, target_quote),
+                "newClientOrderId": client_id, "newOrderRespType": "FULL"
+            })
+        except Exception:
+            try:
+                order = self._query_order_by_client_id(client_id)
+            except Exception as exc:
+                state = self._state()
+                state["halted"] = True
+                self._save(state)
+                raise LiveExecutionError("Resultado da conversão desconhecido; robô travado.") from exc
+        if _status(order) in ("NEW", "PARTIALLY_FILLED"):
+            self._private("privateDeleteOrder", {
+                "symbol": RAW_SYMBOL, "origClientOrderId": client_id
+            })
+            order = self._query_order_by_client_id(client_id)
+        if _status(order) not in ("FILLED", "PARTIALLY_FILLED", "EXPIRED", "CANCELED"):
+            state = self._state()
+            state["halted"] = True
+            self._save(state)
+            raise LiveExecutionError("Conversão BTC/USD sem estado final confirmado.")
+        proceeds = _f(order.get("cummulativeQuoteQty"))
+        if proceeds <= 0:
+            state = self._state()
+            state["halted"] = True
+            self._save(state)
+            raise LiveExecutionError("Conversão não gerou saldo USD confirmado.")
+        state = self._state()
+        state["fundingIntent"] = None
+        self._save(state)
+        self._event("BTC_TO_USD_FILLED", {
+            "orderId": order.get("orderId"), "quoteProceeds": proceeds,
+            "executedQty": order.get("executedQty"), "status": _status(order)
+        })
+        usd_after, _ = self._balances()
+        if usd_after + 1e-8 < quote_usd:
+            raise LiveExecutionError("Conversão executada, mas saldo USD ainda não cobre a compra.")
+
     def preflight(self, quote_usd):
-        """Validate account, free quote balance, market depth, and test endpoints."""
+        """Validate account, funding, market depth, and test endpoints."""
         self._account()
-        usd, _ = self._balances()
         fee_rate = self._fee_rate()
         if quote_usd > ORDER_CAP_USD or quote_usd > EXPOSURE_CAP_USD:
             raise LiveExecutionError("Limite interno de ordem/exposição excedido.")
+        self._fund_quote_from_btc(quote_usd, fee_rate)
+        usd, _ = self._balances()
         if usd + 1e-8 < quote_usd:
-            raise LiveExecutionError(
-                "Saldo USD livre insuficiente. Nenhum BTC manual será vendido automaticamente."
-            )
+            raise LiveExecutionError("Saldo USD livre insuficiente após conversão limitada.")
         market = self.exchange.market(SYMBOL)
         min_cost = _f(((market.get("limits") or {}).get("cost") or {}).get("min"), 0)
         if min_cost and quote_usd + 1e-8 < min_cost:
@@ -360,6 +444,30 @@ class BinanceUSLive:
 
     def reconcile(self):
         state = self._state()
+        if state.get("fundingIntent"):
+            funding = state["fundingIntent"]
+            try:
+                order = self._query_order_by_client_id(funding["clientOrderId"])
+            except Exception as exc:
+                state["halted"] = True
+                self._save(state)
+                raise LiveExecutionError("Conversão BTC/USD pendente não pôde ser reconciliada.") from exc
+            if _status(order) in ("NEW", "PARTIALLY_FILLED"):
+                state["halted"] = True
+                self._save(state)
+                raise LiveExecutionError("Conversão ainda aberta após reinício; revisão necessária.")
+            if _f(order.get("cummulativeQuoteQty")) <= 0:
+                state["halted"] = True
+                self._save(state)
+                raise LiveExecutionError("Conversão recuperada sem proceeds confirmados.")
+            state["fundingIntent"] = None
+            state["halted"] = True
+            self._save(state)
+            self._event("BTC_TO_USD_RECOVERED", {
+                "orderId": order.get("orderId"),
+                "quoteProceeds": order.get("cummulativeQuoteQty")
+            })
+            raise LiveExecutionError("Conversão reconciliada após reinício; robô pausado para nova leitura.")
         if state.get("intent"):
             intent = state["intent"]
             try:
