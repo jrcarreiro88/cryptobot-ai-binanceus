@@ -24,3 +24,12 @@ The active worker reads completed 5-minute candles for entries and completed 15-
 `python daytrader.py`
 
 Keep `DRY_RUN=true` and `LIVE_TRADING_ENABLED=false` until the Binance.US account-level OCO and lifecycle checks have passed. Never commit API credentials.
+
+
+## Read-only dashboard
+- The worker also serves a responsive Portuguese dashboard on `PORT` (default 8080).
+- Set a long random `DASHBOARD_TOKEN` in Railway secrets before exposing the service. API data requires an Authorization Bearer token; the page never stores the token in browser storage.
+- Dashboard API is read-only: it cannot submit, cancel, or modify orders.
+- Displays BTC/USD quote, worker mode, paper/live position, bot exposure, stop/target and OCO confirmation, balances when live credentials are configured, and the latest 100 bot events.
+- `/health` is a minimal unauthenticated health probe; all account/trading data is protected.
+- Railway public domain must route to the dashboard port. Do not expose the dashboard without a strong token.
