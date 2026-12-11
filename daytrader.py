@@ -5,6 +5,7 @@ from pathlib import Path
 import ccxt
 from daytrader_strategy import analyze
 from live_execution import BinanceUSLive
+from dashboard import start_dashboard
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log=logging.getLogger("btc-daytrader")
@@ -51,6 +52,8 @@ def main():
     if SYMBOL not in exchange.markets:
         raise RuntimeError("BTC/USD indisponível no mercado Binance.US desta conta/região.")
     con=db()
+    dashboard=start_dashboard(con,exchange)
+    log.info("Read-only dashboard listening on port %s", os.getenv("PORT","8080"))
     live=BinanceUSLive(exchange,con) if not dry_run else None
     if live:
         # Reconcile before scanning or considering any new order after every restart.
@@ -121,6 +124,7 @@ def main():
         except Exception:
             log.exception("Cycle failed; live executor fails closed and will reconcile before another order.")
         time.sleep(POLL)
+    dashboard.shutdown()
     con.close()
 
 if __name__=="__main__":
