@@ -729,8 +729,12 @@ def main() -> None:
             reconcile_position(api, con, state)
 
         while not stop_event.is_set():
+            cycle_started = time.monotonic()
             try:
                 state = load_state(con)
+                log.info("CYCLE_STARTED | symbol=%s | halted=%s | has_position=%s | pending_entry=%s",
+                         SYMBOL, bool(state.get("halted")), bool(state.get("position")),
+                         bool(state.get("pending_entry")))
                 day_rollover(state)
                 if state.get("pending_entry"):
                     recover_pending(api, con, state, rules)
@@ -769,10 +773,17 @@ def main() -> None:
                             "bullish_structure": analysis.get("bullish_structure"),
                         })
                         save_state(con, state)
+                        log.info("ANALYSIS_RESULT | signal=%s | price=%s | reason=%s | confluence=%s | trading_date=%s",
+                                 analysis.get("signal"), analysis.get("entry_price"),
+                                 analysis.get("reason"), analysis.get("confluence_score"),
+                                 analysis.get("trading_date"))
                         maybe_enter(api, con, state, rules, analysis, bar)
                 state = load_state(con)
                 state["last_cycle_at"] = utc_now().isoformat()
                 save_state(con, state)
+                log.info("CYCLE_COMPLETED | elapsed_seconds=%.2f | last_signal=%s | halted=%s | last_error=%s",
+                         time.monotonic() - cycle_started, state.get("last_signal"),
+                         bool(state.get("halted")), state.get("last_error", ""))
             except requests.RequestException as exc:
                 state = load_state(con)
                 state["last_error"] = "Falha de rede; ciclo será repetido sem reenviar ordens pendentes: " + str(exc)[:250]
@@ -785,7 +796,8 @@ def main() -> None:
                     state["halted"] = True
                     state["halt_reason"] = "Erro durante reconciliação/gestão de posição; OCO deve ser verificada: " + str(exc)[:250]
                 save_state(con, state)
-                log.exception("Erro no ciclo do robô.")
+                log.exception("CYCLE_FAILED | elapsed_seconds=%.2f | halted=%s",
+                              time.monotonic() - cycle_started, bool(state.get("halted")))
             stop_event.wait(POLL_SECONDS)
     finally:
         dashboard.shutdown()
