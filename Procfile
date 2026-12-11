@@ -1,1 +1,1 @@
-web: python -u turtle_only/main.py
+web: python -u main.py
