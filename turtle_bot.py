@@ -69,9 +69,12 @@ class TurtleBot:
             account = self.exchange.fetch_balance()
             if not account:
                 raise RuntimeError("Could not verify Binance.US account balance")
+            usd_free = float((account.get("USD") or {}).get("free") or 0)
+            btc_free = float((account.get("BTC") or {}).get("free") or 0)
+            if not math.isfinite(usd_free) or not math.isfinite(btc_free) or usd_free < 0 or btc_free < 0:
+                raise RuntimeError("Binance.US returned invalid USD/BTC free balances; refusing live startup")
             log.info("Binance.US private account read verified | USD_free=%s | BTC_free=%s",
-                     (account.get("USD") or {}).get("free", 0),
-                     (account.get("BTC") or {}).get("free", 0))
+                     usd_free, btc_free)
         if not config.DRY_RUN:
             self.reconcile_protective_stops()
         if not math.isfinite(config.DAILY_LOSS_LIMIT_USD) or config.DAILY_LOSS_LIMIT_USD <= 0:
