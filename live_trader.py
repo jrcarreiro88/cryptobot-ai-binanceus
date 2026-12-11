@@ -1,0 +1,677 @@
+"""Live BTC/USD spot day trader for Binance.US.
+Live execution is gated by LIVE_TRADING_ENABLED=true and Binance.US HMAC API credentials.
+No withdrawals, margin, leverage, or short selling are implemented. Protective exits are OCO orders.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import logging
+import os
+import signal
+import sqlite3
+import time
+import uuid
+from datetime import datetime, timezone
+from decimal import Decimal, ROUND_DOWN, ROUND_UP
+from pathlib import Path
+from threading import Event
+from typing import Any
+from urllib.parse import urlencode
+
+import requests
+from dashboard import start_dashboard
+from daytrader_strategy import analyze
+
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper(),
+                    format="%(asctime)s %(levelname)s %(name)s %(message)s")
+log = logging.getLogger("binanceus-live-daytrader")
+
+API_BASE = os.getenv("BINANCEUS_API_BASE", "https://api.binance.us").rstrip("/")
+SYMBOL = os.getenv("BINANCEUS_SYMBOL", "BTCUSD").upper()
+DB_PATH = Path(os.getenv("DB_PATH", "/data/live_daytrader.sqlite3"))
+POLL_SECONDS = max(10, int(os.getenv("POLL_SECONDS", "30")))
+MAX_ORDER_USD = Decimal(os.getenv("MAX_ORDER_USD", "10"))
+MAX_EXPOSURE_USD = Decimal(os.getenv("MAX_EXPOSURE_USD", "20"))
+MAX_DAILY_LOSS_USD = Decimal(os.getenv("MAX_DAILY_LOSS_USD", "5"))
+TARGET_PERCENT = Decimal(os.getenv("TARGET_PERCENT", "0.02"))
+ATR_STOP_MULTIPLE = Decimal(os.getenv("ATR_STOP_MULTIPLE", "1.5"))
+RECV_WINDOW = 5000
+
+stop_event = Event()
+
+
+def request_shutdown(*_args: Any) -> None:
+    stop_event.set()
+
+
+for _sig in (signal.SIGINT, signal.SIGTERM):
+    signal.signal(_sig, request_shutdown)
+
+
+class BinanceAPIError(RuntimeError):
+    def __init__(self, status_code: int, payload: Any):
+        super().__init__(f"Binance.US API HTTP {status_code}: {payload}")
+        self.status_code = status_code
+        self.payload = payload
+
+
+class BinanceUS:
+    """Signed Binance.US REST client using HMAC-SHA256."""
+
+    def __init__(self, api_key: str, api_secret: str):
+        self.api_key = api_key.strip()
+        self.api_secret = api_secret.strip()
+        self.session = requests.Session()
+        self.session.headers.update({"X-MBX-APIKEY": self.api_key, "User-Agent": "CryptoBotAI/1.0"})
+        self.time_offset_ms = 0
+        self.rules: dict[str, Any] | None = None
+
+    def _request(self, method: str, path: str, params: dict[str, Any] | None = None,
+                 signed: bool = False) -> Any:
+        payload = {k: v for k, v in (params or {}).items() if v is not None}
+        if signed:
+            payload["timestamp"] = int(time.time() * 1000) + self.time_offset_ms
+            payload["recvWindow"] = RECV_WINDOW
+            query = urlencode(payload)
+            payload["signature"] = hmac.new(self.api_secret.encode(), query.encode(), hashlib.sha256).hexdigest()
+        url = API_BASE + path
+        try:
+            if method.upper() in ("GET", "DELETE"):
+                response = self.session.request(method.upper(), url, params=payload, timeout=(5, 20))
+            else:
+                response = self.session.request(method.upper(), url, data=payload, timeout=(5, 20))
+        except requests.RequestException:
+            # Never blindly retry a trade POST: its acceptance may be ambiguous.
+            raise
+        try:
+            data = response.json()
+        except ValueError:
+            data = {"text": response.text[:1000]}
+        if not response.ok:
+            raise BinanceAPIError(response.status_code, data)
+        if isinstance(data, dict) and isinstance(data.get("code"), int) and data["code"] < 0:
+            raise BinanceAPIError(response.status_code, data)
+        return data
+
+    def sync_time(self) -> None:
+        server = self._request("GET", "/api/v3/time")
+        self.time_offset_ms = int(server["serverTime"]) - int(time.time() * 1000)
+
+    def exchange_info(self) -> dict[str, Any]:
+        data = self._request("GET", "/api/v3/exchangeInfo", {"symbol": SYMBOL})
+        symbols = data.get("symbols", [])
+        if not symbols:
+            raise RuntimeError(f"Par de negociação {SYMBOL} não encontrado na Binance.US.")
+        item = symbols[0]
+        if item.get("status") != "TRADING":
+            raise RuntimeError(f"{SYMBOL} não está disponível para negociação: {item.get('status')}.")
+        filters = {f["filterType"]: f for f in item.get("filters", [])}
+        price_filter = filters.get("PRICE_FILTER", {})
+        lot_filter = filters.get("LOT_SIZE", {})
+        if not price_filter.get("tickSize") or not lot_filter.get("stepSize"):
+            raise RuntimeError("Filtros de preço/quantidade não foram retornados pela Binance.US.")
+        min_notional = Decimal("0")
+        for filter_name in ("NOTIONAL", "MIN_NOTIONAL"):
+            f = filters.get(filter_name)
+            if f and f.get("minNotional"):
+                min_notional = Decimal(str(f["minNotional"]))
+                break
+        return {
+            "symbol": item["symbol"],
+            "tick_size": Decimal(str(price_filter["tickSize"])),
+            "step_size": Decimal(str(lot_filter["stepSize"])),
+            "min_qty": Decimal(str(lot_filter.get("minQty", "0"))),
+            "min_notional": min_notional,
+        }
+
+    def klines(self, interval: str, limit: int = 120) -> list[list[Any]]:
+        rows = self._request("GET", "/api/v3/klines", {"symbol": SYMBOL, "interval": interval, "limit": limit})
+        return [[int(r[0]), float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5])] for r in rows]
+
+    def ticker_price(self) -> Decimal:
+        data = self._request("GET", "/api/v3/ticker/price", {"symbol": SYMBOL})
+        return Decimal(str(data["price"]))
+
+    def account(self) -> dict[str, Any]:
+        return self._request("GET", "/api/v3/account", {"omitZeroBalances": "true"}, signed=True)
+
+    def free_balance(self, account: dict[str, Any], asset: str) -> Decimal:
+        for row in account.get("balances", []):
+            if row.get("asset") == asset:
+                return Decimal(str(row.get("free", "0")))
+        return Decimal("0")
+
+    def open_orders(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/api/v3/openOrders", {"symbol": SYMBOL}, signed=True)
+
+    def open_oco_lists(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/api/v3/openOrderList", {}, signed=True)
+
+    def test_market_buy(self, quote_amount: Decimal) -> None:
+        self._request("POST", "/api/v3/order/test", {
+            "symbol": SYMBOL, "side": "BUY", "type": "MARKET",
+            "quoteOrderQty": format(quote_amount, "f"), "newOrderRespType": "FULL",
+        }, signed=True)
+
+    def market_buy(self, quote_amount: Decimal, client_order_id: str) -> dict[str, Any]:
+        return self._request("POST", "/api/v3/order", {
+            "symbol": SYMBOL, "side": "BUY", "type": "MARKET",
+            "quoteOrderQty": format(quote_amount, "f"),
+            "newClientOrderId": client_order_id, "newOrderRespType": "FULL",
+        }, signed=True)
+
+    def market_sell(self, quantity: Decimal, client_order_id: str) -> dict[str, Any]:
+        return self._request("POST", "/api/v3/order", {
+            "symbol": SYMBOL, "side": "SELL", "type": "MARKET",
+            "quantity": format(quantity, "f"),
+            "newClientOrderId": client_order_id, "newOrderRespType": "FULL",
+        }, signed=True)
+
+    def get_order(self, client_order_id: str) -> dict[str, Any]:
+        return self._request("GET", "/api/v3/order", {"symbol": SYMBOL, "origClientOrderId": client_order_id}, signed=True)
+
+    def create_oco_sell(self, quantity: Decimal, target_price: Decimal,
+                        stop_price: Decimal, list_client_order_id: str) -> dict[str, Any]:
+        # Binance.US OCO: take-profit limit and stop-market orders are exchange hosted.
+        return self._request("POST", "/api/v3/order/oco", {
+            "symbol": SYMBOL, "side": "SELL", "quantity": format(quantity, "f"),
+            "price": format(target_price, "f"), "stopPrice": format(stop_price, "f"),
+            "listClientOrderId": list_client_order_id, "newOrderRespType": "FULL",
+        }, signed=True)
+
+    def get_oco(self, list_client_order_id: str) -> dict[str, Any]:
+        return self._request("GET", "/api/v3/orderList", {"origClientOrderId": list_client_order_id}, signed=True)
+
+    def get_order_by_id(self, order_id: int) -> dict[str, Any]:
+        return self._request("GET", "/api/v3/order", {"symbol": SYMBOL, "orderId": order_id}, signed=True)
+
+    def my_trades(self, order_id: int) -> list[dict[str, Any]]:
+        return self._request("GET", "/api/v3/myTrades", {"symbol": SYMBOL, "orderId": order_id, "limit": 1000}, signed=True)
+
+    # Adapter methods used by the existing read-only dashboard.
+    def fetch_ticker(self, _symbol: str) -> dict[str, Any]:
+        return {"last": float(self.ticker_price())}
+
+    def fetch_balance(self) -> dict[str, Any]:
+        account = self.account()
+        return {
+            "USD": {"free": float(self.free_balance(account, "USD"))},
+            "BTC": {"free": float(self.free_balance(account, "BTC"))},
+        }
+
+
+def floor_to_step(value: Decimal, step: Decimal) -> Decimal:
+    if step <= 0:
+        raise ValueError("step must be positive")
+    return (value / step).to_integral_value(rounding=ROUND_DOWN) * step
+
+
+def ceil_to_step(value: Decimal, step: Decimal) -> Decimal:
+    if step <= 0:
+        raise ValueError("step must be positive")
+    return (value / step).to_integral_value(rounding=ROUND_UP) * step
+
+
+def init_db() -> sqlite3.Connection:
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(DB_PATH, timeout=30)
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("PRAGMA synchronous=FULL")
+    con.execute("CREATE TABLE IF NOT EXISTS live_state (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)")
+    con.execute("CREATE TABLE IF NOT EXISTS live_events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL)")
+    initial = {
+        "position": None, "pending_entry": None, "daily_pnl": 0.0,
+        "day": datetime.now(timezone.utc).date().isoformat(), "halted": False,
+        "halt_reason": "", "setup_required": False, "last_bar": 0,
+        "last_signal": "HOLD", "last_error": "",
+    }
+    con.execute("INSERT OR IGNORE INTO live_state(id,payload) VALUES(1,?)", (json.dumps(initial),))
+    con.commit()
+    return con
+
+
+def load_state(con: sqlite3.Connection) -> dict[str, Any]:
+    row = con.execute("SELECT payload FROM live_state WHERE id=1").fetchone()
+    return json.loads(row[0]) if row else {}
+
+
+def save_state(con: sqlite3.Connection, state: dict[str, Any]) -> None:
+    con.execute("UPDATE live_state SET payload=? WHERE id=1", (json.dumps(state, separators=(",", ":")),))
+    con.commit()
+
+
+def add_event(con: sqlite3.Connection, kind: str, payload: dict[str, Any]) -> None:
+    con.execute("INSERT INTO live_events(ts,kind,payload) VALUES(?,?,?)", (
+        datetime.now(timezone.utc).isoformat(), kind, json.dumps(payload, separators=(",", ":"))
+    ))
+    con.commit()
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def day_rollover(state: dict[str, Any]) -> None:
+    today = utc_now().date().isoformat()
+    if state.get("day") != today:
+        state["day"] = today
+        state["daily_pnl"] = 0.0
+        if state.get("halted") and "Limite diário de perda" in str(state.get("halt_reason", "")):
+            state["halted"] = False
+            state["halt_reason"] = ""
+
+
+def trade_fee_quote(trades: list[dict[str, Any]], reference_price: Decimal,
+                    api: BinanceUS) -> Decimal:
+    total = Decimal("0")
+    for trade in trades:
+        fee = Decimal(str(trade.get("commission", "0") or "0"))
+        asset = str(trade.get("commissionAsset", "USD"))
+        if asset == "USD":
+            total += fee
+        elif asset == "BTC":
+            total += fee * reference_price
+        elif fee:
+            try:
+                fee_ticker = api._request("GET", "/api/v3/ticker/price", {"symbol": asset + "USD"})
+                total += fee * Decimal(str(fee_ticker["price"]))
+            except Exception:
+                log.warning("Não foi possível converter taxa paga em %s para USD; PnL pode não incluir esta taxa.", asset)
+    return total
+
+
+def order_fill_summary(api: BinanceUS, order: dict[str, Any]) -> dict[str, Decimal]:
+    order_id = int(order["orderId"])
+    trades = api.my_trades(order_id)
+    qty = Decimal(str(order.get("executedQty", "0") or "0"))
+    quote = Decimal(str(order.get("cummulativeQuoteQty", "0") or "0"))
+    if trades:
+        qty = sum((Decimal(str(t.get("qty", "0"))) for t in trades), Decimal("0"))
+        quote = sum((Decimal(str(t.get("quoteQty", "0"))) for t in trades), Decimal("0"))
+    avg = quote / qty if qty > 0 else Decimal("0")
+    fee_quote = trade_fee_quote(trades, avg, api) if trades else Decimal("0")
+    fee_base = sum((Decimal(str(t.get("commission", "0"))) for t in trades
+                    if t.get("commissionAsset") == "BTC"), Decimal("0")) if trades else Decimal("0")
+    return {"qty": qty, "quote": quote, "average": avg, "fee_quote": fee_quote, "fee_base": fee_base}
+
+
+def get_oco_or_none(api: BinanceUS, client_id: str) -> dict[str, Any] | None:
+    try:
+        return api.get_oco(client_id)
+    except BinanceAPIError as exc:
+        if isinstance(exc.payload, dict) and exc.payload.get("code") == -2013:
+            return None
+        raise
+
+
+def attach_protection(api: BinanceUS, con: sqlite3.Connection,
+                      state: dict[str, Any], pending: dict[str, Any],
+                      rules: dict[str, Any]) -> None:
+    buy_order = api.get_order(pending["buy_client_id"])
+    executed = Decimal(str(buy_order.get("executedQty", "0") or "0"))
+    if buy_order.get("status") not in ("FILLED", "PARTIALLY_FILLED") and executed <= 0:
+        if buy_order.get("status") in ("CANCELED", "REJECTED", "EXPIRED"):
+            state["pending_entry"] = None
+            add_event(con, "BUY_NOT_FILLED", {"status": buy_order.get("status"), "client_id": pending["buy_client_id"]})
+            save_state(con, state)
+        return
+
+    summary = order_fill_summary(api, buy_order)
+    net_qty = floor_to_step(summary["qty"] - summary["fee_base"], rules["step_size"])
+    if net_qty < rules["min_qty"] or net_qty <= 0:
+        state["halted"] = True
+        state["halt_reason"] = "Compra executada, mas quantidade líquida insuficiente para proteção OCO. Revisão manual necessária."
+        state["pending_entry"] = None
+        save_state(con, state)
+        add_event(con, "PROTECTION_FAILED", {"reason": state["halt_reason"], "order_id": buy_order.get("orderId")})
+        return
+
+    entry_price = summary["average"]
+    atr_value = Decimal(str(pending["atr14"]))
+    target = ceil_to_step(entry_price * (Decimal("1") + TARGET_PERCENT), rules["tick_size"])
+    stop = floor_to_step(entry_price - ATR_STOP_MULTIPLE * atr_value, rules["tick_size"])
+    last_price = api.ticker_price()
+
+    if stop <= 0 or stop >= last_price or target <= last_price:
+        log.error("Preço já atravessou nível de proteção; enviando venda de emergência.")
+        panic_id = "panic-" + uuid.uuid4().hex[:20]
+        try:
+            sale = api.market_sell(net_qty, panic_id)
+            sale_summary = order_fill_summary(api, sale)
+            pnl = sale_summary["quote"] - sale_summary["fee_quote"] - summary["quote"] - summary["fee_quote"]
+            state["daily_pnl"] = float(Decimal(str(state.get("daily_pnl", 0))) + pnl)
+            state["pending_entry"] = None
+            add_event(con, "EMERGENCY_SELL", {"order_id": sale.get("orderId"), "net_pnl": float(pnl), "reason": "Stop/target crossed before OCO"})
+        except Exception as exc:
+            state["halted"] = True
+            state["halt_reason"] = "Não foi possível proteger/vender a posição após compra: " + str(exc)[:300]
+            add_event(con, "CRITICAL_UNPROTECTED_POSITION", {"reason": state["halt_reason"], "qty": format(net_qty, "f")})
+        save_state(con, state)
+        return
+
+    oco_id = pending["oco_client_id"]
+    oco = get_oco_or_none(api, oco_id)
+    if oco is None:
+        try:
+            oco = api.create_oco_sell(net_qty, target, stop, oco_id)
+        except requests.RequestException:
+            oco = get_oco_or_none(api, oco_id)
+            if oco is None:
+                raise
+        except BinanceAPIError:
+            oco = get_oco_or_none(api, oco_id)
+            if oco is None:
+                panic_id = "panic-" + uuid.uuid4().hex[:20]
+                sale = api.market_sell(net_qty, panic_id)
+                sale_summary = order_fill_summary(api, sale)
+                pnl = sale_summary["quote"] - sale_summary["fee_quote"] - summary["quote"] - summary["fee_quote"]
+                state["daily_pnl"] = float(Decimal(str(state.get("daily_pnl", 0))) + pnl)
+                state["pending_entry"] = None
+                add_event(con, "EMERGENCY_SELL", {"order_id": sale.get("orderId"), "net_pnl": float(pnl), "reason": "OCO rejected"})
+                save_state(con, state)
+                return
+
+    orders = oco.get("orders", [])
+    if not oco.get("orderListId") or len(orders) < 2:
+        raise RuntimeError("Binance.US não confirmou as duas pernas da OCO; estado mantido para reconciliação.")
+    state["position"] = {
+        "entry": float(entry_price), "qty": float(net_qty),
+        "quoteCost": float(summary["quote"]), "entry_fee_quote": float(summary["fee_quote"]),
+        "entry_order_id": int(buy_order["orderId"]),
+        "entry_client_id": pending["buy_client_id"],
+        "oco_list_id": int(oco["orderListId"]),
+        "oco_client_id": oco_id,
+        "oco_order_ids": [int(x["orderId"]) for x in orders],
+        "stop": float(stop), "target": float(target),
+        "opened_at": utc_now().isoformat(), "protection": "CONFIRMED",
+        "protection_status": str(oco.get("listOrderStatus", "EXECUTING")),
+    }
+    state["pending_entry"] = None
+    state["halted"] = False
+    state["halt_reason"] = ""
+    save_state(con, state)
+    add_event(con, "LIVE_BUY_PROTECTED", {
+        "price": float(entry_price), "qty": float(net_qty),
+        "quoteCost": float(summary["quote"]), "stop": float(stop),
+        "target": float(target), "oco_list_id": int(oco["orderListId"]),
+    })
+    log.info("Compra real confirmada e OCO ativa: qty=%s stop=%s target=%s", net_qty, stop, target)
+
+
+def reconcile_position(api: BinanceUS, con: sqlite3.Connection,
+                       state: dict[str, Any]) -> None:
+    position = state.get("position")
+    if not position:
+        return
+    oco = api.get_oco(position["oco_client_id"])
+    status = str(oco.get("listOrderStatus", ""))
+    position["protection_status"] = status
+    if status == "EXECUTING":
+        save_state(con, state)
+        return
+    if status not in ("ALL_DONE", "REJECT"):
+        state["halted"] = True
+        state["halt_reason"] = "Status OCO inesperado: " + status
+        save_state(con, state)
+        return
+
+    order_reports = [api.get_order_by_id(int(oid)) for oid in position.get("oco_order_ids", [])]
+    filled = [o for o in order_reports if Decimal(str(o.get("executedQty", "0") or "0")) > 0]
+    sold = {"qty": Decimal("0"), "quote": Decimal("0"), "fee_quote": Decimal("0")}
+    for sale_order in filled:
+        summary = order_fill_summary(api, sale_order)
+        sold["qty"] += summary["qty"]
+        sold["quote"] += summary["quote"]
+        sold["fee_quote"] += summary["fee_quote"]
+
+    if sold["qty"] <= 0:
+        state["halted"] = True
+        state["halt_reason"] = "A OCO terminou sem venda confirmada; posição requer reconciliação manual."
+        position["protection"] = "REVIEW_REQUIRED"
+        save_state(con, state)
+        add_event(con, "OCO_REVIEW_REQUIRED", {"oco_list_id": position["oco_list_id"], "status": status})
+        return
+
+    entry_quote = Decimal(str(position["quoteCost"]))
+    entry_fee = Decimal(str(position.get("entry_fee_quote", 0)))
+    pnl = sold["quote"] - sold["fee_quote"] - entry_quote - entry_fee
+    residual = max(Decimal("0"), Decimal(str(position["qty"])) - sold["qty"])
+    if residual > Decimal("0.00000001"):
+        step = api.rules["step_size"] if api.rules else Decimal("0.00000001")
+        residual = floor_to_step(residual, step)
+        if residual > 0:
+            try:
+                emergency = api.market_sell(residual, "residual-" + uuid.uuid4().hex[:18])
+                extra = order_fill_summary(api, emergency)
+                pnl += extra["quote"] - extra["fee_quote"]
+                add_event(con, "RESIDUAL_MARKET_SELL", {"qty": float(extra["qty"]), "quote": float(extra["quote"])})
+            except Exception as exc:
+                state["halted"] = True
+                state["halt_reason"] = "OCO parcial e venda do saldo falhou: " + str(exc)[:250]
+                save_state(con, state)
+                add_event(con, "CRITICAL_RESIDUAL_POSITION", {"qty": format(residual, "f"), "reason": state["halt_reason"]})
+                return
+
+    state["daily_pnl"] = float(Decimal(str(state.get("daily_pnl", 0))) + pnl)
+    state["position"] = None
+    add_event(con, "LIVE_SELL", {
+        "price": float(sold["quote"] / sold["qty"]), "qty": float(sold["qty"]),
+        "quote": float(sold["quote"]), "net_pnl": float(pnl),
+        "reason": "OCO exit", "oco_list_id": position["oco_list_id"],
+    })
+    if Decimal(str(state["daily_pnl"])) <= -MAX_DAILY_LOSS_USD:
+        state["halted"] = True
+        state["halt_reason"] = "Limite diário de perda atingido: $" + format(state["daily_pnl"], ".2f")
+    save_state(con, state)
+    log.info("OCO concluída. PnL realizado após taxas reportadas: %.4f USD", float(pnl))
+
+
+def recover_pending(api: BinanceUS, con: sqlite3.Connection,
+                    state: dict[str, Any], rules: dict[str, Any]) -> None:
+    pending = state.get("pending_entry")
+    if pending:
+        attach_protection(api, con, state, pending, rules)
+
+
+def maybe_enter(api: BinanceUS, con: sqlite3.Connection,
+                state: dict[str, Any], rules: dict[str, Any],
+                signal_data: dict[str, Any], bar: int) -> None:
+    if state.get("position") or state.get("pending_entry") or state.get("halted"):
+        return
+    if Decimal(str(state.get("daily_pnl", 0))) <= -MAX_DAILY_LOSS_USD:
+        state["halted"] = True
+        state["halt_reason"] = "Limite diário de perda atingido."
+        save_state(con, state)
+        return
+    if signal_data.get("signal") != "BUY" or bar <= int(state.get("last_bar", 0)):
+        return
+
+    if api.open_orders() or api.open_oco_lists():
+        state["halted"] = True
+        state["halt_reason"] = "Há ordens abertas na Binance.US para esta conta; robô pausado para evitar conflito."
+        save_state(con, state)
+        add_event(con, "ENTRY_BLOCKED_OPEN_ORDERS", {"symbol": SYMBOL})
+        return
+
+    account = api.account()
+    if account.get("canTrade") is False:
+        state["halted"] = True
+        state["halt_reason"] = "A chave/API não tem permissão de negociação Spot."
+        save_state(con, state)
+        return
+    free_usd = api.free_balance(account, "USD")
+    budget = min(MAX_ORDER_USD, MAX_EXPOSURE_USD, free_usd * Decimal("0.995"))
+    if budget < rules["min_notional"] or budget <= 0:
+        state["last_bar"] = bar
+        state["last_signal"] = "BUY_BLOCKED_INSUFFICIENT_USD"
+        save_state(con, state)
+        add_event(con, "ENTRY_BLOCKED_BALANCE", {"free_usd": float(free_usd), "required_minimum": float(rules["min_notional"])})
+        return
+
+    try:
+        api.test_market_buy(budget)
+    except BinanceAPIError as exc:
+        state["last_bar"] = bar
+        state["last_error"] = "Validação da ordem rejeitada; nenhuma compra real enviada: " + str(exc)[:300]
+        save_state(con, state)
+        add_event(con, "ORDER_TEST_REJECTED", {"reason": str(exc)[:300], "quote_budget": float(budget)})
+        return
+
+    buy_id = "cbuy-" + uuid.uuid4().hex[:20]
+    pending = {
+        "buy_client_id": buy_id, "oco_client_id": "coco-" + uuid.uuid4().hex[:20],
+        "quote_budget": float(budget), "atr14": float(signal_data["atr14"]),
+        "signal_bar": bar, "created_at": utc_now().isoformat(),
+    }
+    state["pending_entry"] = pending
+    state["last_bar"] = bar
+    state["last_signal"] = "BUY_PENDING"
+    save_state(con, state)  # durable intent before submitting the real order
+
+    try:
+        api.market_buy(budget, buy_id)
+    except requests.RequestException as exc:
+        state["last_error"] = "Resultado da compra incerto; reconciliando por client order ID: " + str(exc)[:200]
+        save_state(con, state)
+        log.exception("Resultado da compra incerto; não será enviada outra ordem.")
+        return
+    except BinanceAPIError as exc:
+        state["pending_entry"] = None
+        state["last_error"] = str(exc)[:500]
+        save_state(con, state)
+        add_event(con, "BUY_REJECTED", {"reason": str(exc)[:500], "quote_budget": float(budget)})
+        return
+    attach_protection(api, con, state, pending, rules)
+
+
+def set_setup_state(con: sqlite3.Connection, message: str) -> None:
+    state = load_state(con)
+    state["setup_required"] = True
+    state["halted"] = True
+    state["halt_reason"] = message
+    state["last_error"] = message
+    save_state(con, state)
+    add_event(con, "SETUP_REQUIRED", {"message": message})
+
+
+def main() -> None:
+    if os.getenv("BOT_MODE", "live").lower() != "live":
+        raise RuntimeError("Este serviço foi configurado exclusivamente para BOT_MODE=live.")
+    if os.getenv("DRY_RUN", "false").lower() in ("true", "1", "yes", "on"):
+        raise RuntimeError("DRY_RUN está ligado. Serviço live bloqueado por segurança.")
+
+    con = init_db()
+    state = load_state(con)
+    day_rollover(state)
+    api_key = os.getenv("BINANCEUS_API_KEY", "").strip()
+    api_secret = os.getenv("BINANCEUS_API_SECRET", "").strip()
+    live_enabled = os.getenv("LIVE_TRADING_ENABLED", "false").lower() in ("true", "1", "yes", "on")
+
+    if not api_key or not api_secret:
+        msg = "Aguardando BINANCEUS_API_KEY e BINANCEUS_API_SECRET no Railway. Nenhuma ordem será enviada."
+        set_setup_state(con, msg)
+        public_api = BinanceUS("", "")
+        dashboard = start_dashboard(con, public_api)
+        log.warning(msg)
+        while not stop_event.wait(30):
+            pass
+        dashboard.shutdown()
+        con.close()
+        return
+    if not live_enabled:
+        msg = "Credenciais presentes, mas LIVE_TRADING_ENABLED não está true. Nenhuma ordem será enviada."
+        set_setup_state(con, msg)
+        public_api = BinanceUS("", "")
+        dashboard = start_dashboard(con, public_api)
+        log.warning(msg)
+        while not stop_event.wait(30):
+            pass
+        dashboard.shutdown()
+        con.close()
+        return
+
+    api = BinanceUS(api_key, api_secret)
+    api.sync_time()
+    rules = api.exchange_info()
+    api.rules = rules
+    account = api.account()
+    if account.get("canTrade") is False:
+        raise RuntimeError("A Binance.US indica canTrade=false. Ative somente a permissão de Spot Trading da API.")
+    if account.get("canWithdraw") is True:
+        raise RuntimeError("A chave/API informa canWithdraw=true. Desative a permissão de saques na Binance.US antes de ligar o robô.")
+
+    was_setup_required = bool(state.get("setup_required"))
+    state["setup_required"] = False
+    if was_setup_required and not state.get("position") and not state.get("pending_entry"):
+        state["halted"] = False
+        state["halt_reason"] = ""
+    save_state(con, state)
+
+    dashboard = start_dashboard(con, api)
+    log.info("CryptoBot AI LIVE online | %s | order cap=$%s | exposure cap=$%s | daily stop=$%s | poll=%ss",
+             SYMBOL, MAX_ORDER_USD, MAX_EXPOSURE_USD, MAX_DAILY_LOSS_USD, POLL_SECONDS)
+    add_event(con, "BOT_STARTED_LIVE", {
+        "symbol": SYMBOL, "max_order_usd": float(MAX_ORDER_USD),
+        "max_exposure_usd": float(MAX_EXPOSURE_USD),
+        "daily_loss_limit_usd": float(MAX_DAILY_LOSS_USD),
+    })
+
+    try:
+        state = load_state(con)
+        if state.get("pending_entry"):
+            recover_pending(api, con, state, rules)
+        state = load_state(con)
+        if state.get("position"):
+            reconcile_position(api, con, state)
+
+        while not stop_event.is_set():
+            try:
+                state = load_state(con)
+                day_rollover(state)
+                if state.get("pending_entry"):
+                    recover_pending(api, con, state, rules)
+                elif state.get("position"):
+                    reconcile_position(api, con, state)
+                elif not state.get("halted"):
+                    candles5 = api.klines("5m", 120)
+                    candles15 = api.klines("15m", 120)
+                    closed5, closed15 = candles5[:-1], candles15[:-1]
+                    if len(closed5) >= 60 and len(closed15) >= 60:
+                        analysis = analyze(closed5, closed15)
+                        bar = int(closed5[-1][0])
+                        state["last_signal"] = analysis.get("signal", "HOLD")
+                        if analysis.get("signal") != "BUY":
+                            state["last_bar"] = max(int(state.get("last_bar", 0)), bar)
+                        add_event(con, "ANALYSIS", {
+                            "signal": analysis.get("signal"), "price": analysis.get("price"),
+                            "reason": analysis.get("reason"), "rsi14": analysis.get("rsi14"),
+                            "atr14": analysis.get("atr14"), "macd_hist": analysis.get("macd_hist"),
+                        })
+                        save_state(con, state)
+                        maybe_enter(api, con, state, rules, analysis, bar)
+                state = load_state(con)
+                state["last_cycle_at"] = utc_now().isoformat()
+                save_state(con, state)
+            except requests.RequestException as exc:
+                state = load_state(con)
+                state["last_error"] = "Falha de rede; ciclo será repetido sem reenviar ordens pendentes: " + str(exc)[:250]
+                save_state(con, state)
+                log.exception("Falha de rede no ciclo.")
+            except Exception as exc:
+                state = load_state(con)
+                state["last_error"] = str(exc)[:500]
+                if state.get("position") or state.get("pending_entry"):
+                    state["halted"] = True
+                    state["halt_reason"] = "Erro durante reconciliação/gestão de posição; OCO deve ser verificada: " + str(exc)[:250]
+                save_state(con, state)
+                log.exception("Erro no ciclo do robô.")
+            stop_event.wait(POLL_SECONDS)
+    finally:
+        dashboard.shutdown()
+        con.close()
+
+
+if __name__ == "__main__":
+    main()
