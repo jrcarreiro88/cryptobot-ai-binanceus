@@ -1,0 +1,142 @@
+import json
+import sqlite3
+import unittest
+
+from live_execution import BinanceUSLive, LiveExecutionError
+
+
+class FakeBinanceUS:
+    def __init__(self, partial=False, usd=20.0, can_trade=True, fail_oco=False):
+        self.partial = partial
+        self.usd = usd
+        self.can_trade = can_trade
+        self.fail_oco = fail_oco
+        self.order = None
+        self.oco_params = None
+        self.deleted = False
+        self.oco = {
+            "orderListId": 77, "listOrderStatus": "EXECUTING",
+            "orders": [{"orderId": 801}, {"orderId": 802}],
+            "orderReports": [
+                {"orderId": 801, "status": "NEW"},
+                {"orderId": 802, "status": "NEW"}
+            ]
+        }
+
+    def privateGetAccount(self, params):
+        return {"canTrade": self.can_trade}
+
+    def fetch_balance(self):
+        return {"USD": {"free": self.usd}, "BTC": {"free": 0.0005}}
+
+    def fetch_trading_fee(self, symbol):
+        return {"maker": 0.001, "taker": 0.001}
+
+    def market(self, symbol):
+        return {"limits": {"cost": {"min": 1.0}}}
+
+    def fetch_order_book(self, symbol, limit=50):
+        return {"asks": [[100.0, 1.0]], "bids": [[99.9, 1.0]]}
+
+    def amount_to_precision(self, symbol, amount):
+        return f"{float(amount):.6f}"
+
+    def cost_to_precision(self, symbol, cost):
+        return f"{float(cost):.2f}"
+
+    def price_to_precision(self, symbol, price):
+        return f"{float(price):.2f}"
+
+    def privatePostOrderTest(self, params):
+        return {}
+
+    def privatePostOrder(self, params):
+        qty = 0.1 if not self.partial else 0.04
+        self.order = {
+            "orderId": 501, "clientOrderId": params["newClientOrderId"],
+            "status": "PARTIALLY_FILLED" if self.partial else "FILLED",
+            "executedQty": str(qty), "cummulativeQuoteQty": str(qty * 100),
+            "fills": [{"price": "100", "qty": str(qty),
+                       "quoteQty": str(qty * 100), "commission": "0.0001",
+                       "commissionAsset": "BTC"}]
+        }
+        return self.order
+
+    def privateDeleteOrder(self, params):
+        self.deleted = True
+        self.order["status"] = "CANCELED"
+        return self.order
+
+    def privateGetOrder(self, params):
+        return self.order
+
+    def fetch_ticker(self, symbol):
+        return {"last": 100.0}
+
+    def privatePostOrderOco(self, params):
+        self.oco_params = params
+        if self.fail_oco:
+            raise RuntimeError("simulated OCO rejection")
+        return {"orderListId": 77, "listOrderStatus": "EXECUTING",
+                "orders": [{"orderId": 801}, {"orderId": 802}]}
+
+    def privateGetOrderList(self, params):
+        return self.oco
+
+    def privateGetOpenOrderList(self, params):
+        return []
+
+    def privateGetMyTrades(self, params):
+        return []
+
+
+class LiveExecutionTests(unittest.TestCase):
+    def setUp(self):
+        self.con = sqlite3.connect(":memory:")
+        self.exchange = FakeBinanceUS()
+        self.live = BinanceUSLive(self.exchange, self.con)
+
+    def tearDown(self):
+        self.con.close()
+
+    def test_market_buy_is_followed_by_exchange_hosted_oco(self):
+        result = self.live.enter(atr_value=2.0, bar=12345)
+        self.assertEqual(result, "LIVE_BUY_PROTECTED")
+        state = self.live._state()
+        self.assertEqual(state["position"]["protection"], "CONFIRMED")
+        self.assertEqual(state["position"]["orderListId"], 77)
+        self.assertEqual(self.exchange.oco_params["side"], "SELL")
+        self.assertNotIn("stopLimitPrice", self.exchange.oco_params)
+        self.assertEqual(float(self.exchange.oco_params["quantity"]), 0.0999)
+
+    def test_partial_fill_cancels_remainder_then_protects_filled_quantity(self):
+        self.exchange.partial = True
+        result = self.live.enter(atr_value=2.0, bar=12346)
+        self.assertEqual(result, "LIVE_BUY_PROTECTED")
+        self.assertTrue(self.exchange.deleted)
+        self.assertAlmostEqual(float(self.exchange.oco_params["quantity"]), 0.0399, places=6)
+
+    def test_missing_trade_permission_fails_closed(self):
+        self.exchange.can_trade = False
+        with self.assertRaises(LiveExecutionError):
+            self.live.preflight(10.0)
+
+    def test_insufficient_usd_does_not_sell_manual_btc(self):
+        self.exchange.usd = 0.0
+        with self.assertRaises(LiveExecutionError):
+            self.live.preflight(10.0)
+        self.assertFalse(self.exchange.deleted)
+        self.assertIsNone(self.exchange.oco_params)
+
+    def test_unconfirmed_oco_halts_bot_and_keeps_position_record(self):
+        self.exchange.fail_oco = True
+        with self.assertRaises(LiveExecutionError):
+            self.live.enter(atr_value=2.0, bar=12347)
+        state = self.live._state()
+        self.assertTrue(state["halted"])
+        self.assertIsNotNone(state["position"])
+        self.assertEqual(state["position"]["protection"], "UNKNOWN")
+
+
+if __name__ == "__main__":
+    unittest.main()
