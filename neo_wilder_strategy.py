@@ -216,10 +216,10 @@ def analyze(closed_5m: list[list[Any]], closed_15m: list[list[Any]],
                  "liquidity_sweep":sweep,"order_block":ob,"bullish_structure":structure,
                  "confluences":groups,"confluence_score":score,"required_confluences":required,
                  "bullish_reversal":reversal})
-    if not (poc_reclaim or vwap_reclaim):
-        return _hold("Aguardando retomada do POC estimado ou VWAP.",**base)
     if score<required:
         return _hold(f"Confluência intradiária insuficiente: {score}/{required} grupos independentes.",**base)
+    if not (poc_reclaim or vwap_reclaim):
+        return _hold("Aguardando retomada do POC estimado ou VWAP.",**base)
     if not reversal:
         return _hold("Aguardando candle comprador confirmado de 5m.",**base)
     if atr5<=0:
