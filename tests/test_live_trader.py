@@ -4,7 +4,9 @@ import unittest
 from decimal import Decimal
 from unittest.mock import Mock, patch
 
-from live_trader import BinanceUS, floor_to_step, ceil_to_step
+from live_trader import (
+    BinanceUS, floor_to_step, ceil_to_step, validate_account_trading_permission
+)
 
 class DecimalRuleTests(unittest.TestCase):
     def test_floor_quantity_to_exchange_step(self):
@@ -19,6 +21,17 @@ class DecimalRuleTests(unittest.TestCase):
     def test_invalid_step_rejected(self):
         with self.assertRaises(ValueError):
             floor_to_step(Decimal("1"), Decimal("0"))
+
+class AccountPermissionTests(unittest.TestCase):
+    def test_account_can_withdraw_flag_does_not_block_spot_bot(self):
+        # Binance.US canWithdraw in /api/v3/account describes account capability,
+        # not the permission scope granted to this API key.
+        validate_account_trading_permission({"canTrade": True, "canWithdraw": True})
+
+    def test_account_without_trading_permission_is_blocked(self):
+        with self.assertRaisesRegex(RuntimeError, "canTrade=false"):
+            validate_account_trading_permission({"canTrade": False, "canWithdraw": False})
+
 
 class BinanceRequestCompatibilityTests(unittest.TestCase):
     def test_signed_post_uses_the_exact_percent_encoded_payload_for_hmac(self):
