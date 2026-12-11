@@ -55,7 +55,7 @@ input{width:100%;background:#0b1324;border:1px solid var(--line);border-radius:9
 <div class="two"><div class="card"><div class="k">USD livre / caixa paper</div><div class="v" id="usd">—</div></div><div class="card"><div class="k">BTC livre na conta</div><div class="v" id="btc">—</div><div class="small">No modo paper, saldo real não é consultado</div></div></div>
 <div class="section"><h2>Histórico de operações</h2><span class="pill" id="eventcount">0 eventos</span></div>
 <div class="card scroll"><table><thead><tr><th>Horário</th><th>Evento</th><th>Preço</th><th>Quantidade</th><th>Valor</th><th>Resultado</th><th>Detalhes</th></tr></thead><tbody id="events"><tr><td colspan="7" class="empty">Carregando…</td></tr></tbody></table></div>
-<div class="section"><h2>Estado e segurança</h2></div><div class="card"><div id="safety" class="muted">—</div></div>
+<div class="section"><h2>Estado e segurança</h2></div><div class="card"><div id="safety" class="muted">—</div><hr style="border-color:var(--line);margin:14px 0"><div class="k">Último ciclo / sinal</div><div id="diagnostics" style="overflow-wrap:anywhere">—</div><div class="small" id="last_error"></div></div>
 <div class="small" style="text-align:center;margin-top:20px">Atualização automática · 5 segundos · Painel não envia ordens</div>
 </main>
 <script>
@@ -85,6 +85,9 @@ async function load(){
   if(!d.events.length)ev.innerHTML='<tr><td colspan="7" class="empty">Nenhuma operação registrada ainda.</td></tr>';
   set("eventcount",d.events.length+" eventos");
   set("safety",d.safety.join(" · "));
+  const cycle=d.last_cycle_at?new Date(d.last_cycle_at).toLocaleString():"Nenhum ciclo concluído registrado";
+  set("diagnostics",cycle+" · Sinal: "+(d.last_signal||"—"));
+  set("last_error",d.halt_reason||d.last_error||"Sem erro registrado");
  }catch(e){set("connection","Sem conexão");set("updated",e.message)}
 }
 $("enter").addEventListener("click",async()=>{accessToken=$("token").value.trim();if(!accessToken)return;await load()});
@@ -182,6 +185,7 @@ def dashboard_snapshot(con, exchange=None, live_mode=False):
         "halt_reason": state.get("halt_reason", ""),
         "last_error": state.get("last_error", ""),
         "last_cycle_at": state.get("last_cycle_at"),
+        "last_signal": state.get("last_signal"),
         "price": price, "daily_pnl": float(state.get("daily_pnl", 0) or 0),
         "exposure": exposure, "position": pos,
         "paper_cash": paper.get("cash") if not live_mode else None,
