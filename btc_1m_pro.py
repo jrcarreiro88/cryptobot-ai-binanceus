@@ -197,10 +197,10 @@ def _evaluate_base(closed_candles, session_candles=None, adx_min=22.0, volume_fa
             "confirmed": True,
         }
 
-    # Use the confirmed EMA relationship, not only a crossover on this exact candle.
-    # This avoids missing a valid trend continuation one candle after the cross.
-    cross_up = ema9[i] > ema21[i]
-    cross_down = ema9[i] < ema21[i]
+    # Match the user's Pine Script: require an actual EMA9/EMA21 crossover
+    # on this confirmed candle, not merely an already-established relationship.
+    cross_up = ema9[prev] <= ema21[prev] and ema9[i] > ema21[i]
+    cross_down = ema9[prev] >= ema21[prev] and ema9[i] < ema21[i]
     strong_trend = adx14[i] > float(adx_min)
     good_volatility = atr14[i] > atr_avg
     strong_volume = volume_avg > 0 and volumes[i] > volume_avg * float(volume_factor)
