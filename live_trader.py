@@ -523,6 +523,10 @@ def maybe_enter(api: BinanceUS, con: sqlite3.Connection,
         save_state(con, state)
     if state.get("session_halted_id") == session_id:
         return
+    if signal_data.get("setup_type") == "OPENING_CONTINUATION" and state.get("continuation_taken_session") == session_id:
+        state["last_bar"] = max(int(state.get("last_bar", 0)), bar)
+        save_state(con, state)
+        return
     if state.get("position") or state.get("pending_entry") or state.get("halted"):
         return
     if Decimal(str(state.get("daily_pnl", 0))) <= -MAX_DAILY_LOSS_USD:
@@ -586,6 +590,8 @@ def maybe_enter(api: BinanceUS, con: sqlite3.Connection,
         "signal_bar": bar, "created_at": utc_now().isoformat(),
     }
     state["pending_entry"] = pending
+    if signal_data.get("setup_type") == "OPENING_CONTINUATION":
+        state["continuation_taken_session"] = session_id
     state["last_bar"] = bar
     state["last_signal"] = "BUY_PENDING"
     save_state(con, state)  # durable intent before submitting the real order
