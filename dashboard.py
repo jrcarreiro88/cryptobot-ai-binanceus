@@ -161,15 +161,27 @@ def dashboard_snapshot(con, exchange=None, live_mode=False):
         "Painel somente leitura"
     ]
     if live_mode:
-        safety.append("Robô pausado" if state.get("halted") else "Robô não pausado")
+        if state.get("setup_required"):
+            safety.append("Aguardando credenciais Binance.US; nenhuma ordem será enviada")
+        else:
+            safety.append("Robô pausado" if state.get("halted") else "Robô habilitado para live trade")
+        if state.get("halt_reason"):
+            safety.append("Motivo da pausa: " + str(state.get("halt_reason"))[:180])
         if pos:
             safety.append("Proteção OCO: " + str(pos.get("protection", "não confirmada")))
     else:
         safety.append("Modo simulado: nenhuma ordem real")
+    runtime = (
+        "Aguardando credenciais" if state.get("setup_required") else
+        ("Pausado por segurança" if state.get("halted") else "Ativo")
+    )
     return {
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "mode": "LIVE" if live_mode else "PAPER",
-        "runtime": "Ativo" if not state.get("halted") else "Pausado por segurança",
+        "runtime": runtime,
+        "halt_reason": state.get("halt_reason", ""),
+        "last_error": state.get("last_error", ""),
+        "last_cycle_at": state.get("last_cycle_at"),
         "price": price, "daily_pnl": float(state.get("daily_pnl", 0) or 0),
         "exposure": exposure, "position": pos,
         "paper_cash": paper.get("cash") if not live_mode else None,
