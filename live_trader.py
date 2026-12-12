@@ -24,6 +24,7 @@ import requests
 from ai_trade_gate import OpenAICompatibleTradeGate
 from dashboard import start_dashboard
 from neo_wilder_strategy import analyze
+from btc_brain_strategy import analyze as analyze_btc_brain
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper(),
                     format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -283,6 +284,7 @@ def init_db() -> sqlite3.Connection:
         "day": datetime.now(timezone.utc).date().isoformat(), "halted": False,
         "halt_reason": "", "setup_required": False, "last_bar": 0,
         "last_signal": "HOLD", "last_error": "",
+        "last_btc_brain_bar": 0, "btc_brain": None,
     }
     con.execute("INSERT OR IGNORE INTO live_state(id,payload) VALUES(1,?)", (json.dumps(initial),))
     con.commit()
@@ -1032,7 +1034,7 @@ def validate_account_trading_permission(account: dict[str, Any]) -> None:
 
 def fetch_closed_candles(api: BinanceUS) -> dict[str, list[list[Any]]]:
     limits = {
-        "1m": 120, "5m": 300, "15m": 120, "1h": 100,
+        "1m": 120, "5m": 300, "15m": 120, "1h": 500,
         "4h": 100, "1d": 100, "1w": 52,
     }
     return {interval: api.klines(interval, limit)[:-1] for interval, limit in limits.items()}
@@ -1152,6 +1154,19 @@ def main() -> None:
                 )
                 if can_analyze:
                     candle_data = fetch_closed_candles(api)
+                    closed1h = candle_data.get("1h", [])
+                    if closed1h:
+                        brain_bar = int(closed1h[-1][0])
+                        if brain_bar > int(state.get("last_btc_brain_bar", 0)):
+                            brain = analyze_btc_brain(closed1h)
+                            state["btc_brain"] = brain
+                            state["last_btc_brain_bar"] = brain_bar
+                            add_event(con, "BTC_BRAIN_ANALYSIS", brain)
+                            save_state(con, state)
+                            log.info(
+                                "BTC_BRAIN_SIGNAL | interval=1h | signal=%s | ready=%s | reason=%s",
+                                brain.get("signal"), brain.get("ready"), brain.get("reason"),
+                            )
                     closed5, closed15, closed1d = (
                         candle_data["5m"], candle_data["15m"], candle_data["1d"]
                     )

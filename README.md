@@ -104,3 +104,10 @@ python backtest_intraday.py --days 180 --fee 0.0002 --slippage-bps 5
 ```
 
 The runner uses only candles closed at each simulated decision, enters on the next 5-minute open, limits to one entry per UTC day, models 0.02% fee per side by default, models 5 bps slippage per side, and assumes the stop fills first if stop and target are both touched in the same candle. It writes a JSON summary and CSV trade log. Fewer than 30 trades is explicitly flagged as weak evidence. Historical performance is not a guarantee; use walk-forward and out-of-sample periods before enabling live execution.
+
+
+## BTC Brain AI integrado ao serviço Binance.US
+
+O worker LIVE também lê candles horários fechados BTC/USD da Binance.US e calcula o módulo Pine Script **BTC Trend & Volume Clean Signals** (EMA 9/21/200, RSI 14 e volume SMA20 × 1,2). A avaliação é feita uma vez por candle horário fechado; o resultado é persistido em SQLite e exibido no painel autenticado como BUY, SELL ou HOLD.
+
+**Esta integração é somente de análise e não envia ordens do BTC Brain.** Ela não altera a estratégia Neo Wilder existente nem as chaves de execução. O módulo BTC Brain não deve ser ligado a dinheiro real enquanto a validação independente continuar insuficiente: no primeiro teste de 5.000 candles, apenas 1 de 5 janelas Walk-Forward foi positiva e a janela holdout final não teve operações. O SELL é interpretado como sinal de saída spot, nunca abertura de posição vendida.

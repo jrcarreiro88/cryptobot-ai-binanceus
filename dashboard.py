@@ -58,6 +58,19 @@ input{width:100%;background:#0b1324;border:1px solid var(--line);border-radius:9
 <div class="section"><h2>Estado e segurança</h2></div><div class="card"><div id="safety" class="muted">—</div><hr style="border-color:var(--line);margin:14px 0"><div class="k">Último ciclo / sinal</div><div id="diagnostics" style="overflow-wrap:anywhere">—</div><div class="small" id="last_error"></div></div>
 <div class="section"><h2>Diagnóstico detalhado da estratégia</h2><span class="pill" id="score">—</span></div>
 <div class="card"><div id="strategy_reason" class="muted">Aguardando análise.</div><div id="strategy_checks" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:14px"></div><div class="small" id="method_notes" style="margin-top:12px"></div></div>
+<div class="section"><h2>BTC Brain AI · Pine Script · 1 hora</h2><span class="pill" id="brain_signal">Aguardando candles</span></div>
+<div class="card">
+  <div class="pos">
+    <div><div class="k">EMA rápida</div><div class="v" id="brain_ema_fast">—</div></div>
+    <div><div class="k">EMA lenta</div><div class="v" id="brain_ema_slow">—</div></div>
+    <div><div class="k">EMA tendência</div><div class="v" id="brain_ema_trend">—</div></div>
+    <div><div class="k">RSI 14</div><div class="v" id="brain_rsi">—</div></div>
+    <div><div class="k">Volume / média</div><div class="v" id="brain_volume_ratio">—</div></div>
+    <div><div class="k">Fechamento BTC/USD</div><div class="v" id="brain_close">—</div></div>
+  </div>
+  <div class="small" id="brain_reason">Aguardando 201 candles horários fechados.</div>
+  <div class="small">Sinais somente para leitura. O BTC Brain não envia ordens reais.</div>
+</div>
 <div class="small" style="text-align:center;margin-top:20px">Atualização automática · 5 segundos · Painel não envia ordens</div>
 </main>
 <script>
@@ -97,6 +110,17 @@ async function load(){
   set("score",(d.confluence_score??"—")+"/"+(d.required_confluences??"—")+" grupos");
   set("strategy_reason",d.strategy_reason||"Sem diagnóstico registrado.");
   set("method_notes","POC: estimativa por OHLCV. Order Block: zona mecânica por candles; não representa fluxo institucional.");
+  const brain=d.btc_brain||{};
+  const brainSignal=brain.signal||"Aguardando candles";
+  set("brain_signal",brainSignal);
+  $("brain_signal").className="pill "+(brainSignal==="BUY"?"green":brainSignal==="SELL"?"red":"amber");
+  set("brain_ema_fast",brain.ema_fast==null?"—":Number(brain.ema_fast).toFixed(2));
+  set("brain_ema_slow",brain.ema_slow==null?"—":Number(brain.ema_slow).toFixed(2));
+  set("brain_ema_trend",brain.ema_trend==null?"—":Number(brain.ema_trend).toFixed(2));
+  set("brain_rsi",brain.rsi==null?"—":Number(brain.rsi).toFixed(2));
+  set("brain_volume_ratio",brain.volume_ratio==null?"—":Number(brain.volume_ratio).toFixed(2)+"x");
+  set("brain_close",brain.close==null?"—":money(brain.close));
+  set("brain_reason",brain.reason||"Aguardando candles horários fechados da Binance.US.");
  }catch(e){set("connection","Sem conexão");set("updated",e.message)}
 }
 $("enter").addEventListener("click",async()=>{accessToken=$("token").value.trim();if(!accessToken)return;await load()});
@@ -179,6 +203,7 @@ def dashboard_snapshot(con, exchange=None, live_mode=False):
             safety.append("Robô pausado" if state.get("halted") else "Serviço LIVE conectado")
         if os.getenv("LIVE_STRATEGY_ENABLED", "false").lower() not in ("true", "1", "yes", "on"):
             safety.append("Ordens reais bloqueadas até validação histórica da nova estratégia")
+        safety.append("BTC Brain AI: análise horária somente para leitura; sem envio de ordens")
         if state.get("halt_reason"):
             safety.append("Motivo da pausa: " + str(state.get("halt_reason"))[:180])
         if pos:
@@ -201,6 +226,7 @@ def dashboard_snapshot(con, exchange=None, live_mode=False):
         "strategy_reason": state.get("strategy_reason", ""),
         "confluence_score": state.get("confluence_score"),
         "required_confluences": state.get("required_confluences"),
+        "btc_brain": state.get("btc_brain"),
         "price": price, "daily_pnl": float(state.get("daily_pnl", 0) or 0),
         "exposure": exposure, "position": pos,
         "paper_cash": paper.get("cash") if not live_mode else None,
