@@ -18,7 +18,7 @@ MAX_NOTIONAL = 15.0
 MAX_RISK = 0.50
 
 
-def fetch_klines(symbol: str, days: int) -> list[list[float]]:
+def fetch_klines(symbol: str, days: int, interval: str) -> tuple[list[list[float]], list[int], list[dict]]:
     end = int(time.time() * 1000)
     start = end - days * 86_400_000
     rows: dict[int, list[float]] = {}
@@ -27,7 +27,7 @@ def fetch_klines(symbol: str, days: int) -> list[list[float]]:
         s.headers["User-Agent"] = "CryptoBot-Strategy-Tournament/1.0"
         while cursor < end:
             r = s.get(f"{BASE}/api/v3/klines", params={
-                "symbol": symbol, "interval": "15m", "startTime": cursor,
+                "symbol": symbol, "interval": interval, "startTime": cursor,
                 "endTime": end, "limit": 1000}, timeout=30)
             r.raise_for_status()
             batch = r.json()
@@ -275,9 +275,12 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--symbol", default="BTCUSDT")
     ap.add_argument("--days", type=int, default=730)
+    ap.add_argument("--interval", choices=("15m", "1h"), default="15m")
     ap.add_argument("--out", default="strategy-tournament")
     args = ap.parse_args()
-    data, gap_after, gap_report = fetch_klines(args.symbol, args.days)
+    global STEP_MS
+    STEP_MS = {"15m": 15 * 60 * 1000, "1h": 60 * 60 * 1000}[args.interval]
+    data, gap_after, gap_report = fetch_klines(args.symbol, args.days, args.interval)
     z = indicators(data)
     split = int(len(data) * 0.70)
     variants = {
@@ -327,7 +330,7 @@ def main() -> None:
     eligible.sort(key=lambda x: (x[1], x[2]), reverse=True)
     report = {
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
-        "symbol": args.symbol, "venue": "Binance.US", "interval": "15m",
+        "symbol": args.symbol, "venue": "Binance.US", "interval": args.interval,
         "candles": len(data), "data_gaps": gap_report,
         "first_candle_utc": datetime.fromtimestamp(data[0][0] / 1000, timezone.utc).isoformat(),
         "last_candle_utc": datetime.fromtimestamp(data[-1][0] / 1000, timezone.utc).isoformat(),
