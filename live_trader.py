@@ -1035,7 +1035,8 @@ def validate_account_trading_permission(account: dict[str, Any]) -> None:
 
 def fetch_closed_candles(api: BinanceUS) -> dict[str, list[list[Any]]]:
     limits = {
-        "1m": 120, "5m": 300, "15m": 120, "1h": 500,
+        # Request 121 so dropping the still-open candle leaves 120 closed 1m bars.
+        "1m": 121, "5m": 300, "15m": 120, "1h": 500,
         "4h": 100, "1d": 100, "1w": 52,
     }
     return {interval: api.klines(interval, limit)[:-1] for interval, limit in limits.items()}
