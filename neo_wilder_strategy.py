@@ -10,6 +10,7 @@ from typing import Any
 
 from adaptive_market_intelligence import classify_market_regime, allow_long_entry
 from strategy_brain import analyze_strategy_brain
+from chart_analysis_brain import analyze_chart
 
 SWING_SIZE = 3
 PROFILE_BINS = 48
@@ -140,6 +141,17 @@ def analyze(closed_5m: list[list[Any]], closed_15m: list[list[Any]],
           "order_block_method":"Candle-based demand-zone estimate; not institutional order flow"}
     if len(closed_5m)<30 or len(closed_15m)<40 or len(closed_1d)<51:
         return _hold("Aguardando histórico suficiente de 5m, 15m e diário.",**base)
+
+    # Attach the richer chart report for observability only; it does not alter
+    # confluence thresholds, risk checks, or order authorization.
+    if min(len(closed_5m),len(closed_15m),len(closed_1d)) >= 60:
+        try:
+            base["chart_analysis"] = analyze_chart({"5m":closed_5m,"15m":closed_15m,"1d":closed_1d})
+        except ValueError as exc:
+            base["chart_analysis"] = {"decision":"HOLD","trade_authorized":False,"reason":str(exc)}
+    else:
+        base["chart_analysis"] = {"decision":"HOLD","trade_authorized":False,
+                                  "reason":"Histórico insuficiente para análise gráfica completa."}
 
     # The strategy brain evaluates candle patterns and trend/momentum across 5m/15m/1d.
     brain = analyze_strategy_brain(closed_5m, closed_15m, closed_1d)

@@ -19,7 +19,9 @@ def fetch_closed_candles(days):
     times=[x[0] for x in closed]
     if len(times)<1000: raise RuntimeError("Menos de 1.000 candles fechados; dataset insuficiente.")
     if any(b<=a for a,b in zip(times,times[1:])): raise RuntimeError("Candles duplicados ou fora de ordem.")
-    if any(b-a>INTERVAL_MS*1.5 for a,b in zip(times,times[1:])): raise RuntimeError("Lacuna superior a um intervalo de 5m; treinamento bloqueado.")
+    # Missing exchange intervals are retained as gaps; dataset construction purges
+    # every feature/label window that crosses one, instead of discarding 365 days.
+    # Duplicate and out-of-order timestamps remain fatal above.
     return closed
 
 def main():
