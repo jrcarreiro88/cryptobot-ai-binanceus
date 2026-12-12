@@ -1,0 +1,28 @@
+name: Momentum candidate validation
+on:
+  push:
+    branches: ["research/weekly-momentum-candidate"]
+  pull_request:
+    branches: ["main"]
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements.txt
+      - run: python -m compileall -q .
+      - run: python -m unittest discover -s tests -p 'test_momentum_strategy.py' -v
+      - name: Five-year backtest with conservative costs
+        run: python backtest_momentum.py --days 1825 --fee 0.001 --slippage-bps 10 --out momentum-5y
+      - name: Five-year fee stress test
+        run: python backtest_momentum.py --days 1825 --fee 0.002 --slippage-bps 20 --out momentum-5y-stress
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: momentum-candidate-backtests
+          path: |
+            momentum-5y/
+            momentum-5y-stress/
