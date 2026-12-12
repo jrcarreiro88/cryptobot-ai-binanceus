@@ -46,102 +46,91 @@ def fetch_daily(days: int) -> list[list[float]]:
 def run(candles: list[list[float]], fee: float = 0.001, slippage: float = 0.001,
         max_order: float = 15.0, max_risk: float = 0.50, max_exposure: float = 20.0,
         min_order: float = 1.0) -> dict[str, Any]:
+    """Signal on close i-1, execute at open i; never use a candle before it closes."""
     cash = max_exposure
     qty = 0.0
     entry_price = 0.0
     entry_fee = 0.0
     stop = 0.0
-    peak_close = 0.0
-    pending = "HOLD"
+    peak_high = 0.0
+    pending_exit = False
     trades: list[dict[str, Any]] = []
     equity_curve = [cash]
     position_meta: dict[str, Any] = {}
 
-    for i in range(1, len(candles)):
-        bar = candles[i]
-        open_price, high, low, close = map(float, bar[1:5])
-        day = datetime.fromtimestamp(bar[0] / 1000, tz=timezone.utc).date().isoformat()
-
-        if pending == "EXIT" and qty > 0:
-            fill = open_price * (1 - slippage)
-            proceeds = qty * fill
-            exit_fee = proceeds * fee
-            cash += proceeds - exit_fee
-            gross = (fill - entry_price) * qty
-            net = gross - entry_fee - exit_fee
-            trades.append({**position_meta, "exit_date": day, "exit_price": fill,
-                           "exit_fee": exit_fee, "net_pnl": net, "exit_reason": "trend_or_momentum"})
-            qty = 0.0
-            pending = "HOLD"
-            position_meta = {}
-
-        if qty > 0:
-            if open_price <= stop:
-                fill = open_price * (1 - slippage)
-                reason = "gap_stop"
-            elif low <= stop:
-                fill = stop * (1 - slippage)
-                reason = "atr_trailing_stop"
-            else:
-                fill = 0.0
-                reason = ""
-            if fill > 0:
-                proceeds = qty * fill
-                exit_fee = proceeds * fee
-                cash += proceeds - exit_fee
-                gross = (fill - entry_price) * qty
-                net = gross - entry_fee - exit_fee
-                trades.append({**position_meta, "exit_date": day, "exit_price": fill,
-                               "exit_fee": exit_fee, "net_pnl": net, "exit_reason": reason})
-                qty = 0.0
-                pending = "HOLD"
-                position_meta = {}
-
-        history = candles[max(0, i - 260):i]
-        if len(history) >= 101:
-            decision = signal(history)
-            if qty > 0:
-                peak_close = max(peak_close, close)
-                atr20 = float(decision.get("atr20") or 0)
-                if atr20 > 0:
-                    stop = max(stop, peak_close - ATR_MULTIPLE * atr20)
-                if decision["action"] == "EXIT":
-                    pending = "EXIT"
-            elif pending != "EXIT" and decision["action"] == "BUY":
-                atr20 = float(decision["atr20"])
-                notional = size_position(close, atr20, max_order, max_risk, max_exposure)
-                notional = min(notional, cash / (1 + fee))
-                if notional >= min_order:
-                    pending = "BUY"
-                    position_meta = {"signal_date": datetime.fromtimestamp(history[-1][0] / 1000, tz=timezone.utc).date().isoformat(),
-                                     "signal_reason": decision["reason"], "momentum_28d": decision["momentum_28d"],
-                                     "notional": notional, "risk_budget": max_risk}
-        if pending == "BUY" and qty == 0:
-            fill = open_price * (1 + slippage)
-            notional = float(position_meta["notional"])
-            qty = notional / fill
-            entry_price = fill
-            entry_fee = notional * fee
-            cash -= notional + entry_fee
-            stop = fill - ATR_MULTIPLE * float(signal(history)["atr20"])
-            peak_close = fill
-            position_meta.update({"entry_date": day, "entry_price": fill, "entry_fee": entry_fee,
-                                  "quantity": qty, "initial_stop": stop})
-            pending = "HOLD"
-
-        equity_curve.append(cash + qty * close)
-
-    if qty > 0:
-        last = candles[-1]
-        fill = float(last[4]) * (1 - slippage)
+    def close_position(fill: float, day: str, reason: str) -> None:
+        nonlocal cash, qty, pending_exit, position_meta
         proceeds = qty * fill
         exit_fee = proceeds * fee
         cash += proceeds - exit_fee
         gross = (fill - entry_price) * qty
         net = gross - entry_fee - exit_fee
-        trades.append({**position_meta, "exit_date": datetime.fromtimestamp(last[0] / 1000, tz=timezone.utc).date().isoformat(),
-                       "exit_price": fill, "exit_fee": exit_fee, "net_pnl": net, "exit_reason": "end_of_data"})
+        trades.append({**position_meta, "exit_date": day, "exit_price": fill,
+                       "exit_fee": exit_fee, "net_pnl": net, "exit_reason": reason})
         qty = 0.0
+        pending_exit = False
+        position_meta = {}
+
+    for i in range(1, len(candles)):
+        bar = candles[i]
+        open_price, high, low, close = map(float, bar[1:5])
+        day = datetime.fromtimestamp(bar[0] / 1000, tz=timezone.utc).date().isoformat()
+        exited_today = False
+
+        # A close-based exit from yesterday is executed at today's open.
+        if qty > 0 and pending_exit:
+            close_position(open_price * (1 - slippage), day, "trend_or_momentum_next_open")
+            exited_today = True
+
+        # Protective stop was calculated using information available before this bar.
+        if qty > 0 and not exited_today:
+            if open_price <= stop:
+                close_position(open_price * (1 - slippage), day, "gap_stop")
+                exited_today = True
+            elif low <= stop:
+                close_position(stop * (1 - slippage), day, "atr_trailing_stop")
+                exited_today = True
+
+        # A BUY decision uses only candles that had closed before today's open.
+        history = candles[max(0, i - 260):i]
+        if qty == 0 and not exited_today and len(history) >= 101:
+            decision = signal(history)
+            if decision["action"] == "BUY":
+                atr20 = float(decision["atr20"])
+                notional = size_position(open_price, atr20, max_order, max_risk, max_exposure)
+                notional = min(notional, cash / (1 + fee))
+                if notional >= min_order:
+                    fill = open_price * (1 + slippage)
+                    qty = notional / fill
+                    entry_price = fill
+                    entry_fee = notional * fee
+                    cash -= notional + entry_fee
+                    stop = fill - ATR_MULTIPLE * atr20
+                    peak_high = fill
+                    position_meta = {
+                        "signal_date": datetime.fromtimestamp(history[-1][0] / 1000, tz=timezone.utc).date().isoformat(),
+                        "entry_date": day, "entry_price": fill, "entry_fee": entry_fee,
+                        "quantity": qty, "notional": notional, "initial_stop": stop,
+                        "momentum_28d": decision["momentum_28d"], "signal_reason": decision["reason"],
+                    }
+
+        # Update trailing stop after this bar closes; it becomes active next day.
+        if qty > 0:
+            peak_high = max(peak_high, high)
+            completed_history = candles[max(0, i - 259):i + 1]
+            completed_decision = signal(completed_history)
+            atr20 = float(completed_decision.get("atr20") or 0)
+            if atr20 > 0:
+                stop = max(stop, peak_high - ATR_MULTIPLE * atr20)
+            if completed_decision["action"] == "EXIT":
+                pending_exit = True
+
+        equity_curve.append(cash + qty * close)
+
+    if qty > 0:
+        last = candles[-1]
+        day = datetime.fromtimestamp(last[0] / 1000, tz=timezone.utc).date().isoformat()
+        close_position(float(last[4]) * (1 - slippage), day, "end_of_data")
         equity_curve.append(cash)
 
     pnls = [float(t["net_pnl"]) for t in trades]
@@ -154,13 +143,13 @@ def run(candles: list[list[float]], fee: float = 0.001, slippage: float = 0.001,
         max_dd = max(max_dd, peak - value)
     return {
         "trades": len(trades), "win_rate": len(wins) / len(trades) if trades else 0.0,
-        "net_pnl_usd": sum(pnls), "ending_equity_usd": equity_curve[-1],
+        "net_pnl_usd": sum(pnls), "ending_equity_usd": cash,
         "profit_factor": sum(wins) / abs(sum(losses)) if losses else (float("inf") if wins else 0.0),
-        "max_drawdown_usd": max_dd, "fees_and_slippage_included": True,
+        "max_drawdown_usd": max_dd,
         "assumptions": {"fee_per_side": fee, "slippage_per_side": slippage, "max_order_usd": max_order,
                         "max_risk_usd": max_risk, "max_exposure_usd": max_exposure,
                         "min_order_usd": min_order, "no_leverage": True, "long_only": True,
-                        "entry": "next daily open after completed-candle signal",
+                        "entry": "next daily open after prior completed-candle signal",
                         "stop": "3x ATR20 trailing, updated only after completed daily candle"},
         "trade_log": trades,
     }
@@ -169,10 +158,10 @@ def run(candles: list[list[float]], fee: float = 0.001, slippage: float = 0.001,
 def buy_and_hold(candles: list[list[float]], fee: float, slippage: float,
                  capital: float = 20.0) -> dict[str, float]:
     if len(candles) < 2:
-        return {"net_pnl_usd": 0.0}
+        return {"net_pnl_usd": 0.0, "return_pct": 0.0}
     buy = float(candles[0][1]) * (1 + slippage)
-    notional = capital / (1 + fee)
-    qty = notional / buy
+    spend = capital / (1 + fee)
+    qty = spend / buy
     sell = float(candles[-1][4]) * (1 - slippage)
     net = qty * sell * (1 - fee) - capital
     return {"net_pnl_usd": net, "return_pct": net / capital * 100}
