@@ -9,6 +9,7 @@ from math import sqrt
 from typing import Any
 
 from adaptive_market_intelligence import classify_market_regime, allow_long_entry
+from strategy_brain import analyze_strategy_brain
 
 SWING_SIZE = 3
 PROFILE_BINS = 48
@@ -140,6 +141,11 @@ def analyze(closed_5m: list[list[Any]], closed_15m: list[list[Any]],
     if len(closed_5m)<30 or len(closed_15m)<40 or len(closed_1d)<51:
         return _hold("Aguardando histórico suficiente de 5m, 15m e diário.",**base)
 
+    # The strategy brain evaluates candle patterns and trend/momentum across 5m/15m/1d.
+    brain = analyze_strategy_brain(closed_5m, closed_15m, closed_1d)
+    diag["strategy_brain"] = {"status": brain.get("decision", "HOLD"), "confirmed": brain.get("decision") == "BUY"}
+    base["strategy_brain"] = brain
+
     daily_closes=[float(c[4]) for c in closed_1d]
     sma50=_sma(daily_closes,50)
     daily_atr=_atr(closed_1d[-100:],14)
@@ -261,13 +267,15 @@ def analyze(closed_5m: list[list[Any]], closed_15m: list[list[Any]],
     regime_allowed, regime_reason = allow_long_entry(regime, bias, score, required)
     if not regime_allowed:
         return _hold(regime_reason, market_regime=regime, **base)
+    if brain.get("decision") != "BUY":
+        return _hold("Cérebro de estratégias não confirmou compra: " + brain.get("reason", "sem confirmação."), **base)
     setup="SWEEP_VALUE_RECLAIM" if sweep and value_reclaim else ("BOS_PULLBACK" if bos else "INTRADAY_CONTINUATION")
     return {"signal":"BUY","reason":f"Setup intradiário: {score}/4 grupos; viés diário {bias}; reversão 5m confirmada.",
             "setup_type":setup,"daily_bias":bias,"daily_sma50":sma50,"daily_atr14":daily_atr,
             "poc":poc,"vwap":vwap,"vwap_upper":upper,"vwap_lower":lower,
             "liquidity_sweep":sweep,"order_block":ob,"bullish_structure":structure,
             "confluence_score":score,"required_confluences":required,"confluences":groups,
-            "diagnostics":diag,"market_regime":regime,"poc_method":base["poc_method"],"order_block_method":base["order_block_method"],
+            "diagnostics":diag,"market_regime":regime,"strategy_brain":brain,"poc_method":base["poc_method"],"order_block_method":base["order_block_method"],
             "entry_price":close,"stop_price":stop,"target_price":target,"risk_distance":risk,
             "reward_distance":reward,"reward_risk":rr,"atr14":atr5,"fair_price":poc or vwap,
             "trading_date":trading_day,"session_id":trading_day}
