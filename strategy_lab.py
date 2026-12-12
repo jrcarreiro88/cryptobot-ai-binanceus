@@ -68,13 +68,19 @@ def run_strategy_lab(candles: list[list[Any]], *, fee_per_side: float=0.0002,
     for family in ("momentum","breakout","mean_reversion","trend_pullback"):
         for lookback in (12,24,48):
             for threshold in (0.002,0.004,0.006):
-                metrics={name:_simulate(candles,idx,family,threshold,lookback,horizon,fee_per_side,slippage_per_side) for name,idx in splits.items()}
+                metrics={name:_simulate(candles,idx,family,threshold,lookback,horizon,fee_per_side,slippage_per_side) for name,idx in splits.items() if name!="test"}
                 val=metrics["validation"]
                 eligible=val["trades"]>=min_validation_trades and val["net_return"]>0 and val["profit_factor"]>1.0
                 candidates.append({"family":family,"lookback":lookback,"threshold":threshold,"metrics":metrics,"eligible_on_validation":eligible})
     ranked=sorted(candidates,key=lambda x:(x["eligible_on_validation"],x["metrics"]["validation"]["profit_factor"],x["metrics"]["validation"]["net_return"]),reverse=True)
-    selected=next((x for x in ranked if x["eligible_on_validation"]),None)
-    return {"candidate_count":len(candidates),"costs":{"fee_per_side":fee_per_side,"slippage_per_side":slippage_per_side},"horizon_candles":horizon,"ranking_basis":"validation only; test is reported only for the validation-selected candidate","selected":selected,"top_validation":ranked[:10],"test_passed":False if selected is None else bool(selected["metrics"]["test"]["trades"]>=min_validation_trades and selected["metrics"]["test"]["net_return"]>0 and selected["metrics"]["test"]["profit_factor"]>1.0),"trade_authorized":False,"warning":"Research only. No candidate is approved for live use by this lab."}
+    winner=next((x for x in ranked if x["eligible_on_validation"]),None)
+    selected=None
+    if winner is not None:
+        test_metrics=_simulate(candles,splits["test"],winner["family"],winner["threshold"],winner["lookback"],horizon,fee_per_side,slippage_per_side)
+        selected={**winner,"metrics":{**winner["metrics"],"test":test_metrics}}
+    top=[{**x,"metrics":dict(x["metrics"])} for x in ranked[:10]]
+    test_passed=False if selected is None else bool(selected["metrics"]["test"]["trades"]>=min_validation_trades and selected["metrics"]["test"]["net_return"]>0 and selected["metrics"]["test"]["profit_factor"]>1.0)
+    return {"candidate_count":len(candidates),"costs":{"fee_per_side":fee_per_side,"slippage_per_side":slippage_per_side},"horizon_candles":horizon,"ranking_basis":"validation only; test is calculated once for the validation-selected candidate","selected":selected,"top_validation":top,"test_passed":test_passed,"trade_authorized":False,"warning":"Research only. No candidate is approved for live use by this lab."}
 
 
 def main():
