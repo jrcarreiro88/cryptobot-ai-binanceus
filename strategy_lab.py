@@ -37,6 +37,9 @@ def _simulate(candles, indices, family, threshold, lookback, horizon, fee, slipp
         exit_i=i+horizon
         if i<50 or exit_i>=len(candles) or exit_i not in allowed or i+1 not in allowed or i<=last_exit:
             continue
+        # Never calculate an indicator, entry, or exit across a missing 5m interval.
+        if any(int(candles[j+1][0])-int(candles[j][0]) != 300_000 for j in range(i-49,exit_i)):
+            continue
         if not _signal(candles,i,family,threshold,lookback): continue
         entry=float(candles[i+1][1])*(1+slippage)
         exit_price=float(candles[exit_i][4])*(1-slippage)
