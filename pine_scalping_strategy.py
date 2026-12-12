@@ -1,8 +1,8 @@
-"""Read-only Pine-style 1-minute BTC scalping signal engine.
+"""Read-only implementation of the user's Binance.US long-only Pine strategy.
 
-This module mirrors the supplied TradingView entry filters and ATR/trailing
-levels for research. It never sends exchange orders. SELL signals represent
-short entries in the Pine strategy and are unsupported by a spot-only account.
+Signals are evaluated on completed 1-minute candles. This module is shadow-only:
+it does not submit orders. The supplied Pine script's alert JSON contains
+placeholders; the native bot uses its authenticated Binance.US client instead.
 """
 from __future__ import annotations
 
@@ -19,6 +19,8 @@ ATR_LEN = 14
 STOP_ATR_MULTIPLIER = 1.8
 TARGET_ATR_MULTIPLIER = 1.2
 TRAIL_TRIGGER = 0.5
+BREAKEVEN_FEE_BUFFER = 1.0005
+PINE_BACKTEST_COMMISSION_PERCENT = 0.01
 
 
 def _ema(values: list[float], period: int) -> list[float | None]:
@@ -64,7 +66,6 @@ def _rma(values: list[float | None], period: int) -> list[float | None]:
 
 
 def _indicators(candles: list[list[Any]]) -> dict[str, list[float | None]]:
-    opens = [float(row[1]) for row in candles]
     highs = [float(row[2]) for row in candles]
     lows = [float(row[3]) for row in candles]
     closes = [float(row[4]) for row in candles]
@@ -80,6 +81,7 @@ def _indicators(candles: list[list[Any]]) -> dict[str, list[float | None]]:
     true_range: list[float | None] = [highs[0] - lows[0]]
     plus_dm: list[float | None] = [None]
     minus_dm: list[float | None] = [None]
+
     for index in range(1, len(candles)):
         change = closes[index] - closes[index - 1]
         gains.append(max(change, 0.0))
@@ -121,7 +123,6 @@ def _indicators(candles: list[list[Any]]) -> dict[str, list[float | None]]:
     adx = _rma(dx, 14)
 
     return {
-        "open": [float(x) for x in opens],
         "high": [float(x) for x in highs],
         "low": [float(x) for x in lows],
         "close": [float(x) for x in closes],
@@ -137,7 +138,7 @@ def _indicators(candles: list[list[Any]]) -> dict[str, list[float | None]]:
 
 
 def analyze(candles: list[list[Any]]) -> dict[str, Any]:
-    """Evaluate the latest completed 1m candle; return a signal and risk levels."""
+    """Evaluate the latest completed 1m candle using the long-only Pine filters."""
     if len(candles) < 120:
         return {
             "ready": False,
@@ -145,97 +146,91 @@ def analyze(candles: list[list[Any]]) -> dict[str, Any]:
             "reason": f"Aguardando histórico de 1m: {len(candles)}/120 candles fechados.",
             "interval": "1m",
             "execution_mode": "SHADOW_ONLY",
+            "strategy": "BTC_1M_SCALPING_BINANCEUS_LONG_ONLY",
         }
 
     ind = _indicators(candles)
-    i = len(candles) - 1
-    previous = i - 1
+    index = len(candles) - 1
+    previous = index - 1
     needed = ("ema_fast", "ema_slow", "ema_trend", "rsi", "volume_average", "atr", "adx")
-    if any(ind[key][i] is None for key in needed):
+    if any(ind[key][index] is None for key in needed):
         return {
             "ready": False,
             "signal": "HOLD",
             "reason": "Indicadores ainda não possuem histórico suficiente.",
             "interval": "1m",
             "execution_mode": "SHADOW_ONLY",
+            "strategy": "BTC_1M_SCALPING_BINANCEUS_LONG_ONLY",
         }
 
-    fast = float(ind["ema_fast"][i])
-    slow = float(ind["ema_slow"][i])
-    trend = float(ind["ema_trend"][i])
-    rsi = float(ind["rsi"][i])
-    volume = float(ind["volume"][i])
-    volume_average = float(ind["volume_average"][i])
-    atr = float(ind["atr"][i])
-    adx = float(ind["adx"][i])
-    close = float(ind["close"][i])
-    high = float(ind["high"][i])
-    low = float(ind["low"][i])
+    fast = float(ind["ema_fast"][index])
+    slow = float(ind["ema_slow"][index])
+    trend = float(ind["ema_trend"][index])
+    rsi = float(ind["rsi"][index])
+    volume = float(ind["volume"][index])
+    volume_average = float(ind["volume_average"][index])
+    atr = float(ind["atr"][index])
+    adx = float(ind["adx"][index])
+    close = float(ind["close"][index])
 
     previous_fast = float(ind["ema_fast"][previous])
     previous_slow = float(ind["ema_slow"][previous])
     cross_up = fast > slow and previous_fast <= previous_slow
-    cross_down = fast < slow and previous_fast >= previous_slow
     uptrend = close > trend and fast > trend
-    downtrend = close < trend and fast < trend
     high_volume = volume > volume_average * VOLUME_MULTIPLIER
     strong_trend = adx > ADX_THRESHOLD
 
     buy_signal = (
-        cross_up and uptrend and 52.0 < rsi < 70.0
-        and high_volume and strong_trend
-    )
-    sell_signal = (
-        cross_down and downtrend and 30.0 < rsi < 48.0
-        and high_volume and strong_trend
+        cross_up
+        and uptrend
+        and 52.0 < rsi < 70.0
+        and high_volume
+        and strong_trend
     )
 
+    plan = None
     if buy_signal:
-        stop = close - atr * STOP_ATR_MULTIPLIER
-        target = close + atr * TARGET_ATR_MULTIPLIER
-        target_distance = target - close
+        initial_stop = close - atr * STOP_ATR_MULTIPLIER
+        take_profit = close + atr * TARGET_ATR_MULTIPLIER
+        target_distance = take_profit - close
         signal = "BUY"
-        reason = "Cruzamento EMA 9/21 + tendência EMA100 + RSI + volume + ADX confirmados."
+        reason = (
+            "BUY confirmado: cruzamento EMA 9/21, filtro EMA100, RSI, "
+            "volume e ADX alinhados. Monitoramento shadow; sem ordem enviada."
+        )
         plan = {
             "reference_entry": close,
-            "initial_stop": stop,
-            "take_profit": target,
+            "initial_stop": initial_stop,
+            "take_profit": take_profit,
             "trail_activation_price": close + target_distance * TRAIL_TRIGGER,
-            "breakeven_plus_fees_stop": close * 1.001,
+            "breakeven_plus_fee_stop": close * BREAKEVEN_FEE_BUFFER,
             "reward_risk": TARGET_ATR_MULTIPLIER / STOP_ATR_MULTIPLIER,
             "trailing_trigger_fraction": TRAIL_TRIGGER,
+            "atr": atr,
         }
-    elif sell_signal:
-        signal = "SELL_SHORT_UNAVAILABLE_SPOT"
-        reason = (
-            "Sinal SELL do Pine confirmado, mas a estratégia original abre SHORT; "
-            "venda a descoberto não está disponível no executor Spot BTC/USD."
-        )
-        plan = None
     else:
-        signal = "HOLD"
         missing = []
-        if not (cross_up or cross_down):
-            missing.append("sem cruzamento EMA 9/21")
-        if not (uptrend or downtrend):
-            missing.append("sem filtro direcional EMA100")
-        if not (52.0 < rsi < 70.0 or 30.0 < rsi < 48.0):
-            missing.append("RSI fora das faixas de entrada")
+        if not cross_up:
+            missing.append("sem cruzamento altista EMA 9/21")
+        if not uptrend:
+            missing.append("filtro de tendência EMA100 não confirmado")
+        if not 52.0 < rsi < 70.0:
+            missing.append("RSI fora da faixa 52–70")
         if not high_volume:
             missing.append("volume abaixo de 1,3x da média")
         if not strong_trend:
-            missing.append("ADX abaixo de 20")
-        reason = "Sinal incompleto: " + (", ".join(missing) if missing else "condições não alinhadas") + "."
-        plan = None
+            missing.append("ADX não está acima de 20")
+        signal = "HOLD"
+        reason = "Sem compra: " + "; ".join(missing) + "."
 
     return {
         "ready": True,
+        "strategy": "BTC_1M_SCALPING_BINANCEUS_LONG_ONLY",
         "interval": "1m",
         "signal": signal,
         "buy_signal": buy_signal,
-        "sell_signal": sell_signal,
         "reason": reason,
-        "bar_open_time_ms": int(candles[i][0]),
+        "bar_open_time_ms": int(candles[index][0]),
         "close": close,
         "ema_fast": fast,
         "ema_slow": slow,
@@ -247,7 +242,6 @@ def analyze(candles: list[list[Any]]) -> dict[str, Any]:
         "adx": adx,
         "atr": atr,
         "uptrend": uptrend,
-        "downtrend": downtrend,
         "high_volume": high_volume,
         "strong_trend": strong_trend,
         "plan": plan,
@@ -263,14 +257,17 @@ def analyze(candles: list[list[Any]]) -> dict[str, Any]:
             "stop_atr_multiplier": STOP_ATR_MULTIPLIER,
             "target_atr_multiplier": TARGET_ATR_MULTIPLIER,
             "trailing_trigger": TRAIL_TRIGGER,
+            "breakeven_fee_buffer_percent": (BREAKEVEN_FEE_BUFFER - 1.0) * 100.0,
+            "pine_backtest_commission_percent_per_side": PINE_BACKTEST_COMMISSION_PERCENT,
         },
         "execution_mode": "SHADOW_ONLY",
-        "spot_short_supported": False,
+        "long_only": True,
+        "webhook_placeholders_used": False,
     }
 
 
 def update_long_trailing(position: dict[str, Any], candle: list[Any]) -> dict[str, Any]:
-    """Purely calculate the Pine long trailing stop from a completed 1m candle."""
+    """Calculate the Pine long trailing stop using a completed 1m candle."""
     updated = dict(position)
     reference = float(updated["reference_entry"])
     target = float(updated["take_profit"])
@@ -279,12 +276,17 @@ def update_long_trailing(position: dict[str, Any], candle: list[Any]) -> dict[st
     target_distance = target - reference
     if target_distance <= 0:
         raise ValueError("Take profit must be above the long reference entry.")
+
     active = bool(updated.get("trailing_active", False))
     if highest >= reference + target_distance * TRAIL_TRIGGER:
         active = True
     if active:
-        candidate = max(reference * 1.001, highest - target_distance * (1.0 - TRAIL_TRIGGER))
+        candidate = max(
+            reference * BREAKEVEN_FEE_BUFFER,
+            highest - target_distance * (1.0 - TRAIL_TRIGGER),
+        )
         stop = max(stop, candidate)
+
     updated.update({
         "highest_price": highest,
         "stop": stop,
