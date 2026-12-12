@@ -389,17 +389,19 @@ class AiTradeGateIntegrationTests(unittest.TestCase):
     def test_ai_candle_fetch_uses_closed_rows_for_all_configured_timeframes(self):
         class Api:
             def __init__(self):
-                self.intervals = []
+                self.limits = {}
 
             def klines(self, interval, limit):
-                self.intervals.append(interval)
+                self.limits[interval] = limit
                 return [[1, 100, 101, 99, 100, 10], [2, 101, 102, 100, 101, 12]]
 
         api = Api()
         candles = fetch_closed_candles(api)
 
         self.assertEqual(set(candles), {"1m", "5m", "15m", "1h", "4h", "1d", "1w"})
-        self.assertEqual(set(api.intervals), set(candles))
+        self.assertEqual(set(api.limits), set(candles))
+        self.assertEqual(api.limits["1m"], 800)
+        self.assertGreaterEqual(api.limits["1m"] - 1, 722)
         self.assertTrue(all(rows == [[1, 100, 101, 99, 100, 10]] for rows in candles.values()))
 
 
