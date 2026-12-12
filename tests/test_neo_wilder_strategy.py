@@ -37,7 +37,7 @@ def make_5m():
     start = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
     rows = []
     for i in range(30):
-        close = 100.0 + (i * 0.015) + 0.3 * __import__('math').sin(i * __import__('math').pi / 4)
+        close = 100.0 + (i * 0.015) + 0.4 * __import__('math').sin(i * __import__('math').pi / 4)
         rows.append([ms(start + timedelta(minutes=5 * i)), close - 0.1,
                      close + 0.25, close - 0.25, close, 100.0])
     rows[-2] = [rows[-2][0], 100.6, 100.8, 100.3, 100.5, 150.0]
