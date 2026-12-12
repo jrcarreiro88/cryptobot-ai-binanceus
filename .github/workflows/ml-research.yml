@@ -1,0 +1,37 @@
+name: BTC ML research and strategy lab
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: ["fix/brain-minimum-candle-history"]
+  push:
+    branches: ["feature/trained-ml-strategy-lab"]
+
+permissions:
+  contents: read
+
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install research dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Compile
+        run: python -m compileall -q .
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Train ML model on 365 days of closed Binance.US candles
+        run: python train_ml_brain.py --days 365 --horizon 12 --fee 0.0002 --slippage-bps 5 --out artifacts/btc_ml_brain.joblib
+      - name: Run 36-strategy tournament on 90 days of closed candles
+        run: python strategy_lab.py --days 90 --fee 0.0002 --slippage-bps 5 --horizon 12 --out artifacts/strategy_lab.json
+      - name: Upload research reports and model
+        uses: actions/upload-artifact@v4
+        with:
+          name: btc-ml-research-results
+          path: artifacts/
+          if-no-files-found: error

@@ -1,2 +1,5 @@
 ccxt>=4.5.97,<5.0.0
 requests>=2.31.0,<3.0.0
+numpy>=1.26,<3.0
+scikit-learn>=1.5,<2.0
+joblib>=1.4,<2.0
