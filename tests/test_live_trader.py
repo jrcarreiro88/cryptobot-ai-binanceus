@@ -1,11 +1,17 @@
 import hashlib
 import hmac
+import json
+import requests
+import sqlite3
 import unittest
 from decimal import Decimal
 from unittest.mock import Mock, patch
 
 from live_trader import (
-    BinanceUS, floor_to_step, ceil_to_step, validate_account_trading_permission
+    BinanceAPIError, BinanceUS, autonomous_entry_plan, candle_pattern_summary,
+    ceil_to_step, fetch_closed_candles, floor_to_step, maybe_ai_trade, recent_trade_memory,
+    recover_ai_exit, request_ai_exit,
+    validate_account_trading_permission,
 )
 
 class DecimalRuleTests(unittest.TestCase):
@@ -143,6 +149,258 @@ class IntradayStrategyDiagnosticsTests(unittest.TestCase):
         for key in ("daily_sma50","market_structure","liquidity_sweep","poc","vwap","order_block","bullish_reversal_5m"):
             self.assertIn(key,result["diagnostics"])
         self.assertIn("confluences",result)
+
+
+class AiTradeGateIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.con = sqlite3.connect(":memory:")
+        self.con.execute("CREATE TABLE live_state (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)")
+        self.con.execute("INSERT INTO live_state(id,payload) VALUES(1,'{}')")
+        self.con.execute(
+            "CREATE TABLE live_events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, kind TEXT, payload TEXT)"
+        )
+
+    def tearDown(self):
+        self.con.close()
+
+    def test_recent_trade_memory_contains_only_completed_sell_summaries(self):
+        for kind, pnl in (("ANALYSIS", 0), ("LIVE_SELL", 1.25), ("LIVE_SELL", -0.5)):
+            self.con.execute(
+                "INSERT INTO live_events(ts,kind,payload) VALUES('now',?,?)",
+                (kind, json.dumps({"net_pnl": pnl, "setup_type": "test"})),
+            )
+
+        self.assertEqual(
+            recent_trade_memory(self.con),
+            [
+                {"setup_type": "test", "net_pnl": 1.25},
+                {"setup_type": "test", "net_pnl": -0.5},
+            ],
+        )
+
+    def test_ai_can_open_without_strategy_buy_but_uses_fixed_risk_plan(self):
+        class Gate:
+            model = "test-model"
+
+            def decide(self, context, memory):
+                self.context = context
+                return {"decision": "BUY", "reason": "Multi-timeframe setup"}
+
+        rows = []
+        for index in range(20):
+            close = 100 + index * 0.05
+            rows.append([index * 300000, close, close + 0.5, close - 0.5, close, 10])
+        candles = {interval: rows for interval in ("1m", "5m", "15m", "1h", "4h", "1d", "1w")}
+        analysis = {"signal": "HOLD", "trading_date": "2026-12-12"}
+        state = {"daily_pnl": 0.0, "last_bar": 0}
+        gate = Gate()
+        with patch("live_trader.maybe_enter") as enter:
+            maybe_ai_trade(None, self.con, state, {}, analysis, candles, 123, gate)
+
+        entry = enter.call_args.args[4]
+        self.assertEqual(entry["setup_type"], "AI_AUTONOMOUS")
+        self.assertEqual(entry["reward_risk"], 2.0)
+        self.assertLess(entry["stop_price"], entry["entry_price"])
+        self.assertEqual(enter.call_args.kwargs["ai_authorized"], True)
+        self.assertIn("1w", gate.context["candlesticks"])
+
+    def test_ai_api_error_fails_closed_for_bar(self):
+        class BrokenGate:
+            model = "test-model"
+
+            def decide(self, context, memory):
+                raise RuntimeError("provider unavailable")
+
+        rows = [[index, 100, 101, 99, 100, 10] for index in range(20)]
+        candles = {interval: rows for interval in ("1m", "5m", "15m", "1h", "4h", "1d", "1w")}
+        state = {"daily_pnl": 0.0, "last_bar": 0}
+        maybe_ai_trade(None, self.con, state, {}, {}, candles, 456, BrokenGate())
+
+        saved = json.loads(self.con.execute("SELECT payload FROM live_state WHERE id=1").fetchone()[0])
+        event = self.con.execute(
+            "SELECT kind,payload FROM live_events ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        self.assertEqual(saved["last_ai_bar"], 456)
+        self.assertEqual(event[0], "AI_AUTONOMOUS_ERROR")
+
+    def test_ai_sell_cancels_oco_before_market_exit(self):
+        class Gate:
+            model = "test-model"
+
+            def decide(self, context, memory):
+                return {"decision": "SELL", "reason": "Exit conditions"}
+
+        class Api:
+            rules = {
+                "step_size": Decimal("0.000001"),
+                "market_step_size": Decimal("0.000001"),
+                "min_qty": Decimal("0.000001"),
+                "market_min_qty": Decimal("0.000001"),
+                "min_notional": Decimal("1"),
+            }
+
+            def __init__(self):
+                self.status = "EXECUTING"
+                self.calls = []
+
+            def get_oco(self, _client_id):
+                return {"listOrderStatus": self.status}
+
+            def cancel_oco(self, _client_id):
+                self.calls.append("cancel")
+                self.status = "ALL_DONE"
+
+            def get_order_by_id(self, order_id):
+                return {"orderId": order_id, "executedQty": "0", "cummulativeQuoteQty": "0"}
+
+            def my_trades(self, _order_id):
+                return []
+
+            def get_order(self, _client_id):
+                raise BinanceAPIError(400, {"code": -2013})
+
+            def account(self):
+                return {}
+
+            def free_balance(self, _account, asset):
+                self.assert_asset = asset
+                return Decimal("0.001")
+
+            def ticker_price(self):
+                return Decimal("110000")
+
+            def market_sell(self, _quantity, _client_id):
+                self.calls.append("market_sell")
+                return {
+                    "orderId": 99, "executedQty": "0.001",
+                    "cummulativeQuoteQty": "110",
+                }
+
+        rows = [[index, 100, 101, 99, 100, 10] for index in range(20)]
+        candles = {interval: rows for interval in ("1m", "5m", "15m", "1h", "4h", "1d", "1w")}
+        position = {
+            "entry": 100, "qty": 0.001, "quoteCost": 100, "entry_fee_quote": 0.1,
+            "stop": 98, "target": 104, "oco_list_id": 1, "oco_client_id": "oco-test",
+            "oco_order_ids": [10, 11], "session_id": "2026-12-12",
+        }
+        state = {"daily_pnl": 0.0, "position": position}
+        api = Api()
+        maybe_ai_trade(api, self.con, state, api.rules, {}, candles, 789, Gate())
+
+        self.assertEqual(api.calls, ["cancel", "market_sell"])
+        self.assertIsNone(state["position"])
+        self.assertIsNone(state.get("pending_ai_exit"))
+        self.assertAlmostEqual(state["daily_pnl"], 9.9)
+        self.assertEqual(api.assert_asset, "BTC")
+
+    def test_ai_sell_waits_when_oco_cancellation_is_unconfirmed(self):
+        class Api:
+            rules = {}
+
+            def __init__(self):
+                self.market_sell_called = False
+
+            def get_oco(self, _client_id):
+                return {"listOrderStatus": "EXECUTING"}
+
+            def cancel_oco(self, _client_id):
+                return {}
+
+            def market_sell(self, *_args):
+                self.market_sell_called = True
+                return {}
+
+        position = {
+            "qty": 0.001, "quoteCost": 100, "entry_fee_quote": 0,
+            "oco_list_id": 1, "oco_client_id": "oco-test", "oco_order_ids": [10, 11],
+        }
+        state = {"daily_pnl": 0.0, "position": position}
+        api = Api()
+        request_ai_exit(api, self.con, state, 789, "AI requested exit")
+
+        self.assertFalse(api.market_sell_called)
+        self.assertIsNotNone(state.get("pending_ai_exit"))
+        self.assertIs(state["position"], position)
+
+    def test_ambiguous_ai_sell_is_not_blindly_retried(self):
+        class Api:
+            rules = {
+                "step_size": Decimal("0.000001"),
+                "market_step_size": Decimal("0.000001"),
+                "min_qty": Decimal("0.000001"),
+                "market_min_qty": Decimal("0.000001"),
+                "min_notional": Decimal("1"),
+            }
+
+            def __init__(self):
+                self.status = "EXECUTING"
+                self.sell_attempts = 0
+
+            def get_oco(self, _client_id):
+                return {"listOrderStatus": self.status}
+
+            def cancel_oco(self, _client_id):
+                self.status = "ALL_DONE"
+
+            def get_order_by_id(self, order_id):
+                return {"orderId": order_id, "executedQty": "0", "cummulativeQuoteQty": "0"}
+
+            def get_order(self, _client_id):
+                raise BinanceAPIError(400, {"code": -2013})
+
+            def account(self):
+                return {}
+
+            def free_balance(self, _account, _asset):
+                return Decimal("0.001")
+
+            def ticker_price(self):
+                return Decimal("110000")
+
+            def market_sell(self, *_args):
+                self.sell_attempts += 1
+                raise requests.Timeout("ambiguous response")
+
+        position = {
+            "qty": 0.001, "quoteCost": 100, "entry_fee_quote": 0,
+            "oco_list_id": 1, "oco_client_id": "oco-test", "oco_order_ids": [10, 11],
+        }
+        state = {"daily_pnl": 0.0, "position": position}
+        api = Api()
+        request_ai_exit(api, self.con, state, 789, "AI requested exit")
+        recover_ai_exit(api, self.con, state, api.rules)
+
+        self.assertEqual(api.sell_attempts, 1)
+        self.assertTrue(state["halted"])
+        self.assertTrue(state["pending_ai_exit"]["review_required"])
+
+    def test_autonomous_plan_and_candle_pattern_summary(self):
+        rows = [[index, 100, 101, 99, 100, 10] for index in range(20)]
+        plan = autonomous_entry_plan({"trading_date": "2026-12-12"}, rows)
+        self.assertIsNotNone(plan)
+        self.assertAlmostEqual(plan["reward_distance"] / plan["risk_distance"], 2.0)
+
+        engulfing = [
+            [0, 102, 103, 99, 100, 10],
+            [1, 99, 104, 98, 103, 12],
+        ]
+        self.assertIn("BULLISH_ENGULFING", candle_pattern_summary(engulfing)["patterns"])
+
+    def test_ai_candle_fetch_uses_closed_rows_for_all_configured_timeframes(self):
+        class Api:
+            def __init__(self):
+                self.intervals = []
+
+            def klines(self, interval, limit):
+                self.intervals.append(interval)
+                return [[1, 100, 101, 99, 100, 10], [2, 101, 102, 100, 101, 12]]
+
+        api = Api()
+        candles = fetch_closed_candles(api)
+
+        self.assertEqual(set(candles), {"1m", "5m", "15m", "1h", "4h", "1d", "1w"})
+        self.assertEqual(set(api.intervals), set(candles))
+        self.assertTrue(all(rows == [[1, 100, 101, 99, 100, 10]] for rows in candles.values()))
 
 
 if __name__ == "__main__":
