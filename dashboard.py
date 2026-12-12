@@ -215,7 +215,7 @@ def dashboard_snapshot(con, exchange=None, live_mode=False):
         "Nenhum saldo, posição ou histórico financeiro é exibido",
         "O painel não envia ordens",
         "BTC Brain AI: análise horária; execução separada",
-        "Pine 1m Scalping Long Only: observação shadow; não envia ordens",
+        "Pine 1m Scalping Short Only: observação shadow; não envia ordens",
     ]
     if live_mode:
         safety.append("Serviço conectado ao modo REAL da Binance.US")
