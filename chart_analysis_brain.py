@@ -149,7 +149,7 @@ def _frame(candles: list[list[Any]]) -> dict[str,Any]:
     day=c[-1][0]//86400000
     session=[x for x in c if x[0]//86400000==day]
     total=sum(x[5] for x in session)
-    vwap=sum(((x[2]+x[3]+x[4])/3)*x[5] for x in session)/total if total else None
+    vwap=sum(((x[2]+x[3]+x[4])/3)*x[5] for x in session)/total if total and len(session)>=2 else None
     patterns=_patterns(c)
     fib={}
     if highs and lows:
