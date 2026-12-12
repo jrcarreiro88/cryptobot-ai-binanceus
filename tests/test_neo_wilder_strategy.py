@@ -36,7 +36,7 @@ def make_15m():
 def make_5m():
     start = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
     rows = []
-    for i in range(30):
+    for i in range(40):
         close = 100.0 + (i * 0.015) + 0.4 * __import__('math').sin(i * __import__('math').pi / 4)
         rows.append([ms(start + timedelta(minutes=5 * i)), close - 0.1,
                      close + 0.25, close - 0.25, close, 100.0])
@@ -83,6 +83,9 @@ class NeoWilderStrategyTests(unittest.TestCase):
 
     def test_multi_confluence_bullish_reversal_emits_bounded_long_setup(self):
         five, fifteen, daily = make_5m(), make_15m(), make_daily()
+        # Supply a genuinely bullish completed 15m close so the brain's EMA12/26
+        # alignment requirement is exercised rather than bypassed.
+        fifteen[-1][1:5] = [103.4, 104.2, 103.1, 104.0]
         mocked_highs = [(70, 100.5), (100, 105.0)]
         mocked_lows = [(60, 98.0), (95, 99.5)]
         with patch("neo_wilder_strategy.confirmed_swings", return_value=(mocked_highs, mocked_lows)), \
