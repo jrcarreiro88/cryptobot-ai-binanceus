@@ -116,6 +116,10 @@ def run(candles: list[list[float]], fee: float = 0.001, slippage: float = 0.001,
                         "quantity": qty, "notional": notional, "initial_stop": stop,
                         "momentum_28d": decision["momentum_28d"], "signal_reason": decision["reason"],
                     }
+                    # The initial protective stop is active immediately after the entry fill.
+                    if low <= stop:
+                        close_position(stop * (1 - slippage), day, "entry_day_stop")
+                        exited_today = True
 
         # Update trailing stop after this bar closes; it becomes active next day.
         if qty > 0:
