@@ -21,3 +21,6 @@ Across timeframes: trend alignment, momentum and a transparent evidence score. T
 
 ## Safety boundary
 `trade_authorized` is always false. The chart report is attached to strategy diagnostics for observability only; it does not change live-trading gates, position sizing, entry thresholds, or order execution.
+
+
+Research workflow validation also purges ML labels and simulated trades whose lookback/holding windows intersect a missing 5-minute interval. The complete 365-day training and 90-day strategy tournament must pass before this research branch is considered validated.
