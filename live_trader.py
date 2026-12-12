@@ -1240,7 +1240,7 @@ def main() -> None:
                                  analysis.get("reason"), analysis.get("confluence_score"),
                                  analysis.get("trading_date"))
                         # Live order entry is intentionally disconnected while the selected
-                        # Pine short-only scalp strategy is being forward-validated in shadow mode.
+                        # Pine long/short scalp strategy is being forward-validated in shadow mode.
                         # Existing open positions are still reconciled and protected above.
                         log.info(
                             "LEGACY_STRATEGY_NO_ENTRY | legacy_signal=%s | reason=selected Pine 1m strategy is shadow-only",
