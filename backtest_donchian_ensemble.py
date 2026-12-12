@@ -52,13 +52,15 @@ def update_models(history: list[list[float]], active: list[bool],
     """Called after a candle closes; all calculations use history ending at that close."""
     close = history[-1][4]
     for j, n in enumerate(LOOKBACKS):
-        window = history[-n:]
+        # Standard Donchian rule: compare the just-closed candle with the
+        # preceding n candles, excluding the current candle from the channel.
+        window = history[-(n+1):-1]
         if len(window) < n:
             continue
-        channel_high = max(x[4] for x in window)
+        channel_high = max(x[2] for x in window)
         channel_low = min(x[3] for x in window)
         midpoint = (channel_high + channel_low) / 2.0
-        if not active[j] and close >= channel_high:
+        if not active[j] and close > channel_high:
             active[j] = True
             stops[j] = midpoint
         elif active[j]:
@@ -71,15 +73,25 @@ def update_models(history: list[list[float]], active: list[bool],
 def run(candles: list[list[float]], fee: float = 0.001, slippage: float = 0.001,
         initial_cash: float = 20.0, max_order: float = 15.0,
         max_exposure: float = 20.0, risk_budget: float = 0.50,
-        rebalance_threshold: float = 0.20) -> dict[str, Any]:
-    if len(candles) < max(LOOKBACKS) + 2:
+        rebalance_threshold: float = 0.20,
+        warmup_candles: list[list[float]] | None = None) -> dict[str, Any]:
+    if len(candles) < 2:
+        raise ValueError("Need at least two evaluation candles")
+    warmup = warmup_candles or []
+    if not warmup and len(candles) < max(LOOKBACKS) + 2:
         raise ValueError(f"Need at least {max(LOOKBACKS)+2} completed daily candles")
     cash, qty = initial_cash, 0.0
     active, stops = [False]*len(LOOKBACKS), [0.0]*len(LOOKBACKS)
+    if warmup:
+        for k in range(max(LOOKBACKS), len(warmup)):
+            hist = warmup[max(0, k-max(LOOKBACKS)):k+1]
+            active, stops = update_models(hist, active, stops)
+        combined = warmup[-max(LOOKBACKS):]
     equity_curve = [initial_cash]
     episodes, current_episode_start = [], None
     fills = []
-    for i in range(max(LOOKBACKS), len(candles)):
+    first_eval = 0 if warmup else max(LOOKBACKS)
+    for i in range(first_eval, len(candles)):
         bar = candles[i]
         open_price, high, low, close = bar[1:5]
         # States were generated using the prior completed candle only.
@@ -123,7 +135,7 @@ def run(candles: list[list[float]], fee: float = 0.001, slippage: float = 0.001,
                         episodes.append(cash-current_episode_start)
                         current_episode_start = None
         # Signal for the next session is calculated only after this candle closes.
-        hist = candles[max(0, i-max(LOOKBACKS)+1):i+1]
+        hist = (combined + candles[:i+1])[-(max(LOOKBACKS)+1):] if warmup else candles[max(0, i-max(LOOKBACKS)):i+1]
         active, stops = update_models(hist, active, stops)
         equity_curve.append(cash + qty*close)
     # Liquidate at final close for comparable realized P&L.
@@ -175,19 +187,53 @@ def main():
     p.add_argument("--out",default="donchian-ensemble")
     a=p.parse_args()
     candles=fetch_daily(a.days)
-    result=run(candles,a.fee,a.slippage_bps/10000)
-    result["buy_and_hold_net_pnl_usd"]=buy_hold(candles,a.fee,a.slippage_bps/10000)
+    cost_slippage=a.slippage_bps/10000
+    result=run(candles,a.fee,cost_slippage)
+    result["buy_and_hold_net_pnl_usd"]=buy_hold(candles,a.fee,cost_slippage)
+
+    # Chronological 70/30 holdout. The training segment only initializes
+    # indicator state; the OOS account starts fresh at the first test candle.
+    split=int(len(candles)*0.70)
+    train, test=candles[:split], candles[split:]
+    oos=run(test,a.fee,cost_slippage,warmup_candles=train)
+    oos["buy_and_hold_net_pnl_usd"]=buy_hold(test,a.fee,cost_slippage)
+    oos["training_candles_for_state"]=len(train)
+
+    # Sequential annual regime windows, each warmed only with earlier data.
+    annual=[]
+    cursor=max(LOOKBACKS)+1
+    while cursor < len(candles):
+        end=min(cursor+365,len(candles))
+        prior=candles[:cursor]
+        segment=candles[cursor:end]
+        if len(segment) >= 2:
+            yr=run(segment,a.fee,cost_slippage,warmup_candles=prior)
+            yr["buy_and_hold_net_pnl_usd"]=buy_hold(segment,a.fee,cost_slippage)
+            yr["evaluation_start"]=datetime.fromtimestamp(segment[0][0]/1000,timezone.utc).date().isoformat()
+            yr["evaluation_end"]=datetime.fromtimestamp(segment[-1][0]/1000,timezone.utc).date().isoformat()
+            annual.append(yr)
+        cursor=end
+
     out=Path(a.out); out.mkdir(parents=True,exist_ok=True)
-    summary={k:v for k,v in result.items() if k not in ("fill_log","round_trip_pnl")}
-    (out/"summary.json").write_text(json.dumps(summary,indent=2,allow_nan=True))
-    (out/"round_trips.json").write_text(json.dumps(result["round_trip_pnl"],indent=2))
-    with (out/"fills.csv").open("w",newline="") as f:
+    def save_summary(name, data):
+        summary={k:v for k,v in data.items() if k not in ("fill_log","round_trip_pnl")}
+        (out/name).write_text(json.dumps(summary,indent=2,allow_nan=True))
+    save_summary("full_history.json",result)
+    save_summary("out_of_sample_70_30.json",oos)
+    (out/"annual_walk_forward.json").write_text(json.dumps([
+        {k:v for k,v in item.items() if k not in ("fill_log","round_trip_pnl")}
+        for item in annual],indent=2,allow_nan=True))
+    (out/"full_round_trips.json").write_text(json.dumps(result["round_trip_pnl"],indent=2))
+    with (out/"full_fills.csv").open("w",newline="") as f:
         rows=result["fill_log"]
         if rows:
             w=csv.DictWriter(f,fieldnames=rows[0].keys()); w.writeheader(); w.writerows(rows)
-    print(json.dumps(summary,indent=2,allow_nan=True))
+    report={"full_history":{k:v for k,v in result.items() if k not in ("fill_log","round_trip_pnl")},
+            "out_of_sample_70_30":{k:v for k,v in oos.items() if k not in ("fill_log","round_trip_pnl")},
+            "annual_walk_forward":[{k:v for k,v in item.items() if k not in ("fill_log","round_trip_pnl")} for item in annual]}
+    print(json.dumps(report,indent=2,allow_nan=True))
     if result["completed_round_trips"] < 100:
-        print("NOTE: fewer than 100 completed round trips; no trades were fabricated.")
+        print("NOTE: fewer than 100 completed round trips; this daily strategy does not generate 100 completed trades in this sample. No trades were fabricated.")
 
 if __name__=="__main__":
     main()
