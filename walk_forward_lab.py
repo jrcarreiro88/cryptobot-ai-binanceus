@@ -23,7 +23,7 @@ def run_walk_forward(candles: list[list[Any]], *, fee_per_side=0.0002,
     validation_start = train_end + 36
     holdout_start = int(n*0.80)
     train_indices = np.arange(0, max(0, train_end-36), dtype=int)
-    if len(train_indices) < 500 or holdout_start-validation_start < folds*min_fold_trades*36:
+    if len(train_indices) < 500 or holdout_start-validation_start < folds*36:
         raise ValueError("Histórico insuficiente para treino, folds e holdout.")
     # Stage 1: cheap chronological pre-screen. Only training data determines shortlist.
     pre_ranked = []
