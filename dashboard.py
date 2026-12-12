@@ -178,7 +178,12 @@ def dashboard_snapshot(con, exchange=None, live_mode=False):
     }
 
 
-def make_handler(connection, exchange, live_mode):
+def make_handler(database_path, exchange, live_mode):
+    """Build an HTTP handler that opens a fresh SQLite connection per request.
+
+    SQLite connections are thread-bound by default. The trading worker and the
+    ThreadingHTTPServer must therefore never share the worker's connection.
+    """
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
             return
@@ -205,9 +210,32 @@ def make_handler(connection, exchange, live_mode):
             if path != "/api/dashboard":
                 self.send_error(404)
                 return
+            if database_path:
+                request_connection = sqlite3.connect(database_path, timeout=10)
+                try:
+                    request_connection.execute("PRAGMA query_only = ON")
+                    snapshot = dashboard_snapshot(request_connection, exchange, live_mode)
+                finally:
+                    request_connection.close()
+            else:
+                # In-memory databases have no filesystem path. This fallback is
+                # useful in single-threaded tests; production always uses DB_PATH.
+                snapshot = {
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                    "mode": "LIVE" if live_mode else "PAPER",
+                    "runtime": "Indisponível",
+                    "last_cycle_at": None,
+                    "last_signal": "HOLD",
+                    "strategy_diagnostics": {},
+                    "strategy_reason": "Banco de dados não possui caminho de arquivo.",
+                    "confluence_score": None,
+                    "required_confluences": None,
+                    "btc_brain": None,
+                    "price": None,
+                    "safety": ["Painel público somente leitura", "Leitura do banco indisponível"],
+                }
             data = json.dumps(
-                dashboard_snapshot(connection, exchange, live_mode),
-                separators=(",", ":"), default=str
+                snapshot, separators=(",", ":"), default=str
             ).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -225,8 +253,20 @@ def start_dashboard(connection, exchange):
         os.getenv("DRY_RUN", "true").strip().lower() not in ("true", "1", "yes", "on")
         and os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() in ("true", "1", "yes", "on")
     )
+    database_path = os.getenv("DB_PATH", "").strip()
+    if not database_path:
+        try:
+            database_rows = connection.execute("PRAGMA database_list").fetchall()
+            database_path = next(
+                (row[2] for row in database_rows if row[1] == "main" and row[2]),
+                "",
+            )
+        except sqlite3.Error:
+            database_path = ""
     port = int(os.getenv("PORT", "8080"))
-    server = ThreadingHTTPServer(("0.0.0.0", port), make_handler(connection, exchange, live_mode))
+    server = ThreadingHTTPServer(
+        ("0.0.0.0", port), make_handler(database_path, exchange, live_mode)
+    )
     server.daemon_threads = True
     Thread(target=server.serve_forever, name="dashboard", daemon=True).start()
     return server
