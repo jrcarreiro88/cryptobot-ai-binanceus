@@ -56,11 +56,20 @@ def _atr(c: list[list[float]], period: int=14) -> float | None:
     return value
 
 
+def _ema_series(values: list[float], period: int) -> list[float | None]:
+    if len(values)<period: return [None]*len(values)
+    out: list[float | None]=[None]*(period-1)
+    value=sum(values[:period])/period
+    out.append(value); alpha=2/(period+1)
+    for item in values[period:]:
+        value=alpha*item+(1-alpha)*value
+        out.append(value)
+    return out
+
+
 def _macd(closes: list[float]) -> dict[str,float] | None:
     if len(closes)<35: return None
-    fast=[]; slow=[]
-    for i in range(len(closes)):
-        fast.append(_ema(closes[:i+1],12)); slow.append(_ema(closes[:i+1],26))
+    fast=_ema_series(closes,12); slow=_ema_series(closes,26)
     line=[a-b for a,b in zip(fast,slow) if a is not None and b is not None]
     signal=_ema(line,9)
     if signal is None: return None
