@@ -101,6 +101,19 @@ h1{font-size:25px;margin:0}.sub,.muted{color:var(--muted)}.status{display:flex;a
   <div class="small" id="pine_reason">Aguardando 120 candles de 1 minuto fechados.</div>
   <div class="small">Modo SHADOW: os sinais são registrados para avaliação, sem enviar ordens reais. Apenas compras Spot; nenhum short.</div>
 </div>
+<div class="section"><h2>Estratégia anterior recuperada · Fair Pricing · 1 minuto</h2><span class="pill" id="fair_signal">Aguardando candles</span></div>
+<div class="card">
+  <div class="pos">
+    <div><div class="k">Viés 6h / 12h</div><div class="v" id="fair_bias">—</div></div>
+    <div><div class="k">Setup</div><div class="v" id="fair_setup">—</div></div>
+    <div><div class="k">Fair price</div><div class="v" id="fair_price">—</div></div>
+    <div><div class="k">Risco / retorno</div><div class="v" id="fair_rr">—</div></div>
+    <div><div class="k">Stop</div><div class="v" id="fair_stop">—</div></div>
+    <div><div class="k">Alvo</div><div class="v" id="fair_target">—</div></div>
+  </div>
+  <div class="small" id="fair_reason">Aguardando 722 candles de 1 minuto fechados (12h de histórico).</div>
+  <div class="small">Fair Pricing é a estratégia anterior: avalia cada candle de 1 minuto nas janelas de sessão definidas. Modo SHADOW; nenhuma ordem é enviada.</div>
+</div>
 <div class="small" style="text-align:center;margin-top:20px">Atualização automática · 5 segundos</div>
 </main>
 <script>
@@ -156,6 +169,18 @@ async function load(){
   set("pine_target",plan.take_profit==null?"—":money(plan.take_profit));
   set("pine_trail",plan.trail_activation_price==null?"—":money(plan.trail_activation_price));
   set("pine_reason",pine.reason||"Aguardando 120 candles de 1 minuto fechados.");
+
+  const fair=d.fair_pricing_candidate||{};
+  const fairSignal=fair.signal||"Aguardando candles";
+  set("fair_signal",fairSignal);
+  $("fair_signal").className="pill "+(fairSignal==="BUY"?"green":fairSignal==="SELL"||fairSignal==="SHORT"?"red":"amber");
+  set("fair_bias",fair.bias||"—");
+  set("fair_setup",fair.setup_type||"—");
+  set("fair_price",fair.fair_price==null?"—":money(fair.fair_price));
+  set("fair_rr",fair.reward_risk==null?"—":Number(fair.reward_risk).toFixed(2)+"R");
+  set("fair_stop",fair.stop_price==null?"—":money(fair.stop_price));
+  set("fair_target",fair.target_price==null?"—":money(fair.target_price));
+  set("fair_reason",fair.reason||"Aguardando 722 candles de 1 minuto fechados (12h de histórico).");
  }catch(e){set("connection","Sem conexão");set("updated",e.message)}
 }
 load();
@@ -216,6 +241,7 @@ def dashboard_snapshot(con, exchange=None, live_mode=False):
         "O painel não envia ordens",
         "BTC Brain AI: análise horária; execução separada",
         "Pine 1m Scalping Long & Short: observação shadow; não envia ordens",
+        "Fair Pricing 1m recuperada: comparação shadow com Pine; não envia ordens",
     ]
     if live_mode:
         safety.append("Serviço conectado ao modo REAL da Binance.US")
@@ -240,6 +266,7 @@ def dashboard_snapshot(con, exchange=None, live_mode=False):
         "required_confluences": state.get("required_confluences"),
         "btc_brain": state.get("btc_brain"),
         "pine_scalping_candidate": state.get("pine_scalping_candidate"),
+        "fair_pricing_candidate": state.get("fair_pricing_candidate"),
         "price": price,
         "safety": safety,
     }
