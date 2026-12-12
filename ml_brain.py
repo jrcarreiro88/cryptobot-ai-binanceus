@@ -38,7 +38,7 @@ def build_dataset(candles, horizon=12, fee_per_side=0.0002, slippage_per_side=0.
     """Feature row at i; label uses only the close at i+horizon."""
     if horizon<1 or len(candles)<80+horizon: raise ValueError("Histórico insuficiente para treinamento.")
     if min(fee_per_side,slippage_per_side,edge_buffer)<0: raise ValueError("Custos não podem ser negativos.")
-    x=[]; y=[]; timestamps=[]; hurdle=2*(fee_per_side+slippage_per_side)+edge_buffer
+    x=[]; y=[]; timestamps=[]
     for i in range(36,len(candles)-horizon):
         current=float(candles[i][4]); future=float(candles[i+horizon][4])
         if current<=0 or future<=0: continue
