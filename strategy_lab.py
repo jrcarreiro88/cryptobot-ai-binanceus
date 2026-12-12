@@ -13,7 +13,7 @@ def _ema(values, period):
 
 
 def _signal(candles, i, family, threshold, lookback):
-    closes=np.asarray([float(x[4]) for x in candles[:i+1]],dtype=float)
+    closes=np.asarray([float(x[4]) for x in candles[max(0,i-max(lookback+1,50)):i+1]],dtype=float)
     if np.any(closes[-lookback:]<=0): return False
     current=float(closes[-1]); prior=float(closes[-lookback-1])
     momentum=current/prior-1.0
@@ -75,3 +75,23 @@ def run_strategy_lab(candles: list[list[Any]], *, fee_per_side: float=0.0002,
     ranked=sorted(candidates,key=lambda x:(x["eligible_on_validation"],x["metrics"]["validation"]["profit_factor"],x["metrics"]["validation"]["net_return"]),reverse=True)
     selected=next((x for x in ranked if x["eligible_on_validation"]),None)
     return {"candidate_count":len(candidates),"costs":{"fee_per_side":fee_per_side,"slippage_per_side":slippage_per_side},"horizon_candles":horizon,"ranking_basis":"validation only; test is reported only for the validation-selected candidate","selected":selected,"top_validation":ranked[:10],"test_passed":False if selected is None else bool(selected["metrics"]["test"]["trades"]>=min_validation_trades and selected["metrics"]["test"]["net_return"]>0 and selected["metrics"]["test"]["profit_factor"]>1.0),"trade_authorized":False,"warning":"Research only. No candidate is approved for live use by this lab."}
+
+
+def main():
+    import argparse, json
+    from pathlib import Path
+    from train_ml_brain import fetch_closed_candles
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--days",type=int,default=90)
+    parser.add_argument("--fee",type=float,default=0.0002)
+    parser.add_argument("--slippage-bps",type=float,default=5.0)
+    parser.add_argument("--horizon",type=int,default=12)
+    parser.add_argument("--out",default="artifacts/strategy_lab.json")
+    args=parser.parse_args()
+    candles=fetch_closed_candles(args.days)
+    result=run_strategy_lab(candles,fee_per_side=args.fee,slippage_per_side=args.slippage_bps/10000,horizon=args.horizon)
+    path=Path(args.out); path.parent.mkdir(parents=True,exist_ok=True); path.write_text(json.dumps(result,indent=2,allow_nan=False))
+    print(json.dumps(result,indent=2,allow_nan=False))
+
+if __name__=="__main__":
+    main()
