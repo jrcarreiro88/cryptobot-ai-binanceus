@@ -137,6 +137,7 @@ def run(candles: list[list[float]], fee: float = 0.001, slippage: float = 0.001,
         qty = 0.0
         if current_episode_start is not None:
             episodes.append(cash-current_episode_start)
+        equity_curve.append(cash)
     peak, max_dd = initial_cash, 0.0
     for value in equity_curve:
         peak = max(peak, value)
