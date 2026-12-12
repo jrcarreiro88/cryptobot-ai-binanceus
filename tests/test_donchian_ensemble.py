@@ -1,5 +1,5 @@
 import unittest
-from backtest_donchian_ensemble import update_models, run, LOOKBACKS
+from backtest_donchian_ensemble import update_models, run, LOOKBACKS, contiguous_blocks, coverage_summary
 
 def rising(n=260):
     out=[]
@@ -34,6 +34,14 @@ class DonchianTests(unittest.TestCase):
         history[-1][4] = history[-2][4]  # Equal prior close is not a strict breakout.
         active, stops = update_models(history, [False]*5, [0.0]*5)
         self.assertFalse(any(active))
+
+    def test_missing_days_split_history_blocks(self):
+        history = rising(10)
+        history[6][0] += 10 * 86400000
+        blocks = contiguous_blocks(history)
+        self.assertEqual(len(blocks), 2)
+        report = coverage_summary(history)
+        self.assertEqual(report["gaps"][0]["missing_daily_candles"], 10)
 
 if __name__=="__main__":
     unittest.main()
