@@ -1158,14 +1158,16 @@ def main() -> None:
                 )
                 if can_analyze:
                     candle_data = fetch_closed_candles(api)
-                    # Evaluate the user's 1m Pine strategy in shadow mode only.
-                    # It is deliberately not connected to maybe_enter or order APIs.
+                    # Evaluate the user's exact 1m Binance.US Spot Pine strategy in shadow mode only.
+                    # Long only: EMA9/21 cross, RSI 50-70, volume > SMA20*1.2; SL 0.5 ATR, TP 1.0 ATR, trailing 50% / 0.25 ATR.
+                                        # It is deliberately not connected to maybe_enter or order APIs.
                     closed1m = candle_data.get("1m", [])
                     if closed1m:
                         scalp_bar = int(closed1m[-1][0])
                         if scalp_bar > int(state.get("last_pine_scalping_bar", 0)):
                             scalp = analyze_pine_scalping(closed1m)
                             scalp["spot_short_supported"] = False
+                                                        scalp["execution_mode"] = "SHADOW_ONLY"
                             state["pine_scalping_candidate"] = scalp
                             state["last_pine_scalping_bar"] = scalp_bar
                             state["last_signal"] = scalp.get("signal", "HOLD")
@@ -1173,7 +1175,7 @@ def main() -> None:
                             add_event(con, "PINE_SCALPING_CANDIDATE", scalp)
                             save_state(con, state)
                             log.info(
-                                "PINE_SCALPING_SHADOW | interval=1m | signal=%s | ready=%s | reason=%s",
+                                "PINE_SPOT_SCALPING_SHADOW | interval=1m | signal=%s | ready=%s | reason=%s",
                                 scalp.get("signal"), scalp.get("ready"), scalp.get("reason"),
                             )
                     # Restore the previous Fair Pricing 1m strategy as a separate
