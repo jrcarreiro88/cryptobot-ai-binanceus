@@ -21,6 +21,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 import requests
+from ai_trade_gate import OpenAICompatibleTradeGate
 from dashboard import start_dashboard
 from neo_wilder_strategy import analyze
 
@@ -38,6 +39,7 @@ MAX_DAILY_LOSS_USD = Decimal(os.getenv("MAX_DAILY_LOSS_USD", "5"))
 MAX_RISK_PER_TRADE_USD = Decimal(os.getenv("MAX_RISK_PER_TRADE_USD", "0.50"))
 # Live execution remains disabled until historical walk-forward validation passes.
 LIVE_STRATEGY_ENABLED = os.getenv("LIVE_STRATEGY_ENABLED", "false").lower() in ("true", "1", "yes", "on")
+AI_TRADE_GATE_ENABLED = os.getenv("AI_TRADE_GATE_ENABLED", "false").lower() in ("true", "1", "yes", "on")
 RECV_WINDOW = 5000
 
 stop_event = Event()
@@ -234,6 +236,11 @@ class BinanceUS:
     def get_oco(self, list_client_order_id: str) -> dict[str, Any]:
         return self._request("GET", "/api/v3/orderList", {"origClientOrderId": list_client_order_id}, signed=True)
 
+    def cancel_oco(self, list_client_order_id: str) -> dict[str, Any]:
+        return self._request("DELETE", "/api/v3/orderList", {
+            "origClientOrderId": list_client_order_id,
+        }, signed=True)
+
     def get_order_by_id(self, order_id: int) -> dict[str, Any]:
         return self._request("GET", "/api/v3/order", {"symbol": SYMBOL, "orderId": order_id}, signed=True)
 
@@ -297,6 +304,95 @@ def add_event(con: sqlite3.Connection, kind: str, payload: dict[str, Any]) -> No
         datetime.now(timezone.utc).isoformat(), kind, json.dumps(payload, separators=(",", ":"))
     ))
     con.commit()
+
+
+def recent_trade_memory(con: sqlite3.Connection, limit: int = 20) -> list[dict[str, Any]]:
+    rows = con.execute(
+        "SELECT payload FROM live_events WHERE kind='LIVE_SELL' ORDER BY id DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    fields = (
+        "entry_price", "stop", "target", "setup_type", "daily_bias",
+        "confluence_score", "net_pnl", "reason",
+    )
+    return [
+        {key: event[key] for key in fields if key in event}
+        for (payload,) in reversed(rows)
+        for event in (json.loads(payload),)
+    ]
+
+
+def candle_pattern_summary(candles: list[list[Any]]) -> dict[str, Any]:
+    if not candles:
+        return {"patterns": []}
+    candle = candles[-1]
+    open_price, high, low, close = (float(candle[i]) for i in (1, 2, 3, 4))
+    candle_range = high - low
+    body = abs(close - open_price)
+    upper_wick = high - max(open_price, close)
+    lower_wick = min(open_price, close) - low
+    patterns = []
+    if candle_range > 0 and body <= candle_range * 0.1:
+        patterns.append("DOJI")
+    if body > 0 and lower_wick >= body * 2 and upper_wick <= body:
+        patterns.append("HAMMER_SHAPE")
+    if body > 0 and upper_wick >= body * 2 and lower_wick <= body:
+        patterns.append("SHOOTING_STAR_SHAPE")
+    if len(candles) >= 2:
+        previous = candles[-2]
+        previous_open, previous_close = float(previous[1]), float(previous[4])
+        if (close > open_price and previous_close < previous_open
+                and open_price <= previous_close and close >= previous_open):
+            patterns.append("BULLISH_ENGULFING")
+        if (close < open_price and previous_close > previous_open
+                and open_price >= previous_close and close <= previous_open):
+            patterns.append("BEARISH_ENGULFING")
+    return {
+        "open": open_price, "high": high, "low": low, "close": close,
+        "volume": float(candle[5]),
+        "body_ratio": body / candle_range if candle_range > 0 else 0.0,
+        "upper_wick_ratio": upper_wick / candle_range if candle_range > 0 else 0.0,
+        "lower_wick_ratio": lower_wick / candle_range if candle_range > 0 else 0.0,
+        "patterns": patterns,
+    }
+
+
+def _average_true_range(candles: list[list[Any]], period: int = 14) -> float:
+    if len(candles) < period + 1:
+        return 0.0
+    ranges = []
+    for index in range(len(candles) - period, len(candles)):
+        current, previous = candles[index], candles[index - 1]
+        high, low, previous_close = float(current[2]), float(current[3]), float(previous[4])
+        ranges.append(max(high - low, abs(high - previous_close), abs(low - previous_close)))
+    return sum(ranges) / period
+
+
+def autonomous_entry_plan(analysis: dict[str, Any],
+                          closed_5m: list[list[Any]]) -> dict[str, Any] | None:
+    if not closed_5m:
+        return None
+    entry = float(closed_5m[-1][4])
+    atr = _average_true_range(closed_5m)
+    if entry <= 0 or atr <= 0:
+        return None
+    recent_low = min(float(candle[3]) for candle in closed_5m[-8:])
+    stop = recent_low - 0.2 * atr
+    risk = entry - stop
+    if stop <= 0 or risk <= 0:
+        return None
+    target = entry + 2 * risk
+    return {
+        "signal": "BUY", "reason": "Entrada autônoma aprovada pela IA.",
+        "setup_type": "AI_AUTONOMOUS", "entry_price": entry,
+        "stop_price": stop, "target_price": target,
+        "risk_distance": risk, "reward_distance": target - entry,
+        "reward_risk": 2.0, "atr14": atr,
+        "fair_price": analysis.get("poc") or analysis.get("vwap") or entry,
+        "daily_bias": analysis.get("daily_bias", ""),
+        "confluence_score": analysis.get("confluence_score"),
+        "trading_date": analysis.get("trading_date", ""),
+    }
 
 
 def utc_now() -> datetime:
@@ -457,6 +553,8 @@ def attach_protection(api: BinanceUS, con: sqlite3.Connection,
         "fair_price": float(pending.get("fair_price", 0)),
         "session_id": pending.get("session_id", ""),
         "setup_type": pending.get("setup_type", ""),
+        "daily_bias": pending.get("daily_bias", ""),
+        "confluence_score": pending.get("confluence_score"),
         "opened_at": utc_now().isoformat(), "protection": "CONFIRMED",
         "protection_status": str(oco.get("listOrderStatus", "EXECUTING")),
     }
@@ -534,6 +632,10 @@ def reconcile_position(api: BinanceUS, con: sqlite3.Connection,
         "quote": float(sold["quote"]), "net_pnl": float(pnl),
         "reason": "OCO exit", "oco_list_id": position["oco_list_id"],
         "trading_date": trading_date,
+        "entry_price": position.get("entry"), "stop": position.get("stop"),
+        "target": position.get("target"), "setup_type": position.get("setup_type"),
+        "daily_bias": position.get("daily_bias"),
+        "confluence_score": position.get("confluence_score"),
     })
     if Decimal(str(state["daily_pnl"])) <= -MAX_DAILY_LOSS_USD:
         state["halted"] = True
@@ -551,7 +653,8 @@ def recover_pending(api: BinanceUS, con: sqlite3.Connection,
 
 def maybe_enter(api: BinanceUS, con: sqlite3.Connection,
                 state: dict[str, Any], rules: dict[str, Any],
-                signal_data: dict[str, Any], bar: int) -> None:
+                signal_data: dict[str, Any], bar: int,
+                ai_authorized: bool = False) -> None:
     trading_date = str(signal_data.get("trading_date", ""))
     if not trading_date or state.get("traded_date_utc") == trading_date:
         return
@@ -564,7 +667,7 @@ def maybe_enter(api: BinanceUS, con: sqlite3.Connection,
         return
     if signal_data.get("signal") != "BUY" or bar <= int(state.get("last_bar", 0)):
         return
-    if not LIVE_STRATEGY_ENABLED:
+    if not LIVE_STRATEGY_ENABLED and not ai_authorized:
         state["last_bar"] = bar
         state["last_signal"] = "BUY_BLOCKED_BACKTEST_REQUIRED"
         save_state(con, state)
@@ -638,6 +741,8 @@ def maybe_enter(api: BinanceUS, con: sqlite3.Connection,
         "session_id": trading_date,
         "trading_date": trading_date,
         "setup_type": str(signal_data["setup_type"]),
+        "daily_bias": str(signal_data.get("daily_bias", "")),
+        "confluence_score": signal_data.get("confluence_score"),
         "signal_bar": bar, "created_at": utc_now().isoformat(),
     }
     state["pending_entry"] = pending
@@ -659,6 +764,246 @@ def maybe_enter(api: BinanceUS, con: sqlite3.Connection,
         add_event(con, "BUY_REJECTED", {"reason": str(exc)[:500], "quote_budget": float(budget)})
         return
     attach_protection(api, con, state, pending, rules, buy_response)
+
+
+def _ai_exit_review_required(con: sqlite3.Connection, state: dict[str, Any],
+                             message: str, details: dict[str, Any]) -> None:
+    state["halted"] = True
+    state["halt_reason"] = message
+    state["last_error"] = message
+    pending = state.get("pending_ai_exit")
+    if pending:
+        pending["review_required"] = True
+    save_state(con, state)
+    add_event(con, "AI_EXIT_REVIEW_REQUIRED", {"reason": message, **details})
+    log.error(message)
+
+
+def recover_ai_exit(api: BinanceUS, con: sqlite3.Connection,
+                    state: dict[str, Any], rules: dict[str, Any]) -> None:
+    pending = state.get("pending_ai_exit")
+    position = state.get("position")
+    if not pending or not position or pending.get("review_required"):
+        return
+
+    oco = api.get_oco(position["oco_client_id"])
+    status = str(oco.get("listOrderStatus", ""))
+    if status == "EXECUTING":
+        try:
+            api.cancel_oco(position["oco_client_id"])
+        except (BinanceAPIError, requests.RequestException) as exc:
+            log.warning("Cancelamento OCO incerto; verificando status antes de sair (%s).",
+                        type(exc).__name__)
+        oco = api.get_oco(position["oco_client_id"])
+        status = str(oco.get("listOrderStatus", ""))
+    if status == "EXECUTING":
+        state["last_error"] = "Aguardando confirmação do cancelamento da OCO antes da saída por mercado."
+        save_state(con, state)
+        return
+    if status not in ("ALL_DONE", "REJECT"):
+        _ai_exit_review_required(
+            con, state, "Status OCO inesperado durante saída autônoma: " + status,
+            {"oco_list_id": position.get("oco_list_id"), "status": status},
+        )
+        return
+
+    state["halted"] = True
+    state["halt_reason"] = "OCO cancelada; saída autônoma em andamento."
+    save_state(con, state)
+    sold = {"qty": Decimal("0"), "quote": Decimal("0"), "fee_quote": Decimal("0")}
+    for order_id in position.get("oco_order_ids", []):
+        order = api.get_order_by_id(int(order_id))
+        if Decimal(str(order.get("executedQty", "0") or "0")) > 0:
+            summary = order_fill_summary(api, order)
+            sold["qty"] += summary["qty"]
+            sold["quote"] += summary["quote"]
+            sold["fee_quote"] += summary["fee_quote"]
+
+    remaining = max(Decimal("0"), Decimal(str(position["qty"])) - sold["qty"])
+    if remaining > Decimal("0.00000001"):
+        try:
+            market_exit = api.get_order(pending["client_order_id"])
+        except BinanceAPIError as exc:
+            if not (isinstance(exc.payload, dict) and exc.payload.get("code") == -2013):
+                raise
+            market_exit = None
+        if market_exit is None:
+            if pending.get("market_exit_submitted"):
+                _ai_exit_review_required(
+                    con, state, "Resultado da venda autônoma incerto; client order ID não encontrado.",
+                    {"client_order_id": pending["client_order_id"]},
+                )
+                return
+            free_btc = api.free_balance(api.account(), "BTC")
+            sell_qty = floor_to_step(
+                min(remaining, free_btc),
+                rules.get("market_step_size", rules["step_size"]),
+            )
+            market_min = rules.get("market_min_qty", rules["min_qty"])
+            if sell_qty < market_min or sell_qty <= 0:
+                _ai_exit_review_required(
+                    con, state, "Saldo BTC insuficiente para concluir a saída autônoma.",
+                    {"remaining_qty": float(remaining), "free_btc": float(free_btc)},
+                )
+                return
+            if sell_qty * api.ticker_price() < rules["min_notional"]:
+                _ai_exit_review_required(
+                    con, state, "Saldo restante abaixo do mínimo negociável após cancelamento da OCO.",
+                    {"remaining_qty": float(remaining)},
+                )
+                return
+            pending["market_exit_submitted"] = True
+            pending["market_exit_qty"] = float(sell_qty)
+            save_state(con, state)
+            try:
+                market_exit = api.market_sell(sell_qty, pending["client_order_id"])
+            except requests.RequestException:
+                state["last_error"] = "Resultado da venda autônoma incerto; reconciliação pelo client order ID pendente."
+                save_state(con, state)
+                log.exception("Resultado da venda autônoma incerto; não será enviada outra ordem.")
+                return
+
+        if Decimal(str(market_exit.get("executedQty", "0") or "0")) > 0:
+            summary = order_fill_summary(api, market_exit)
+            sold["qty"] += summary["qty"]
+            sold["quote"] += summary["quote"]
+            sold["fee_quote"] += summary["fee_quote"]
+
+    original_qty = Decimal(str(position["qty"]))
+    remaining = max(Decimal("0"), original_qty - sold["qty"])
+    if remaining > Decimal("0.00000001"):
+        _ai_exit_review_required(
+            con, state, "Saída autônoma parcial; posição sem OCO requer revisão manual.",
+            {"remaining_qty": float(remaining), "sold_qty": float(sold["qty"])},
+        )
+        return
+
+    pnl = (sold["quote"] - sold["fee_quote"]
+           - Decimal(str(position["quoteCost"]))
+           - Decimal(str(position.get("entry_fee_quote", 0))))
+    state["daily_pnl"] = float(Decimal(str(state.get("daily_pnl", 0))) + pnl)
+    state["position"] = None
+    state["pending_ai_exit"] = None
+    state["halted"] = False
+    state["halt_reason"] = ""
+    state["last_signal"] = "AI_SELL_FILLED"
+    add_event(con, "LIVE_SELL", {
+        "price": float(sold["quote"] / sold["qty"]) if sold["qty"] > 0 else 0,
+        "qty": float(sold["qty"]), "quote": float(sold["quote"]),
+        "net_pnl": float(pnl), "reason": "AI autonomous exit",
+        "oco_list_id": position["oco_list_id"],
+        "trading_date": str(position.get("session_id", "")),
+        "entry_price": position.get("entry"), "stop": position.get("stop"),
+        "target": position.get("target"), "setup_type": position.get("setup_type"),
+        "daily_bias": position.get("daily_bias"),
+        "confluence_score": position.get("confluence_score"),
+    })
+    if Decimal(str(state["daily_pnl"])) <= -MAX_DAILY_LOSS_USD:
+        state["halted"] = True
+        state["halt_reason"] = "Limite diário de perda atingido: $" + format(state["daily_pnl"], ".2f")
+    save_state(con, state)
+    log.info("AI_EXIT_FILLED | net_pnl=%.4f USD", float(pnl))
+
+
+def request_ai_exit(api: BinanceUS, con: sqlite3.Connection,
+                    state: dict[str, Any], bar: int, reason: str) -> None:
+    position = state.get("position")
+    if not position or state.get("pending_ai_exit"):
+        return
+    state["pending_ai_exit"] = {
+        "client_order_id": "ai-exit-" + uuid.uuid4().hex[:18],
+        "bar": bar, "reason": reason, "requested_at": utc_now().isoformat(),
+    }
+    save_state(con, state)
+    add_event(con, "AI_EXIT_REQUESTED", {
+        "bar": bar, "reason": reason, "oco_list_id": position["oco_list_id"],
+    })
+    recover_ai_exit(api, con, state, api.rules or {})
+
+
+def maybe_ai_trade(api: BinanceUS, con: sqlite3.Connection,
+                   state: dict[str, Any], rules: dict[str, Any],
+                   analysis: dict[str, Any], candles: dict[str, list[list[Any]]],
+                   bar: int, ai_gate: OpenAICompatibleTradeGate) -> None:
+    if state.get("halted") or state.get("pending_entry") or state.get("pending_ai_exit"):
+        return
+    if bar <= int(state.get("last_ai_bar", 0)):
+        return
+    state["last_ai_bar"] = bar
+    save_state(con, state)
+
+    position = state.get("position")
+    current_price = float(candles["5m"][-1][4])
+    position_context = None
+    if position:
+        position_context = {
+            "entry_price": position["entry"], "quantity_btc": position["qty"],
+            "stop_price": position["stop"], "target_price": position["target"],
+            "unrealized_return_fraction": (current_price - float(position["entry"])) / float(position["entry"]),
+            "protection_status": position.get("protection_status"),
+        }
+    context = {
+        "symbol": SYMBOL, "quote_asset": "USD", "current_price": current_price,
+        "position": position_context,
+        "risk_limits": {
+            "max_order_usd": float(MAX_ORDER_USD),
+            "max_exposure_usd": float(MAX_EXPOSURE_USD),
+            "max_risk_per_trade_usd": float(MAX_RISK_PER_TRADE_USD),
+            "max_daily_loss_usd": float(MAX_DAILY_LOSS_USD),
+            "spot_only": True, "leverage_allowed": False,
+        },
+        "strategy_analysis": analysis,
+        "candlesticks": {
+            interval: {
+                "recent_ohlcv": rows[-count:],
+                "latest_pattern_summary": candle_pattern_summary(rows),
+            }
+            for interval, rows, count in (
+                ("1m", candles["1m"], 30), ("5m", candles["5m"], 30),
+                ("15m", candles["15m"], 24), ("1h", candles["1h"], 24),
+                ("4h", candles["4h"], 24), ("1d", candles["1d"], 20),
+                ("1w", candles["1w"], 12),
+            )
+        },
+    }
+    memory = recent_trade_memory(con)
+    try:
+        decision = ai_gate.decide(context, memory)
+    except (requests.RequestException, RuntimeError, ValueError) as exc:
+        message = f"Decisão autônoma indisponível; nenhuma ação executada ({type(exc).__name__})."
+        state["last_error"] = message
+        save_state(con, state)
+        add_event(con, "AI_AUTONOMOUS_ERROR", {"bar": bar, "error": message})
+        log.error(message)
+        return
+
+    action = decision["decision"]
+    allowed = {"HOLD", "SELL"} if position else {"BUY", "HOLD"}
+    add_event(con, "AI_AUTONOMOUS_DECISION", {
+        "bar": bar, "decision": action, "reason": decision["reason"],
+        "model": ai_gate.model, "memory_count": len(memory),
+        "timeframes": list(context["candlesticks"]),
+    })
+    if action not in allowed:
+        state["last_signal"] = "AI_ACTION_NOT_ALLOWED"
+        state["last_error"] = "A IA solicitou uma ação incompatível com o estado da posição."
+        save_state(con, state)
+        return
+    state["last_error"] = ""
+    state["last_signal"] = action
+    save_state(con, state)
+
+    if action == "SELL":
+        request_ai_exit(api, con, state, bar, decision["reason"])
+    elif action == "BUY":
+        plan = autonomous_entry_plan(analysis, candles["5m"])
+        if plan is None:
+            state["last_signal"] = "AI_BUY_BLOCKED_NO_RISK_PLAN"
+            state["last_error"] = "Não foi possível calcular stop/target seguros para a entrada autônoma."
+            save_state(con, state)
+            add_event(con, "AI_BUY_BLOCKED_NO_RISK_PLAN", {"bar": bar})
+            return
+        maybe_enter(api, con, state, rules, plan, bar, ai_authorized=True)
 
 
 def set_setup_state(con: sqlite3.Connection, message: str) -> None:
@@ -683,6 +1028,14 @@ def validate_account_trading_permission(account: dict[str, Any]) -> None:
         raise RuntimeError(
             "A Binance.US indica canTrade=false. Ative somente a permissão de Spot Trading da API."
         )
+
+
+def fetch_closed_candles(api: BinanceUS) -> dict[str, list[list[Any]]]:
+    limits = {
+        "1m": 120, "5m": 300, "15m": 120, "1h": 100,
+        "4h": 100, "1d": 100, "1w": 52,
+    }
+    return {interval: api.klines(interval, limit)[:-1] for interval, limit in limits.items()}
 
 
 def main() -> None:
@@ -721,6 +1074,7 @@ def main() -> None:
         con.close()
         return
 
+    ai_gate = OpenAICompatibleTradeGate.from_env() if AI_TRADE_GATE_ENABLED else None
     api = BinanceUS(api_key, api_secret)
     api.sync_time()
     rules = api.exchange_info()
@@ -767,10 +1121,12 @@ def main() -> None:
 
     try:
         state = load_state(con)
-        if state.get("pending_entry"):
+        if state.get("pending_ai_exit"):
+            recover_ai_exit(api, con, state, rules)
+        elif state.get("pending_entry"):
             recover_pending(api, con, state, rules)
         state = load_state(con)
-        if state.get("position"):
+        if state.get("position") and not state.get("pending_ai_exit"):
             reconcile_position(api, con, state)
 
         while not stop_event.is_set():
@@ -781,18 +1137,25 @@ def main() -> None:
                          SYMBOL, bool(state.get("halted")), bool(state.get("position")),
                          bool(state.get("pending_entry")))
                 day_rollover(state)
-                if state.get("pending_entry"):
+                if state.get("pending_ai_exit"):
+                    recover_ai_exit(api, con, state, rules)
+                elif state.get("pending_entry"):
                     recover_pending(api, con, state, rules)
-                elif state.get("position"):
+                state = load_state(con)
+                if state.get("position") and not state.get("pending_ai_exit"):
                     reconcile_position(api, con, state)
-                else:
-                    candles5 = api.klines("5m", 300)
-                    candles15 = api.klines("15m", 120)
-                    candles1d = api.klines("1d", 100)
-                    closed5 = candles5[:-1]
-                    closed15 = candles15[:-1]
-                    closed1d = candles1d[:-1]
-                    if len(closed5) >= 20 and len(closed15) >= 2 and len(closed1d) >= 51:
+                state = load_state(con)
+                can_analyze = (
+                    not state.get("pending_entry")
+                    and not state.get("pending_ai_exit")
+                    and (AI_TRADE_GATE_ENABLED or not state.get("position"))
+                )
+                if can_analyze:
+                    candle_data = fetch_closed_candles(api)
+                    closed5, closed15, closed1d = (
+                        candle_data["5m"], candle_data["15m"], candle_data["1d"]
+                    )
+                    if len(closed5) >= 30 and len(closed15) >= 40 and len(closed1d) >= 51:
                         analysis = analyze(closed5, closed15, closed1d)
                         add_event(con, "STRATEGY_DIAGNOSTICS", {
                             "signal": analysis.get("signal"),
@@ -813,7 +1176,7 @@ def main() -> None:
                         state["strategy_reason"] = analysis.get("reason", "")
                         state["confluence_score"] = analysis.get("confluence_score")
                         state["required_confluences"] = analysis.get("required_confluences")
-                        if analysis.get("signal") != "BUY":
+                        if not AI_TRADE_GATE_ENABLED and analysis.get("signal") != "BUY":
                             state["last_bar"] = max(int(state.get("last_bar", 0)), bar)
                         add_event(con, "ANALYSIS", {
                             "signal": analysis.get("signal"), "price": analysis.get("entry_price"),
@@ -839,7 +1202,10 @@ def main() -> None:
                                  analysis.get("signal"), analysis.get("entry_price", closed5[-1][4]),
                                  analysis.get("reason"), analysis.get("confluence_score"),
                                  analysis.get("trading_date"))
-                        maybe_enter(api, con, state, rules, analysis, bar)
+                        if AI_TRADE_GATE_ENABLED:
+                            maybe_ai_trade(api, con, state, rules, analysis, candle_data, bar, ai_gate)
+                        else:
+                            maybe_enter(api, con, state, rules, analysis, bar)
                 state = load_state(con)
                 state["last_cycle_at"] = utc_now().isoformat()
                 save_state(con, state)
@@ -854,7 +1220,7 @@ def main() -> None:
             except Exception as exc:
                 state = load_state(con)
                 state["last_error"] = str(exc)[:500]
-                if state.get("position") or state.get("pending_entry"):
+                if state.get("position") or state.get("pending_entry") or state.get("pending_ai_exit"):
                     state["halted"] = True
                     state["halt_reason"] = "Erro durante reconciliação/gestão de posição; OCO deve ser verificada: " + str(exc)[:250]
                 save_state(con, state)

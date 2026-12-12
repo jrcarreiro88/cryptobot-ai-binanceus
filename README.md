@@ -39,6 +39,9 @@ Risk defaults (all configurable as Railway variables):
 - Maximum estimated risk per trade: USD 0.50, further capped by the USD 15 order and USD 20 exposure limits.
 - Intraday strategy: regime-adjusted SMA50, 4 independent confluence groups, 5-minute reversal, minimum 1:1.5 reward/risk, and at most one confirmed entry per UTC day.
 - Live entry execution is separately gated by `LIVE_STRATEGY_ENABLED=true` and defaults to disabled. Do not enable until walk-forward backtest results have been reviewed.
+- Optional external AI autonomy is gated by `AI_TRADE_GATE_ENABLED=true` and defaults to disabled. On each newly closed 5-minute candle, the model may choose BUY, HOLD, or SELL and may open a position even when the rules-based strategy says HOLD. It receives completed OHLCV candles from 1m, 5m, 15m, 1h, 4h, 1d, and 1w, heuristic summaries for doji/hammer/shooting-star/engulfing patterns, strategy diagnostics, current position context, fixed risk limits, and up to 20 recent completed-trade summaries. It does not receive chart images or every exchange interval. This is contextual use of stored outcomes, not model training or a guarantee of improved performance.
+- AI autonomy cannot set order size, leverage, stop, target, or risk limits. The worker calculates an independent protective plan (recent 5m low minus 0.2 ATR, 2R target), enforces the existing order/exposure/daily-loss caps, and protects entries with Binance.US OCO orders. For an AI-requested early exit, it first cancels and confirms the OCO, reconciles any fills, and only then submits a market sell; uncertain outcomes remain pending for reconciliation and are never blindly retried. API errors, malformed replies, and decisions incompatible with the open-position state cause no new action.
+- Enabling `AI_TRADE_GATE_ENABLED=true` makes AI the autonomous entry/exit decider even if `LIVE_STRATEGY_ENABLED=false`; the usual live-trading credential and safety gates still apply. Do not enable autonomous live entries before historical and forward testing.
 - A market buy uses `quoteOrderQty`; after fill reconciliation, the worker places a Binance.US OCO sell with an exchange-hosted take-profit limit and stop-market leg.
 - If OCO protection cannot be confirmed, the worker attempts an emergency market exit and pauses. If order submission has an ambiguous network outcome, it reconciles by client order ID and does not blindly retry a buy.
 - One bot position at a time. Existing open BTCUSD orders/OCOs block new entries to avoid conflicting with manual orders.
@@ -63,8 +66,23 @@ Set these on the service (not in Git):
 - `POLL_SECONDS=30`
 - `BINANCEUS_SYMBOL=BTCUSD`
 - `DB_PATH=/data/live_daytrader.sqlite3`
+- `AI_TRADE_GATE_ENABLED=false` (set true only after historical/forward testing and review of provider data handling)
+- `AI_API_BASE_URL=https://api.openai.com/v1` (OpenAI-compatible Chat Completions endpoint)
+- `AI_MODEL=gpt-4o-mini` (default; override for a different compatible provider/model)
+- `AI_API_KEY=<provider key stored as a Railway secret>`
+- `AI_API_TIMEOUT=20`
 
 The REST client signs system-generated HMAC API keys using the percent-encoded request payload before HMAC-SHA256 (the Binance.US requirement introduced in the 2026 spot API upgrade). It checks the current exchangeInfo Spot/quoteOrderQty flags and permissionSets, reads account-specific MAX_ASSET filters through /api/v3/myFilters at startup, verifies account trading permission and market availability, and submits a non-executing test order before each live entry. The `canWithdraw` field returned by `/api/v3/account` is an account-level capability, not the API-key withdrawal scope; it is not used as a startup gate. This worker contains no withdrawal or transfer endpoint calls. Self-generated Ed25519/RSA API keys are not supported by this worker; use a system-generated HMAC Exchange API key. No first trade is guaranteed: the signal rules must be satisfied and the USD balance must meet the exchange minimum.
+
+The AI trader expects an OpenAI-compatible `/chat/completions` API over HTTPS; the default URL targets OpenAI and the default model is `gpt-4o-mini`. Other compatible providers can be configured with their own base URL, model ID, and secret API key. Market candles, position details, and trade summaries are sent to that provider. The API key is separate from the Binance.US key. Never send either key in chat or commit it to the repository.
+
+To verify the AI API credentials and response format without Binance credentials or any order submission, set `AI_API_BASE_URL`, `AI_MODEL`, and `AI_API_KEY`, then run:
+
+```bash
+python -m ai_trade_gate
+```
+
+The command makes one AI request with an empty test context and prints whether the response format was valid; it never submits a trade.
 
 ## Local verification
 
