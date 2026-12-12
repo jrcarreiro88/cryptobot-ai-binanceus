@@ -113,7 +113,7 @@ def analyze_strategy_brain(candles_5m: list[list[Any]],
         "library_version": LIBRARY_VERSION, "patterns": {}, "evidence": [],
         "timeframes": {}, "reason": "Histórico insuficiente; aguardando candles fechados.",
     }
-    if len(candles_5m) < 30 or len(candles_15m) < 30 or len(candles_1d) < 30:
+    if len(candles_5m) < 40 or len(candles_15m) < 30 or len(candles_1d) < 30:
         return result
 
     closes = [_num(x, 4) for x in candles_5m]
