@@ -3,9 +3,9 @@ name: BTC ML research and strategy lab
 on:
   workflow_dispatch:
   pull_request:
-    branches: ["fix/brain-minimum-candle-history"]
+    branches: ["fix/brain-minimum-candle-history", "feature/trained-ml-strategy-lab"]
   push:
-    branches: ["feature/trained-ml-strategy-lab"]
+    branches: ["feature/trained-ml-strategy-lab", "feature/comprehensive-chart-analysis-brain"]
 
 permissions:
   contents: read
@@ -29,6 +29,8 @@ jobs:
         run: python train_ml_brain.py --days 365 --horizon 12 --fee 0.0002 --slippage-bps 5 --out artifacts/btc_ml_brain.joblib
       - name: Run 36-strategy tournament on 90 days of closed candles
         run: python strategy_lab.py --days 90 --fee 0.0002 --slippage-bps 5 --horizon 12 --out artifacts/strategy_lab.json
+      - name: Run five-fold walk-forward and untouched holdout on 180 days
+        run: python walk_forward_lab.py --days 180 --fee 0.0002 --slippage-bps 5 --horizon 12 --out artifacts/walk_forward.json
       - name: Upload research reports and model
         uses: actions/upload-artifact@v4
         with:

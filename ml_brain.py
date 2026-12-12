@@ -40,6 +40,9 @@ def build_dataset(candles, horizon=12, fee_per_side=0.0002, slippage_per_side=0.
     if min(fee_per_side,slippage_per_side,edge_buffer)<0: raise ValueError("Custos não podem ser negativos.")
     x=[]; y=[]; timestamps=[]
     for i in range(36,len(candles)-horizon):
+        # Exclude any sample whose feature/label horizon crosses a missing 5m candle.
+        if any(int(candles[j+1][0])-int(candles[j][0]) != 300_000 for j in range(i-35,i+horizon)):
+            continue
         entry=float(candles[i+1][1]); future=float(candles[i+horizon][4])
         if entry<=0 or future<=0: continue
         net_return=(future*(1-fee_per_side)*(1-slippage_per_side))/(entry*(1+fee_per_side)*(1+slippage_per_side))-1.0

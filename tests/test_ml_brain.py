@@ -15,6 +15,14 @@ class MLBrainTests(unittest.TestCase):
         self.assertEqual(x.shape[1],16); self.assertEqual(len(x),len(y)); self.assertEqual(len(y),len(ts)); self.assertTrue(set(np.unique(y)).issubset({0,1})); self.assertEqual(ts[0],36*300000)
     def test_chronological_split_is_ordered_and_purged(self):
         split=chronological_split(1000,embargo=12); self.assertLess(split["train"][-1],split["validation"][0]); self.assertLess(split["validation"][-1],split["test"][0]); self.assertGreater(split["validation"][0]-split["train"][-1],12)
+
+    def test_dataset_purges_windows_crossing_missing_candles(self):
+        rows=candles()
+        full=len(build_dataset(rows,horizon=8)[0])
+        for row in rows[600:]:
+            row[0] += 300000
+        gapped=len(build_dataset(rows,horizon=8)[0])
+        self.assertLess(gapped,full)
     def test_training_reports_separate_validation_and_test(self):
         report=train_model(candles(),horizon=8)["report"]; self.assertFalse(report["trade_authorized"]); self.assertGreater(report["train"]["samples"],0); self.assertGreater(report["validation"]["samples"],0); self.assertGreater(report["test"]["samples"],0); self.assertIn("roc_auc",report["test"])
     def test_prediction_never_authorizes_execution(self):
