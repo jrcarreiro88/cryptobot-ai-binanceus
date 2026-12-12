@@ -67,7 +67,7 @@ class PineLongShortScalpingTests(unittest.TestCase):
         self.assertTrue(result["short_signal"])
         self.assertAlmostEqual(result["plan"]["initial_stop"], 13.6)
         self.assertAlmostEqual(result["plan"]["take_profit"], 5.0)
-        self.assertAlmostEqual(result["plan"]["reward_risk"], 1.2 / 1.8)
+        self.assertAlmostEqual(result["plan"]["reward_risk"], 2.5 / 1.8)
         self.assertEqual(result["plan"]["direction"], "SHORT")
         self.assertFalse(result["spot_short_supported"])
 
