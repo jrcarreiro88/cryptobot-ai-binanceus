@@ -47,10 +47,12 @@ def fetch_klines(symbol: str, days: int) -> list[list[float]]:
     data = [rows[k] for k in sorted(rows)]
     if len(data) < 5000:
         raise RuntimeError(f"Insufficient data for {symbol}: {len(data)} candles")
-    gaps = sum(1 for a, b in zip(data, data[1:]) if b[0] - a[0] != STEP_MS)
-    if gaps:
-        raise RuntimeError(f"{symbol} has {gaps} missing 15m intervals; refusing to score a discontinuous series")
-    return data
+    gap_after = [i for i, (a, b) in enumerate(zip(data, data[1:])) if b[0] - a[0] != STEP_MS]
+    gap_report = [{"after_utc": datetime.fromtimestamp(data[i][0] / 1000, timezone.utc).isoformat(),
+                   "before_utc": datetime.fromtimestamp(data[i + 1][0] / 1000, timezone.utc).isoformat(),
+                   "missing_intervals": int((data[i + 1][0] - data[i][0]) / STEP_MS) - 1}
+                  for i in gap_after]
+    return data, gap_after, gap_report
 
 
 def sma(x: list[float], n: int) -> list[float]:
@@ -172,14 +174,29 @@ def signal(name: str, i: int, z: dict[str, list[float]]) -> bool:
     raise ValueError(name)
 
 
-def simulate(name: str, data: list[list[float]], z: dict[str, list[float]], start: int, end: int) -> dict:
+def simulate(name: str, data: list[list[float]], z: dict[str, list[float]], start: int, end: int, gap_after: list[int]) -> dict:
     trades = []
     pos = None
+    gap_set = set(gap_after)
+    blocked_until = 220
     i = max(start, 220)
     while i < end - 1:
         row = data[i]
+        # Never hold through a missing-candle boundary. Suppress new entries for
+        # 200 bars after a gap so long-lookback indicators can re-stabilize.
+        if i in gap_set:
+            blocked_until = max(blocked_until, i + 201)
+            if pos is not None:
+                exit_price = row[4] * (1 - SLIPPAGE)
+                units = pos["notional"] / pos["entry"]
+                pnl = (exit_price - pos["entry"]) * units - (pos["entry"] + exit_price) * units * FEE
+                trades.append({"entry_utc": datetime.fromtimestamp(data[pos["entry_i"]][0] / 1000, timezone.utc).isoformat(),
+                               "exit_utc": datetime.fromtimestamp(row[0] / 1000, timezone.utc).isoformat(),
+                               "pnl_usd": round(pnl, 6), "reason": "data_gap",
+                               "notional_usd": round(pos["notional"], 4)})
+                pos = None
         if pos is None:
-            if signal(name, i, z):
+            if i > blocked_until and signal(name, i, z):
                 # Signal is known only after candle i closes; enter at candle i+1 open.
                 j = i + 1
                 entry_raw = data[j][1]
@@ -254,21 +271,22 @@ def main() -> None:
     ap.add_argument("--days", type=int, default=730)
     ap.add_argument("--out", default="strategy-tournament")
     args = ap.parse_args()
-    data = fetch_klines(args.symbol, args.days)
+    data, gap_after, gap_report = fetch_klines(args.symbol, args.days)
     z = indicators(data)
     split = int(len(data) * 0.70)
     names = ("trend_pullback", "momentum", "breakout", "mean_reversion", "vwap_reclaim")
     results = {}
     for name in names:
         results[name] = {
-            "train": simulate(name, data, z, 220, split),
-            "out_of_sample": simulate(name, data, z, split, len(data)),
+            "train": simulate(name, data, z, 220, split, gap_after),
+            "out_of_sample": simulate(name, data, z, split, len(data), gap_after),
         }
         # Detailed trade lists remain available in the JSON artifact.
     report = {
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "symbol": args.symbol, "venue": "Binance.US", "interval": "15m",
         "candles": len(data),
+        "data_gaps": gap_report,
         "first_candle_utc": datetime.fromtimestamp(data[0][0] / 1000, timezone.utc).isoformat(),
         "last_candle_utc": datetime.fromtimestamp(data[-1][0] / 1000, timezone.utc).isoformat(),
         "split": {"train_pct": 70, "out_of_sample_pct": 30, "split_candle_utc": datetime.fromtimestamp(data[split][0] / 1000, timezone.utc).isoformat()},
@@ -277,7 +295,7 @@ def main() -> None:
                         "max_exposure_usd": 20, "stop_atr": 1.5, "target_r": 2.25,
                         "max_holding_bars": 64, "same_bar_stop_target": "stop first",
                         "signal": "completed candle; enter next candle open",
-                        "data_note": "BTCUSDT is a USDT-quoted proxy, not BTC/USD; no cross-symbol blending"},
+                        "data_note": "BTCUSDT is a USDT-quoted proxy, not BTC/USD; no cross-symbol blending. Missing-candle boundaries force exit and suppress new signals for 200 bars."},
         "results": results,
         "interpretation": "Research screen only. OOS is a single holdout, not proof of future edge. Fewer than 100 OOS trades is insufficient for the requested 100-trade confidence screen. No live orders or production changes.",
     }
