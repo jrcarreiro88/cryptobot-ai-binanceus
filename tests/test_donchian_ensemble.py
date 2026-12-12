@@ -22,5 +22,18 @@ class DonchianTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             run(rising(100))
 
+    def test_oos_accepts_prior_history_for_indicator_warmup(self):
+        train = rising(220)
+        test = rising(5)
+        result = run(test, warmup_candles=train)
+        self.assertEqual(result["candles"], 5)
+        self.assertIn("net_pnl_usd", result)
+
+    def test_channel_excludes_current_candle(self):
+        history = rising(201)
+        history[-1][4] = history[-2][4]  # Equal prior close is not a strict breakout.
+        active, stops = update_models(history, [False]*5, [0.0]*5)
+        self.assertFalse(any(active))
+
 if __name__=="__main__":
     unittest.main()
