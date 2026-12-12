@@ -32,13 +32,17 @@ def _signal(candles, i, family, threshold, lookback):
 def _simulate(candles, indices, family, threshold, lookback, horizon, fee, slippage):
     trades=[]; last_exit=-1
     allowed=set(int(x) for x in indices)
+    # Prefix count makes gap checks O(1), including the full indicator lookback and holding window.
+    gap_prefix=[0]
+    for j in range(len(candles)-1):
+        gap_prefix.append(gap_prefix[-1] + int(int(candles[j+1][0])-int(candles[j][0]) != 300_000))
     for i in indices:
         i=int(i)
         exit_i=i+horizon
         if i<50 or exit_i>=len(candles) or exit_i not in allowed or i+1 not in allowed or i<=last_exit:
             continue
         # Never calculate an indicator, entry, or exit across a missing 5m interval.
-        if any(int(candles[j+1][0])-int(candles[j][0]) != 300_000 for j in range(i-49,exit_i)):
+        if gap_prefix[exit_i]-gap_prefix[i-49] > 0:
             continue
         if not _signal(candles,i,family,threshold,lookback): continue
         entry=float(candles[i+1][1])*(1+slippage)
