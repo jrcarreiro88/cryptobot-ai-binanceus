@@ -27,7 +27,6 @@ class PineShortOnlyScalpingTests(unittest.TestCase):
             "high": [10.3] * 120,
             "low": [9.7] * 120,
         }
-        fake["ema_fast"][118] = 9.1
         return rows, fake
 
     def test_short_requires_all_bearish_pine_filters(self):
@@ -48,7 +47,6 @@ class PineShortOnlyScalpingTests(unittest.TestCase):
         rows, fake = self._bearish_fixture()
         fake["ema_fast"] = [9.0] * 119 + [9.4]
         fake["ema_slow"] = [9.2] * 120
-        fake["ema_fast"][118] = 9.1
         fake["ema_trend"] = [8.5] * 120
         fake["rsi"] = [60.0] * 120
         with patch("pine_scalping_strategy._indicators", return_value=fake):
@@ -91,12 +89,12 @@ class PineShortOnlyScalpingTests(unittest.TestCase):
             "reference_entry": 100.0,
             "stop": 95.0,
             "take_profit": 80.0,
-            "lowest_price": 88.0,
+            "lowest_price": 80.0,
             "trailing_active": True,
         }
-        updated = update_short_trailing(position, [2, 91, 93, 90, 92, 10])
+        updated = update_short_trailing(position, [2, 88, 91, 85, 89, 10])
         self.assertLessEqual(updated["stop"], 95.0)
-        self.assertAlmostEqual(updated["stop"], 95.0)
+        self.assertAlmostEqual(updated["stop"], 92.0)
 
 
 if __name__ == "__main__":
