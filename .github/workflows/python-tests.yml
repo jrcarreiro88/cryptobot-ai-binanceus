@@ -15,10 +15,14 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - run: python -m compileall -q .
       - run: python -m unittest discover -s tests -v
-      - name: Historical backtest with fees and slippage
-        run: python backtest_intraday.py --days 180 --fee 0.0002 --slippage-bps 5
+      - name: Historical backtest (180 days) with fees and slippage
+        run: python backtest_intraday.py --days 180 --fee 0.0002 --slippage-bps 5 --out backtest-results-180d
+      - name: Historical backtest (365 days) with fees and slippage
+        run: python backtest_intraday.py --days 365 --fee 0.0002 --slippage-bps 5 --out backtest-results-365d
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: intraday-backtest-results
-          path: backtest-results/
+          path: |
+            backtest-results-180d/
+            backtest-results-365d/
