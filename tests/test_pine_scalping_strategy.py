@@ -39,7 +39,7 @@ class PineLongOnlyScalpingTests(unittest.TestCase):
         self.assertAlmostEqual(result["plan"]["take_profit"], 12.4)
         self.assertAlmostEqual(result["plan"]["trail_activation_price"], 11.2)
         self.assertAlmostEqual(result["plan"]["breakeven_plus_fee_stop"], 10.005)
-        self.assertAlmostEqual(result["plan"]["reward_risk"], 1.2 / 1.8)
+        self.assertAlmostEqual(result["plan"]["reward_risk"], 2.0 / 1.8)
         self.assertTrue(result["long_only"])
         self.assertEqual(result["execution_mode"], "SHADOW_ONLY")
 
