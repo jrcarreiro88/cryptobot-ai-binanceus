@@ -3,9 +3,9 @@ name: BTC ML research and strategy lab
 on:
   workflow_dispatch:
   pull_request:
-    branches: ["fix/brain-minimum-candle-history"]
+    branches: ["fix/brain-minimum-candle-history", "feature/trained-ml-strategy-lab"]
   push:
-    branches: ["feature/trained-ml-strategy-lab"]
+    branches: ["feature/trained-ml-strategy-lab", "feature/comprehensive-chart-analysis-brain"]
 
 permissions:
   contents: read
