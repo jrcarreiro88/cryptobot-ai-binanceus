@@ -1,4 +1,4 @@
-"""Read-only implementation of the user's Binance.US short-only Pine strategy.
+"""Read-only Python mirror of the user's latest Pine Script strategy (LONG and SHORT).
 
 Signals are evaluated on completed 1-minute candles. This module is shadow-only:
 it does not submit orders. The user's supplied Pine strategy has both long and short entries.
