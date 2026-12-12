@@ -19,7 +19,7 @@ def _ema(values, period):
     return out
 
 def _features(candles, i):
-    rows=candles[:i+1]
+    rows=candles[max(0,i-35):i+1]
     closes=np.asarray([float(x[4]) for x in rows]); highs=np.asarray([float(x[2]) for x in rows]); lows=np.asarray([float(x[3]) for x in rows]); opens=np.asarray([float(x[1]) for x in rows]); volumes=np.asarray([float(x[5]) for x in rows])
     c=float(closes[-1])
     if c<=0 or np.any(closes[-36:]<=0): raise ValueError("Preço inválido nas features.")
