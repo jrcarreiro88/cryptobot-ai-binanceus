@@ -15,7 +15,12 @@ def fetch_closed_candles(days):
         cursor=next_cursor
         if len(batch)<1000: break
         time.sleep(0.08)
-    return [x for x in rows if x[0]+INTERVAL_MS<=end]
+    closed=[x for x in rows if x[0]+INTERVAL_MS<=end]
+    times=[x[0] for x in closed]
+    if len(times)<1000: raise RuntimeError("Menos de 1.000 candles fechados; dataset insuficiente.")
+    if any(b<=a for a,b in zip(times,times[1:])): raise RuntimeError("Candles duplicados ou fora de ordem.")
+    if any(b-a>INTERVAL_MS*1.5 for a,b in zip(times,times[1:])): raise RuntimeError("Lacuna superior a um intervalo de 5m; treinamento bloqueado.")
+    return closed
 
 def main():
     parser=argparse.ArgumentParser(); parser.add_argument("--days",type=int,default=365); parser.add_argument("--horizon",type=int,default=12); parser.add_argument("--fee",type=float,default=0.0002); parser.add_argument("--slippage-bps",type=float,default=5.0); parser.add_argument("--out",default="artifacts/btc_ml_brain.joblib"); args=parser.parse_args()
