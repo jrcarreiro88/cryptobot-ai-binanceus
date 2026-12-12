@@ -1,0 +1,26 @@
+import unittest
+from backtest_donchian_ensemble import update_models, run, LOOKBACKS
+
+def rising(n=260):
+    out=[]
+    for i in range(n):
+        p=100+i*1.0
+        out.append([i*86400000,p,p+2,p-2,p,1000])
+    return out
+
+class DonchianTests(unittest.TestCase):
+    def test_model_count_and_lookbacks(self):
+        self.assertEqual(len(LOOKBACKS),5)
+        active,stops=update_models(rising(220),[False]*5,[0.0]*5)
+        self.assertEqual(len(active),5)
+        self.assertEqual(len(stops),5)
+    def test_backtest_respects_capital_and_returns_metrics(self):
+        result=run(rising(260))
+        self.assertIn("net_pnl_usd",result)
+        self.assertLessEqual(result["ending_equity_usd"],1000)
+    def test_rejects_insufficient_history(self):
+        with self.assertRaises(ValueError):
+            run(rising(100))
+
+if __name__=="__main__":
+    unittest.main()
