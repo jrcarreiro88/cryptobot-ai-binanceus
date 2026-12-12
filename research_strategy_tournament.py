@@ -149,32 +149,38 @@ def indicators(data: list[list[float]]) -> dict[str, list[float]]:
         "rsi": rsi(close), "atr": atr(data), "mid": mid, "sd": sd,
         "upper": [mid[i] + 2 * sd[i] if not math.isnan(sd[i]) else math.nan for i in range(len(data))],
         "lower": [mid[i] - 2 * sd[i] if not math.isnan(sd[i]) else math.nan for i in range(len(data))],
+        "prior_high24": rolling_extreme(high, 24),
         "prior_high48": rolling_extreme(high, 48),
         "prior_high96": rolling_extreme(high, 96),
+        "prior_high192": rolling_extreme(high, 192),
         "prior_low20": rolling_extreme(low, 20),
         "vol_sma20": sma(vol, 20), "vwap": vwap,
     }
 
 
-def signal(name: str, i: int, z: dict[str, list[float]]) -> bool:
+def signal(name: str, i: int, z: dict[str, list[float]], variant: dict) -> bool:
     c, p = z["close"][i], z["close"][i - 1]
-    r, rp = z["rsi"][i], z["rsi"][i - 1]
+    r = z["rsi"][i]
     if any(math.isnan(z[k][i]) for k in ("atr", "ema50", "rsi")):
         return False
     if name == "trend_pullback":
-        return c > z["ema200"][i] and z["ema20"][i] > z["ema50"][i] and p <= z["ema20"][i - 1] and c > z["ema20"][i] and 45 <= r <= 68
+        long_ema = z["ema100" if variant["long_ema"] == 100 else "ema200"][i]
+        return c > long_ema and z["ema20"][i] > z["ema50"][i] and p <= z["ema20"][i - 1] and c > z["ema20"][i] and variant["rsi_min"] <= r <= variant["rsi_max"]
     if name == "momentum":
-        return c > z["prior_high48"][i] and c > z["ema100"][i] and r > 55
+        lookback = variant["lookback"]
+        return c > z[f"prior_high{lookback}"][i] and c > z["ema100"][i] and r > variant["rsi_min"]
     if name == "breakout":
-        return c > z["prior_high96"][i] and z["volume"][i] > 1.2 * z["vol_sma20"][i]
+        lookback = variant["lookback"]
+        return c > z[f"prior_high{lookback}"][i] and z["volume"][i] > variant["volume_mult"] * z["vol_sma20"][i]
     if name == "mean_reversion":
-        return c < z["lower"][i] and r < 30 and rp >= 0
+        lower = z["mid"][i] - variant["band_sigma"] * z["sd"][i]
+        return c < lower and r < variant["rsi_max"]
     if name == "vwap_reclaim":
-        return p <= z["vwap"][i - 1] and c > z["vwap"][i] and c > z["ema50"][i] and z["volume"][i] > z["vol_sma20"][i]
+        return p <= z["vwap"][i - 1] and c > z["vwap"][i] and c > z["ema50"][i] and z["volume"][i] > variant["volume_mult"] * z["vol_sma20"][i]
     raise ValueError(name)
 
 
-def simulate(name: str, data: list[list[float]], z: dict[str, list[float]], start: int, end: int, gap_after: list[int]) -> dict:
+def simulate(name: str, data: list[list[float]], z: dict[str, list[float]], start: int, end: int, gap_after: list[int], variant: dict, stop_atr: float, target_r: float) -> dict:
     trades = []
     pos = None
     gap_set = set(gap_after)
@@ -196,17 +202,17 @@ def simulate(name: str, data: list[list[float]], z: dict[str, list[float]], star
                                "notional_usd": round(pos["notional"], 4)})
                 pos = None
         if pos is None:
-            if i > blocked_until and signal(name, i, z):
+            if i > blocked_until and signal(name, i, z, variant):
                 # Signal is known only after candle i closes; enter at candle i+1 open.
                 j = i + 1
                 entry_raw = data[j][1]
-                stop_dist = 1.5 * z["atr"][i]
+                stop_dist = stop_atr * z["atr"][i]
                 if stop_dist > 0 and math.isfinite(stop_dist):
                     entry = entry_raw * (1 + SLIPPAGE)
                     qty_notional = min(MAX_NOTIONAL, MAX_RISK / (stop_dist / entry))
                     qty_notional = min(qty_notional, 20.0)
                     stop = entry - stop_dist
-                    target = entry + 2.25 * stop_dist
+                    target = entry + target_r * stop_dist
                     pos = {"entry_i": j, "entry": entry, "stop": stop, "target": target,
                            "notional": qty_notional, "risk": qty_notional * stop_dist / entry}
                     i = j
@@ -274,36 +280,81 @@ def main() -> None:
     data, gap_after, gap_report = fetch_klines(args.symbol, args.days)
     z = indicators(data)
     split = int(len(data) * 0.70)
-    names = ("trend_pullback", "momentum", "breakout", "mean_reversion", "vwap_reclaim")
+    variants = {
+        "trend_pullback": [
+            {"long_ema": 100, "rsi_min": 42, "rsi_max": 65},
+            {"long_ema": 100, "rsi_min": 48, "rsi_max": 70},
+            {"long_ema": 200, "rsi_min": 45, "rsi_max": 68},
+        ],
+        "momentum": [
+            {"lookback": 24, "rsi_min": 52},
+            {"lookback": 48, "rsi_min": 55},
+            {"lookback": 96, "rsi_min": 58},
+        ],
+        "breakout": [
+            {"lookback": 24, "volume_mult": 1.0},
+            {"lookback": 48, "volume_mult": 1.2},
+            {"lookback": 96, "volume_mult": 1.2},
+        ],
+        "mean_reversion": [
+            {"band_sigma": 1.5, "rsi_max": 35},
+            {"band_sigma": 2.0, "rsi_max": 30},
+            {"band_sigma": 2.5, "rsi_max": 25},
+        ],
+        "vwap_reclaim": [
+            {"volume_mult": 0.8},
+            {"volume_mult": 1.0},
+            {"volume_mult": 1.2},
+        ],
+    }
+    risk_profiles = ((1.25, 1.75), (1.5, 2.25), (2.0, 3.0))
     results = {}
-    for name in names:
-        results[name] = {
-            "train": simulate(name, data, z, 220, split, gap_after),
-            "out_of_sample": simulate(name, data, z, split, len(data), gap_after),
-        }
-        # Detailed trade lists remain available in the JSON artifact.
+    for family, family_variants in variants.items():
+        for vi, variant in enumerate(family_variants, 1):
+            for stop_mult, target_r in risk_profiles:
+                key = f"{family}_v{vi}_stop{stop_mult}_target{target_r}"
+                results[key] = {
+                    "family": family, "variant": variant,
+                    "risk_profile": {"stop_atr": stop_mult, "target_r": target_r},
+                    "train": simulate(family, data, z, 220, split, gap_after, variant, stop_mult, target_r),
+                    "out_of_sample": simulate(family, data, z, split, len(data), gap_after, variant, stop_mult, target_r),
+                }
+    eligible = []
+    for key, value in results.items():
+        train = value["train"]
+        if train["trades"] >= 100 and train["net_pnl_usd"] > 0 and isinstance(train["profit_factor"], (int, float)) and train["profit_factor"] > 1:
+            eligible.append((key, train["profit_factor"], train["net_pnl_usd"]))
+    eligible.sort(key=lambda x: (x[1], x[2]), reverse=True)
     report = {
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "symbol": args.symbol, "venue": "Binance.US", "interval": "15m",
-        "candles": len(data),
-        "data_gaps": gap_report,
+        "candles": len(data), "data_gaps": gap_report,
         "first_candle_utc": datetime.fromtimestamp(data[0][0] / 1000, timezone.utc).isoformat(),
         "last_candle_utc": datetime.fromtimestamp(data[-1][0] / 1000, timezone.utc).isoformat(),
         "split": {"train_pct": 70, "out_of_sample_pct": 30, "split_candle_utc": datetime.fromtimestamp(data[split][0] / 1000, timezone.utc).isoformat()},
         "assumptions": {"fee_per_side": FEE, "slippage_per_side": SLIPPAGE,
                         "max_order_usd": MAX_NOTIONAL, "max_risk_per_trade_usd": MAX_RISK,
-                        "max_exposure_usd": 20, "stop_atr": 1.5, "target_r": 2.25,
+                        "max_exposure_usd": 20, "risk_profiles": risk_profiles,
                         "max_holding_bars": 64, "same_bar_stop_target": "stop first",
                         "signal": "completed candle; enter next candle open",
                         "data_note": "BTCUSDT is a USDT-quoted proxy, not BTC/USD; no cross-symbol blending. Missing-candle boundaries force exit and suppress new signals for 200 bars."},
+        "train_selected_candidates": [{"candidate": x[0], "train_profit_factor": x[1], "train_net_pnl_usd": x[2]} for x in eligible[:10]],
         "results": results,
-        "interpretation": "Research screen only. OOS is a single holdout, not proof of future edge. Fewer than 100 OOS trades is insufficient for the requested 100-trade confidence screen. No live orders or production changes.",
+        "interpretation": "Parameter screen selects only on training data. OOS is held out and must independently pass; fewer than 100 OOS trades is insufficient for the requested evidence threshold. Research only; no live orders or production changes.",
     }
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "strategy_tournament.json").write_text(json.dumps(report, indent=2))
-    compact = {k: {s: {m: v[m] for m in ("trades", "win_rate_pct", "net_pnl_usd", "profit_factor", "max_drawdown_usd", "avg_trade_usd")} for s, v in val.items()} for k, val in results.items()}
-    print(json.dumps({"summary": compact, "metadata": {k: report[k] for k in ("symbol", "candles", "first_candle_utc", "last_candle_utc", "split")}}, indent=2))
+    compact = {k: {s: {m: v[s][m] for m in ("trades", "win_rate_pct", "net_pnl_usd", "profit_factor", "max_drawdown_usd", "avg_trade_usd")} for s in ("train", "out_of_sample")} for k, v in results.items()}
+    best_oos = sorted(
+        [{"candidate": k, "profit_factor": v["out_of_sample"]["profit_factor"],
+          "net_pnl_usd": v["out_of_sample"]["net_pnl_usd"], "trades": v["out_of_sample"]["trades"]}
+         for k, v in results.items()],
+        key=lambda x: (x["profit_factor"] if isinstance(x["profit_factor"], (int, float)) else -1, x["net_pnl_usd"]), reverse=True)[:10]
+    print(json.dumps({"top_train_candidates": report["train_selected_candidates"],
+                      "best_oos_by_profit_factor": best_oos,
+                      "summary": compact,
+                      "metadata": {k: report[k] for k in ("symbol", "candles", "first_candle_utc", "last_candle_utc", "split", "data_gaps")}}, indent=2))
 
 
 if __name__ == "__main__":
