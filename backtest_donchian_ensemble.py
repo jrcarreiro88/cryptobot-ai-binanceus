@@ -179,6 +179,41 @@ def buy_hold(candles: list[list[float]], fee: float, slippage: float,
     sell = candles[-1][4]*(1-slippage)
     return qty*sell*(1-fee)-capital
 
+def contiguous_blocks(candles: list[list[float]]) -> list[list[list[float]]]:
+    """Split history at missing daily candles; never carry a strategy state across a gap."""
+    if not candles:
+        return []
+    blocks, current = [], [candles[0]]
+    for bar in candles[1:]:
+        if bar[0] - current[-1][0] > int(1.5 * DAY_MS):
+            blocks.append(current)
+            current = [bar]
+        else:
+            current.append(bar)
+    blocks.append(current)
+    return blocks
+
+def coverage_summary(candles: list[list[float]]) -> dict[str, Any]:
+    gaps = []
+    for prev, cur in zip(candles, candles[1:]):
+        missing = round((cur[0] - prev[0]) / DAY_MS) - 1
+        if missing > 0:
+            gaps.append({
+                "after": datetime.fromtimestamp(prev[0]/1000, timezone.utc).date().isoformat(),
+                "before": datetime.fromtimestamp(cur[0]/1000, timezone.utc).date().isoformat(),
+                "missing_daily_candles": missing
+            })
+    blocks = contiguous_blocks(candles)
+    return {
+        "first_candle": datetime.fromtimestamp(candles[0][0]/1000, timezone.utc).date().isoformat(),
+        "last_candle": datetime.fromtimestamp(candles[-1][0]/1000, timezone.utc).date().isoformat(),
+        "total_candles": len(candles),
+        "contiguous_blocks": [{"candles":len(b),
+            "start":datetime.fromtimestamp(b[0][0]/1000,timezone.utc).date().isoformat(),
+            "end":datetime.fromtimestamp(b[-1][0]/1000,timezone.utc).date().isoformat()} for b in blocks],
+        "gaps": gaps
+    }
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--days",type=int,default=3650)
@@ -191,36 +226,47 @@ def main():
     result=run(candles,a.fee,cost_slippage)
     result["buy_and_hold_net_pnl_usd"]=buy_hold(candles,a.fee,cost_slippage)
 
-    # Chronological 70/30 holdout. The training segment only initializes
-    # indicator state; the OOS account starts fresh at the first test candle.
-    split=int(len(candles)*0.70)
-    train, test=candles[:split], candles[split:]
+    # Never carry model state across missing market-data days.
+    blocks=contiguous_blocks(candles)
+    latest_block=blocks[-1]
+    if len(latest_block) < max(LOOKBACKS)+10:
+        raise ValueError("Latest contiguous BTCUSD history is too short for a meaningful OOS split")
+    split=int(len(latest_block)*0.70)
+    train, test=latest_block[:split], latest_block[split:]
+    if len(train) <= max(LOOKBACKS) or len(test) < 2:
+        raise ValueError("Insufficient latest contiguous history for chronological OOS")
     oos=run(test,a.fee,cost_slippage,warmup_candles=train)
     oos["buy_and_hold_net_pnl_usd"]=buy_hold(test,a.fee,cost_slippage)
     oos["training_candles_for_state"]=len(train)
+    oos["evaluation_start"]=datetime.fromtimestamp(test[0][0]/1000,timezone.utc).date().isoformat()
+    oos["evaluation_end"]=datetime.fromtimestamp(test[-1][0]/1000,timezone.utc).date().isoformat()
 
-    # Sequential annual regime windows, each warmed only with earlier data.
+    # Walk-forward windows inside each contiguous block only; reset after data gaps.
     annual=[]
-    cursor=max(LOOKBACKS)+1
-    while cursor < len(candles):
-        end=min(cursor+365,len(candles))
-        prior=candles[:cursor]
-        segment=candles[cursor:end]
-        if len(segment) >= 2:
-            yr=run(segment,a.fee,cost_slippage,warmup_candles=prior)
-            yr["buy_and_hold_net_pnl_usd"]=buy_hold(segment,a.fee,cost_slippage)
-            yr["evaluation_start"]=datetime.fromtimestamp(segment[0][0]/1000,timezone.utc).date().isoformat()
-            yr["evaluation_end"]=datetime.fromtimestamp(segment[-1][0]/1000,timezone.utc).date().isoformat()
-            annual.append(yr)
-        cursor=end
+    for block_id, block in enumerate(blocks, start=1):
+        cursor=max(LOOKBACKS)+1
+        while cursor < len(block):
+            end=min(cursor+365,len(block))
+            prior=block[:cursor]
+            segment=block[cursor:end]
+            if len(segment) >= 2:
+                yr=run(segment,a.fee,cost_slippage,warmup_candles=prior)
+                yr["buy_and_hold_net_pnl_usd"]=buy_hold(segment,a.fee,cost_slippage)
+                yr["block_id"]=block_id
+                yr["evaluation_start"]=datetime.fromtimestamp(segment[0][0]/1000,timezone.utc).date().isoformat()
+                yr["evaluation_end"]=datetime.fromtimestamp(segment[-1][0]/1000,timezone.utc).date().isoformat()
+                annual.append(yr)
+            cursor=end
+    coverage=coverage_summary(candles)
 
     out=Path(a.out); out.mkdir(parents=True,exist_ok=True)
     def save_summary(name, data):
         summary={k:v for k,v in data.items() if k not in ("fill_log","round_trip_pnl")}
         (out/name).write_text(json.dumps(summary,indent=2,allow_nan=True))
     save_summary("full_history.json",result)
-    save_summary("out_of_sample_70_30.json",oos)
-    (out/"annual_walk_forward.json").write_text(json.dumps([
+    save_summary("out_of_sample_latest_contiguous_70_30.json",oos)
+    (out/"data_coverage.json").write_text(json.dumps(coverage,indent=2))
+    (out/"walk_forward_contiguous_blocks.json").write_text(json.dumps([
         {k:v for k,v in item.items() if k not in ("fill_log","round_trip_pnl")}
         for item in annual],indent=2,allow_nan=True))
     (out/"full_round_trips.json").write_text(json.dumps(result["round_trip_pnl"],indent=2))
@@ -228,9 +274,10 @@ def main():
         rows=result["fill_log"]
         if rows:
             w=csv.DictWriter(f,fieldnames=rows[0].keys()); w.writeheader(); w.writerows(rows)
-    report={"full_history":{k:v for k,v in result.items() if k not in ("fill_log","round_trip_pnl")},
-            "out_of_sample_70_30":{k:v for k,v in oos.items() if k not in ("fill_log","round_trip_pnl")},
-            "annual_walk_forward":[{k:v for k,v in item.items() if k not in ("fill_log","round_trip_pnl")} for item in annual]}
+    report={"data_coverage":coverage,
+            "full_history":{k:v for k,v in result.items() if k not in ("fill_log","round_trip_pnl")},
+            "out_of_sample_latest_contiguous_70_30":{k:v for k,v in oos.items() if k not in ("fill_log","round_trip_pnl")},
+            "walk_forward_contiguous_blocks":[{k:v for k,v in item.items() if k not in ("fill_log","round_trip_pnl")} for item in annual]}
     print(json.dumps(report,indent=2,allow_nan=True))
     if result["completed_round_trips"] < 100:
         print("NOTE: fewer than 100 completed round trips; this daily strategy does not generate 100 completed trades in this sample. No trades were fabricated.")
