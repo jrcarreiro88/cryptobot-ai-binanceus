@@ -50,7 +50,7 @@ def _simulate(candles, indices, family, threshold, lookback, horizon, fee, slipp
         equity+=value; peak=max(peak,equity); max_dd=max(max_dd,peak-equity)
         if value>0: gains+=value
         elif value<0: losses+=abs(value)
-    return {"trades":len(trades),"net_return":float(sum(trades)),"win_rate":sum(x>0 for x in trades)/len(trades),"profit_factor":gains/losses if losses else (math.inf if gains else 0.0),"max_drawdown":max_dd}
+    return {"trades":len(trades),"net_return":float(sum(trades)),"win_rate":sum(x>0 for x in trades)/len(trades),"profit_factor":gains/losses if losses else (999.0 if gains else 0.0),"max_drawdown":max_dd}
 
 
 def run_strategy_lab(candles: list[list[Any]], *, fee_per_side: float=0.0002,
