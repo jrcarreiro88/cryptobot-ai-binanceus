@@ -85,21 +85,21 @@ h1{font-size:25px;margin:0}.sub,.muted{color:var(--muted)}.status{display:flex;a
   <div class="small" id="brain_reason">Aguardando 201 candles horários fechados.</div>
   <div class="small">Este painel não envia ordens e não exibe saldos, posições ou histórico privado da conta.</div>
 </div>
-<div class="section"><h2>Pine Script · Scalping 1 minuto · Long & Short</h2><span class="pill" id="pine_signal">Aguardando candles</span></div>
+<div class="section"><h2>Pine Script · Scalping Spot 1 minuto · Somente compra</h2><span class="pill" id="pine_signal">Aguardando candles</span></div>
 <div class="card">
   <div class="pos">
     <div><div class="k">EMA 9</div><div class="v" id="pine_ema_fast">—</div></div>
     <div><div class="k">EMA 21</div><div class="v" id="pine_ema_slow">—</div></div>
-    <div><div class="k">EMA 100</div><div class="v" id="pine_ema_trend">—</div></div>
+    <div><div class="k">ATR 14</div><div class="v" id="pine_atr">—</div></div>
     <div><div class="k">RSI 14</div><div class="v" id="pine_rsi">—</div></div>
-    <div><div class="k">ADX 14</div><div class="v" id="pine_adx">—</div></div>
-    <div><div class="k">Volume / média</div><div class="v" id="pine_volume_ratio">—</div></div>
-    <div><div class="k">Stop Loss inicial</div><div class="v" id="pine_stop">—</div></div>
-    <div><div class="k">Take Profit</div><div class="v" id="pine_target">—</div></div>
-    <div><div class="k">Ativação trailing</div><div class="v" id="pine_trail">—</div></div>
+    <div><div class="k">Volume / SMA20</div><div class="v" id="pine_volume_ratio">—</div></div>
+    <div><div class="k">Stop Loss · 0,5 ATR</div><div class="v" id="pine_stop">—</div></div>
+    <div><div class="k">Take Profit · 1,0 ATR</div><div class="v" id="pine_target">—</div></div>
+    <div><div class="k">Ativação trailing · 50% do alvo</div><div class="v" id="pine_trail">—</div></div>
+        <div><div class="k">Distância trailing · 0,25 ATR</div><div class="v" id="pine_trail_distance">—</div></div>
   </div>
-  <div class="small" id="pine_reason">Aguardando 120 candles de 1 minuto fechados.</div>
-  <div class="small">Modo SHADOW: os sinais são registrados para avaliação, sem enviar ordens reais. Apenas compras Spot; nenhum short.</div>
+  <div class="small" id="pine_reason">Aguardando 20 candles de 1 minuto fechados.</div>
+  <div class="small">EMA 9/21, RSI 50–70, volume acima de SMA20 × 1,2; SL 0,5 ATR, TP 1,0 ATR, trailing após 50% do alvo com distância de 0,25 ATR. Modo SHADOW: não envia ordens reais.</div>
 </div>
 <div class="section"><h2>Estratégia anterior recuperada · Fair Pricing · 1 minuto</h2><span class="pill" id="fair_signal">Aguardando candles</span></div>
 <div class="card">
@@ -157,18 +157,18 @@ async function load(){
   const pine=d.pine_scalping_candidate||{};
   const pineSignal=pine.signal||"Aguardando candles";
   set("pine_signal",pineSignal);
-  $("pine_signal").className="pill "+(pineSignal==="BUY"?"green":pineSignal==="SHORT"?"red":"amber");
+  $("pine_signal").className="pill "+(pineSignal==="BUY"?"green":"amber");
   set("pine_ema_fast",pine.ema_fast==null?"—":Number(pine.ema_fast).toFixed(2));
   set("pine_ema_slow",pine.ema_slow==null?"—":Number(pine.ema_slow).toFixed(2));
-  set("pine_ema_trend",pine.ema_trend==null?"—":Number(pine.ema_trend).toFixed(2));
+  set("pine_atr",pine.atr==null?"—":money(pine.atr));
   set("pine_rsi",pine.rsi==null?"—":Number(pine.rsi).toFixed(2));
-  set("pine_adx",pine.adx==null?"—":Number(pine.adx).toFixed(2));
   set("pine_volume_ratio",pine.volume_ratio==null?"—":Number(pine.volume_ratio).toFixed(2)+"x");
   const plan=pine.plan||{};
   set("pine_stop",plan.initial_stop==null?"—":money(plan.initial_stop));
   set("pine_target",plan.take_profit==null?"—":money(plan.take_profit));
   set("pine_trail",plan.trail_activation_price==null?"—":money(plan.trail_activation_price));
-  set("pine_reason",pine.reason||"Aguardando 120 candles de 1 minuto fechados.");
+     set("pine_trail_distance",plan.trail_distance==null?"—":money(plan.trail_distance));
+  set("pine_reason",pine.reason||"Aguardando 20 candles de 1 minuto fechados.");
 
   const fair=d.fair_pricing_candidate||{};
   const fairSignal=fair.signal||"Aguardando candles";
