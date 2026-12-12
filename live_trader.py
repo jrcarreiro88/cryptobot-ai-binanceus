@@ -26,6 +26,7 @@ from dashboard import start_dashboard
 from neo_wilder_strategy import analyze
 from btc_brain_strategy import analyze as analyze_btc_brain
 from pine_scalping_strategy import analyze as analyze_pine_scalping
+from fair_pricing_strategy import analyze as analyze_fair_pricing
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper(),
                     format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -1035,8 +1036,9 @@ def validate_account_trading_permission(account: dict[str, Any]) -> None:
 
 def fetch_closed_candles(api: BinanceUS) -> dict[str, list[list[Any]]]:
     limits = {
-        # Request 121 so dropping the still-open candle leaves 120 closed 1m bars.
-        "1m": 121, "5m": 300, "15m": 120, "1h": 500,
+        # Request 800 so dropping the open candle leaves 799 closed 1m bars.
+        # Fair Pricing needs at least 722 closed 1m candles (12h lookback).
+        "1m": 800, "5m": 300, "15m": 120, "1h": 500,
         "4h": 100, "1d": 100, "1w": 52,
     }
     return {interval: api.klines(interval, limit)[:-1] for interval, limit in limits.items()}
@@ -1173,6 +1175,24 @@ def main() -> None:
                             log.info(
                                 "PINE_SCALPING_SHADOW | interval=1m | signal=%s | ready=%s | reason=%s",
                                 scalp.get("signal"), scalp.get("ready"), scalp.get("reason"),
+                            )
+                    # Restore the previous Fair Pricing 1m strategy as a separate
+                    # shadow candidate so its entries can be compared with the Pine 1m rules.
+                    # This is analysis-only: it is not connected to maybe_enter or order APIs.
+                    if closed1m:
+                        fair_bar = int(closed1m[-1][0])
+                        if fair_bar > int(state.get("last_fair_pricing_bar", 0)):
+                            fair = analyze_fair_pricing(closed1m, candle_data.get("5m", []))
+                            fair["execution_mode"] = "SHADOW_ONLY"
+                            fair["decision_interval"] = "1m"
+                            fair["short_execution_supported"] = False
+                            state["fair_pricing_candidate"] = fair
+                            state["last_fair_pricing_bar"] = fair_bar
+                            add_event(con, "FAIR_PRICING_CANDIDATE", fair)
+                            save_state(con, state)
+                            log.info(
+                                "FAIR_PRICING_SHADOW | interval=1m | signal=%s | setup=%s | reason=%s",
+                                fair.get("signal"), fair.get("setup_type"), fair.get("reason"),
                             )
                     closed1h = candle_data.get("1h", [])
                     if closed1h:
