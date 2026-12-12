@@ -25,6 +25,7 @@ from ai_trade_gate import OpenAICompatibleTradeGate
 from dashboard import start_dashboard
 from neo_wilder_strategy import analyze
 from btc_brain_strategy import analyze as analyze_btc_brain
+from pine_scalping_strategy import analyze as analyze_pine_scalping
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper(),
                     format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -1154,6 +1155,22 @@ def main() -> None:
                 )
                 if can_analyze:
                     candle_data = fetch_closed_candles(api)
+                    # Evaluate the user's 1m Pine strategy in shadow mode only.
+                    # It is deliberately not connected to maybe_enter or order APIs.
+                    closed1m = candle_data.get("1m", [])
+                    if closed1m:
+                        scalp_bar = int(closed1m[-1][0])
+                        if scalp_bar > int(state.get("last_pine_scalping_bar", 0)):
+                            scalp = analyze_pine_scalping(closed1m)
+                            scalp["spot_short_supported"] = False
+                            state["pine_scalping_candidate"] = scalp
+                            state["last_pine_scalping_bar"] = scalp_bar
+                            add_event(con, "PINE_SCALPING_CANDIDATE", scalp)
+                            save_state(con, state)
+                            log.info(
+                                "PINE_SCALPING_SHADOW | interval=1m | signal=%s | ready=%s | reason=%s",
+                                scalp.get("signal"), scalp.get("ready"), scalp.get("reason"),
+                            )
                     closed1h = candle_data.get("1h", [])
                     if closed1h:
                         brain_bar = int(closed1h[-1][0])
