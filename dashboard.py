@@ -85,6 +85,22 @@ h1{font-size:25px;margin:0}.sub,.muted{color:var(--muted)}.status{display:flex;a
   <div class="small" id="brain_reason">Aguardando 201 candles horários fechados.</div>
   <div class="small">Este painel não envia ordens e não exibe saldos, posições ou histórico privado da conta.</div>
 </div>
+<div class="section"><h2>Pine Script · Scalping 1 minuto · Long Only</h2><span class="pill" id="pine_signal">Aguardando candles</span></div>
+<div class="card">
+  <div class="pos">
+    <div><div class="k">EMA 9</div><div class="v" id="pine_ema_fast">—</div></div>
+    <div><div class="k">EMA 21</div><div class="v" id="pine_ema_slow">—</div></div>
+    <div><div class="k">EMA 100</div><div class="v" id="pine_ema_trend">—</div></div>
+    <div><div class="k">RSI 14</div><div class="v" id="pine_rsi">—</div></div>
+    <div><div class="k">ADX 14</div><div class="v" id="pine_adx">—</div></div>
+    <div><div class="k">Volume / média</div><div class="v" id="pine_volume_ratio">—</div></div>
+    <div><div class="k">Stop Loss inicial</div><div class="v" id="pine_stop">—</div></div>
+    <div><div class="k">Take Profit</div><div class="v" id="pine_target">—</div></div>
+    <div><div class="k">Ativação trailing</div><div class="v" id="pine_trail">—</div></div>
+  </div>
+  <div class="small" id="pine_reason">Aguardando 120 candles de 1 minuto fechados.</div>
+  <div class="small">Modo SHADOW: os sinais são registrados para avaliação, sem enviar ordens reais. Apenas compras Spot; nenhum short.</div>
+</div>
 <div class="small" style="text-align:center;margin-top:20px">Atualização automática · 5 segundos</div>
 </main>
 <script>
@@ -124,6 +140,22 @@ async function load(){
   set("brain_volume_ratio",brain.volume_ratio==null?"—":Number(brain.volume_ratio).toFixed(2)+"x");
   set("brain_close",brain.close==null?"—":money(brain.close));
   set("brain_reason",brain.reason||"Aguardando candles horários fechados da Binance.US.");
+
+  const pine=d.pine_scalping_candidate||{};
+  const pineSignal=pine.signal||"Aguardando candles";
+  set("pine_signal",pineSignal);
+  $("pine_signal").className="pill "+(pineSignal==="BUY"?"green":"amber");
+  set("pine_ema_fast",pine.ema_fast==null?"—":Number(pine.ema_fast).toFixed(2));
+  set("pine_ema_slow",pine.ema_slow==null?"—":Number(pine.ema_slow).toFixed(2));
+  set("pine_ema_trend",pine.ema_trend==null?"—":Number(pine.ema_trend).toFixed(2));
+  set("pine_rsi",pine.rsi==null?"—":Number(pine.rsi).toFixed(2));
+  set("pine_adx",pine.adx==null?"—":Number(pine.adx).toFixed(2));
+  set("pine_volume_ratio",pine.volume_ratio==null?"—":Number(pine.volume_ratio).toFixed(2)+"x");
+  const plan=pine.plan||{};
+  set("pine_stop",plan.initial_stop==null?"—":money(plan.initial_stop));
+  set("pine_target",plan.take_profit==null?"—":money(plan.take_profit));
+  set("pine_trail",plan.trail_activation_price==null?"—":money(plan.trail_activation_price));
+  set("pine_reason",pine.reason||"Aguardando 120 candles de 1 minuto fechados.");
  }catch(e){set("connection","Sem conexão");set("updated",e.message)}
 }
 load();
@@ -183,6 +215,7 @@ def dashboard_snapshot(con, exchange=None, live_mode=False):
         "Nenhum saldo, posição ou histórico financeiro é exibido",
         "O painel não envia ordens",
         "BTC Brain AI: análise horária; execução separada",
+        "Pine 1m Scalping Long Only: observação shadow; não envia ordens",
     ]
     if live_mode:
         safety.append("Serviço conectado ao modo REAL da Binance.US")
@@ -206,6 +239,7 @@ def dashboard_snapshot(con, exchange=None, live_mode=False):
         "confluence_score": state.get("confluence_score"),
         "required_confluences": state.get("required_confluences"),
         "btc_brain": state.get("btc_brain"),
+        "pine_scalping_candidate": state.get("pine_scalping_candidate"),
         "price": price,
         "safety": safety,
     }
