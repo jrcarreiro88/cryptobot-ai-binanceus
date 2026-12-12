@@ -16,7 +16,7 @@ class StrategyBrainTests(unittest.TestCase):
         self.assertEqual(result["decision"], "HOLD")
 
     def test_aligned_uptrend_is_buy_candidate(self):
-        up = candles([100 + i * .2 for i in range(90)])
+        up = candles([100 + i * .2 + 1.1 * __import__('math').sin(i * __import__('math').pi / 4) for i in range(90)])
         result = analyze_strategy_brain(up, up, up)
         self.assertEqual(result["decision"], "BUY")
         self.assertFalse(result["confidence_is_calibrated"])
