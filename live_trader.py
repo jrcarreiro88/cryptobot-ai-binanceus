@@ -1166,6 +1166,8 @@ def main() -> None:
                             scalp["spot_short_supported"] = False
                             state["pine_scalping_candidate"] = scalp
                             state["last_pine_scalping_bar"] = scalp_bar
+                            state["last_signal"] = scalp.get("signal", "HOLD")
+                            state["strategy_reason"] = scalp.get("reason", "")
                             add_event(con, "PINE_SCALPING_CANDIDATE", scalp)
                             save_state(con, state)
                             log.info(
@@ -1204,9 +1206,11 @@ def main() -> None:
                             analysis.get("diagnostics", {}), separators=(",", ":"), default=str
                         ))
                         bar = int(closed5[-1][0])
-                        state["last_signal"] = analysis.get("signal", "HOLD")
+                        # Keep the former multi-timeframe diagnostics for comparison only.
+                        # They no longer provide live entries after switching the selected strategy.
+                        state["legacy_signal"] = analysis.get("signal", "HOLD")
                         state["strategy_diagnostics"] = analysis.get("diagnostics", {})
-                        state["strategy_reason"] = analysis.get("reason", "")
+                        state["legacy_strategy_reason"] = analysis.get("reason", "")
                         state["confluence_score"] = analysis.get("confluence_score")
                         state["required_confluences"] = analysis.get("required_confluences")
                         if not AI_TRADE_GATE_ENABLED and analysis.get("signal") != "BUY":
@@ -1235,10 +1239,13 @@ def main() -> None:
                                  analysis.get("signal"), analysis.get("entry_price", closed5[-1][4]),
                                  analysis.get("reason"), analysis.get("confluence_score"),
                                  analysis.get("trading_date"))
-                        if AI_TRADE_GATE_ENABLED:
-                            maybe_ai_trade(api, con, state, rules, analysis, candle_data, bar, ai_gate)
-                        else:
-                            maybe_enter(api, con, state, rules, analysis, bar)
+                        # Live order entry is intentionally disconnected while the selected
+                        # Pine long-only scalp strategy is being forward-validated in shadow mode.
+                        # Existing open positions are still reconciled and protected above.
+                        log.info(
+                            "LEGACY_STRATEGY_NO_ENTRY | legacy_signal=%s | reason=selected Pine 1m strategy is shadow-only",
+                            analysis.get("signal"),
+                        )
                 state = load_state(con)
                 state["last_cycle_at"] = utc_now().isoformat()
                 save_state(con, state)
