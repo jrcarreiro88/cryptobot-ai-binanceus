@@ -4,7 +4,6 @@ Consumes completed candles only. All price levels derived from OHLCV are
 estimates; this module does not infer order-book liquidity or authorize trades.
 """
 from __future__ import annotations
-from collections import defaultdict
 from math import isfinite
 from typing import Any
 
@@ -154,9 +153,19 @@ def _frame(candles: list[list[Any]]) -> dict[str,Any]:
     patterns=_patterns(c)
     fib={}
     if highs and lows:
-        hi=highs[-1][1]; lo=lows[-1][1]
-        if hi>lo:
-            fib={str(k):hi-(hi-lo)*k for k in (.236,.382,.5,.618,.786)}
+        last_high=highs[-1]; last_low=lows[-1]
+        if last_high[0] > last_low[0]:
+            prior_lows=[x for x in lows if x[0] < last_high[0]]
+            if prior_lows:
+                swing_low=prior_lows[-1][1]; swing_high=last_high[1]
+                if swing_high>swing_low:
+                    fib={"direction":"UP","levels":{str(k):swing_high-(swing_high-swing_low)*k for k in (.236,.382,.5,.618,.786)}}
+        else:
+            prior_highs=[x for x in highs if x[0] < last_low[0]]
+            if prior_highs:
+                swing_high=prior_highs[-1][1]; swing_low=last_low[1]
+                if swing_high>swing_low:
+                    fib={"direction":"DOWN","levels":{str(k):swing_low+(swing_high-swing_low)*k for k in (.236,.382,.5,.618,.786)}}
     return {"candles":len(c),"close":price,"trend":trend,"market_structure":structure,
             "ema":{"20":e20,"50":e50,"200":e200},"rsi14":rsi,"macd":macd,
             "bollinger20":{"middle":mean,"upper":mean+2*sd,"lower":mean-2*sd},
@@ -174,7 +183,8 @@ def analyze_chart(candles_by_timeframe: dict[str,list[list[Any]]]) -> dict[str,A
     frames={name:_frame(rows) for name,rows in candles_by_timeframe.items()}
     bullish=sum(x["trend"]=="BULLISH" for x in frames.values())
     bearish=sum(x["trend"]=="BEARISH" for x in frames.values())
-    latest=next(reversed(frames.values()))
+    # Use 5m as the tactical trigger timeframe when available; otherwise preserve input order.
+    latest=frames["5m"] if "5m" in frames else next(reversed(frames.values()))
     patterns=latest["patterns"]
     bull_patterns=[k for k,v in patterns.items() if v=="bullish"]
     bear_patterns=[k for k,v in patterns.items() if v=="bearish"]
