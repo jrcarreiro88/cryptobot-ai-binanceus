@@ -40,9 +40,10 @@ def build_dataset(candles, horizon=12, fee_per_side=0.0002, slippage_per_side=0.
     if min(fee_per_side,slippage_per_side,edge_buffer)<0: raise ValueError("Custos não podem ser negativos.")
     x=[]; y=[]; timestamps=[]
     for i in range(36,len(candles)-horizon):
-        current=float(candles[i][4]); future=float(candles[i+horizon][4])
-        if current<=0 or future<=0: continue
-        x.append(_features(candles,i)); y.append(int(future/current-1.0>hurdle)); timestamps.append(int(candles[i][0]))
+        entry=float(candles[i+1][1]); future=float(candles[i+horizon][4])
+        if entry<=0 or future<=0: continue
+        net_return=(future*(1-fee_per_side)*(1-slippage_per_side))/(entry*(1+fee_per_side)*(1+slippage_per_side))-1.0
+        x.append(_features(candles,i)); y.append(int(net_return>edge_buffer)); timestamps.append(int(candles[i][0]))
     if not x: raise ValueError("Nenhuma amostra válida foi criada.")
     return np.asarray(x,dtype=float),np.asarray(y,dtype=int),np.asarray(timestamps,dtype=np.int64)
 
