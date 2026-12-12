@@ -8,6 +8,9 @@ from datetime import datetime, timezone
 from math import sqrt
 from typing import Any
 
+from adaptive_market_intelligence import classify_market_regime, allow_long_entry
+from strategy_brain import analyze_strategy_brain
+
 SWING_SIZE = 3
 PROFILE_BINS = 48
 MIN_REWARD_RISK = 1.5
@@ -130,12 +133,18 @@ def analyze(closed_5m: list[list[Any]], closed_15m: list[list[Any]],
         "vwap": {"status":"UNAVAILABLE","confirmed":False},
         "order_block": {"status":"UNAVAILABLE","confirmed":False,"method":"last bearish candle before BOS estimate"},
         "bullish_reversal_5m": {"status":"UNAVAILABLE","confirmed":False},
+        "adaptive_market_regime": {"status":"UNAVAILABLE","confirmed":False},
     }
     base={"trading_date":trading_day,"diagnostics":diag,"confluences":{},
           "poc_method":"OHLCV typical-price histogram estimate; not trade-at-price data",
           "order_block_method":"Candle-based demand-zone estimate; not institutional order flow"}
     if len(closed_5m)<30 or len(closed_15m)<40 or len(closed_1d)<51:
         return _hold("Aguardando histórico suficiente de 5m, 15m e diário.",**base)
+
+    # The strategy brain evaluates candle patterns and trend/momentum across 5m/15m/1d.
+    brain = analyze_strategy_brain(closed_5m, closed_15m, closed_1d)
+    diag["strategy_brain"] = {"status": brain.get("decision", "HOLD"), "confirmed": brain.get("decision") == "BUY"}
+    base["strategy_brain"] = brain
 
     daily_closes=[float(c[4]) for c in closed_1d]
     sma50=_sma(daily_closes,50)
@@ -148,6 +157,20 @@ def analyze(closed_5m: list[list[Any]], closed_15m: list[list[Any]],
                          "role":"risk_regime_not_absolute_veto"}
     if enforce_daily_bias and bias!="LONG":
         return _hold("Filtro diário legado solicitado; viés não comprador.",daily_bias=bias,daily_sma50=sma50,**base)
+
+    # Adaptive regime intelligence is a conservative gate, not a standalone predictor.
+    regime = classify_market_regime(closed_5m)
+    diag["adaptive_market_regime"] = {
+        "status": regime.get("regime", "UNAVAILABLE"),
+        "confirmed": regime.get("regime") == "UPTREND",
+        **regime,
+    }
+    if regime.get("regime") == "UNAVAILABLE":
+        return _hold(regime.get("reason", "Regime indisponível."), daily_bias=bias,
+                     daily_sma50=sma50, market_regime=regime, **base)
+    if regime.get("regime") in ("VOLATILE", "RANGE", "DOWNTREND"):
+        return _hold(regime.get("reason", "Regime não permite compra."), daily_bias=bias,
+                     daily_sma50=sma50, market_regime=regime, **base)
 
     highs,lows=confirmed_swings(closed_15m)
     if len(highs)<2 or len(lows)<2:
@@ -241,13 +264,18 @@ def analyze(closed_5m: list[list[Any]], closed_15m: list[list[Any]],
                  "atr14":atr5,"fair_price":poc or vwap,"session_id":trading_day})
     if reward<=0 or rr<MIN_REWARD_RISK:
         return _hold("Risco/retorno projetado abaixo de 1:1.5.",**base)
+    regime_allowed, regime_reason = allow_long_entry(regime, bias, score, required)
+    if not regime_allowed:
+        return _hold(regime_reason, market_regime=regime, **base)
+    if brain.get("decision") != "BUY":
+        return _hold("Cérebro de estratégias não confirmou compra: " + brain.get("reason", "sem confirmação."), **base)
     setup="SWEEP_VALUE_RECLAIM" if sweep and value_reclaim else ("BOS_PULLBACK" if bos else "INTRADAY_CONTINUATION")
     return {"signal":"BUY","reason":f"Setup intradiário: {score}/4 grupos; viés diário {bias}; reversão 5m confirmada.",
             "setup_type":setup,"daily_bias":bias,"daily_sma50":sma50,"daily_atr14":daily_atr,
             "poc":poc,"vwap":vwap,"vwap_upper":upper,"vwap_lower":lower,
             "liquidity_sweep":sweep,"order_block":ob,"bullish_structure":structure,
             "confluence_score":score,"required_confluences":required,"confluences":groups,
-            "diagnostics":diag,"poc_method":base["poc_method"],"order_block_method":base["order_block_method"],
+            "diagnostics":diag,"market_regime":regime,"strategy_brain":brain,"poc_method":base["poc_method"],"order_block_method":base["order_block_method"],
             "entry_price":close,"stop_price":stop,"target_price":target,"risk_distance":risk,
             "reward_distance":reward,"reward_risk":rr,"atr14":atr5,"fair_price":poc or vwap,
             "trading_date":trading_day,"session_id":trading_day}
