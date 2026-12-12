@@ -30,6 +30,10 @@ jobs:
         run: python research_strategy_tournament.py --symbol BTCUSDT --interval 15m --days 730 --out strategy-tournament-15m
       - name: Run hourly BTCUSDT strategy tournament
         run: python research_strategy_tournament.py --symbol BTCUSDT --interval 1h --days 730 --out strategy-tournament-1h
+      - name: Run 15-minute BTCUSD strategy tournament
+        run: python research_strategy_tournament.py --symbol BTCUSD --interval 15m --days 730 --out strategy-tournament-btcusd-15m
+      - name: Run hourly BTCUSD strategy tournament
+        run: python research_strategy_tournament.py --symbol BTCUSD --interval 1h --days 730 --out strategy-tournament-btcusd-1h
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -38,4 +42,6 @@ jobs:
             market-data-audit/
             strategy-tournament-15m/
             strategy-tournament-1h/
+            strategy-tournament-btcusd-15m/
+            strategy-tournament-btcusd-1h/
           if-no-files-found: warn
