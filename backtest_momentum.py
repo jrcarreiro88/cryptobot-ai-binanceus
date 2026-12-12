@@ -45,8 +45,11 @@ def fetch_daily(days: int) -> list[list[float]]:
 
 def run(candles: list[list[float]], fee: float = 0.001, slippage: float = 0.001,
         max_order: float = 15.0, max_risk: float = 0.50, max_exposure: float = 20.0,
-        min_order: float = 1.0) -> dict[str, Any]:
+        min_order: float = 1.0, start_index: int = 101,
+        end_index: int | None = None) -> dict[str, Any]:
     """Signal on close i-1, execute at open i; never use a candle before it closes."""
+    end_index = min(end_index if end_index is not None else len(candles), len(candles))
+    start_index = max(1, start_index)
     cash = max_exposure
     qty = 0.0
     entry_price = 0.0
@@ -71,7 +74,7 @@ def run(candles: list[list[float]], fee: float = 0.001, slippage: float = 0.001,
         pending_exit = False
         position_meta = {}
 
-    for i in range(1, len(candles)):
+    for i in range(start_index, end_index):
         bar = candles[i]
         open_price, high, low, close = map(float, bar[1:5])
         day = datetime.fromtimestamp(bar[0] / 1000, tz=timezone.utc).date().isoformat()
@@ -128,7 +131,7 @@ def run(candles: list[list[float]], fee: float = 0.001, slippage: float = 0.001,
         equity_curve.append(cash + qty * close)
 
     if qty > 0:
-        last = candles[-1]
+        last = candles[end_index - 1]
         day = datetime.fromtimestamp(last[0] / 1000, tz=timezone.utc).date().isoformat()
         close_position(float(last[4]) * (1 - slippage), day, "end_of_data")
         equity_curve.append(cash)
@@ -156,13 +159,15 @@ def run(candles: list[list[float]], fee: float = 0.001, slippage: float = 0.001,
 
 
 def buy_and_hold(candles: list[list[float]], fee: float, slippage: float,
-                 capital: float = 20.0) -> dict[str, float]:
-    if len(candles) < 2:
+                 capital: float = 20.0, start_index: int = 0,
+                 end_index: int | None = None) -> dict[str, float]:
+    end_index = min(end_index if end_index is not None else len(candles), len(candles))
+    if end_index - start_index < 2:
         return {"net_pnl_usd": 0.0, "return_pct": 0.0}
-    buy = float(candles[0][1]) * (1 + slippage)
+    buy = float(candles[start_index][1]) * (1 + slippage)
     spend = capital / (1 + fee)
     qty = spend / buy
-    sell = float(candles[-1][4]) * (1 - slippage)
+    sell = float(candles[end_index - 1][4]) * (1 - slippage)
     net = qty * sell * (1 - fee) - capital
     return {"net_pnl_usd": net, "return_pct": net / capital * 100}
 
@@ -177,10 +182,16 @@ def main() -> None:
     candles = fetch_daily(args.days)
     result = run(candles, args.fee, args.slippage_bps / 10000)
     benchmark = buy_and_hold(candles, args.fee, args.slippage_bps / 10000)
+    split = max(101, int(len(candles) * 0.70))
+    oos = run(candles, args.fee, args.slippage_bps / 10000, start_index=split)
+    oos_benchmark = buy_and_hold(candles, args.fee, args.slippage_bps / 10000, start_index=split)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     summary = {k: v for k, v in result.items() if k != "trade_log"}
     summary["buy_and_hold"] = benchmark
+    summary["out_of_sample_last_30_percent"] = {k: v for k, v in oos.items() if k != "trade_log"}
+    summary["out_of_sample_buy_and_hold"] = oos_benchmark
+    summary["out_of_sample_start_index"] = split
     summary["candles"] = len(candles)
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
     with (out / "trades.csv").open("w", newline="") as handle:
