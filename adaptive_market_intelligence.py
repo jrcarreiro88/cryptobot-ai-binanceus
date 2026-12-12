@@ -53,7 +53,7 @@ def classify_market_regime(candles_5m: list[list[Any]]) -> dict[str, Any]:
         "ema_fast": None, "ema_slow": None, "fast_slope": None,
         "reason": "Histórico de 5m insuficiente para classificar o regime.",
     }
-    if len(candles_5m) < 55:
+    if len(candles_5m) < 30:
         return unavailable
     closes = [float(c[4]) for c in candles_5m]
     if any(not isfinite(x) or x <= 0 for x in closes):
