@@ -26,6 +26,10 @@ h1{font-size:25px;margin:0}.sub,.muted{color:var(--muted)}.status{display:flex;a
 .two{display:grid;grid-template-columns:1fr 1fr;gap:12px}.pos{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
 @media(max-width:850px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.two{grid-template-columns:1fr}}
 @media(max-width:470px){main{padding:17px 12px 40px}.grid{gap:8px}.card{padding:13px}.v{font-size:20px}.pos{grid-template-columns:1fr 1fr}}
+.chart-shell{height:620px;width:100%;overflow:hidden;border-radius:12px;background:#0b1020}
+.chart-shell .tradingview-widget-container{height:100%;width:100%}
+.chart-shell .tradingview-widget-container__widget{height:calc(100% - 28px);width:100%}
+@media(max-width:650px){.chart-shell{height:460px}}
 </style></head><body>
 <main>
 <div class="top"><div><h1>BTC Brain AI</h1><div class="sub">Monitoramento público · Binance.US · BTC/USD · Somente leitura</div></div><div><div class="status"><span class="dot"></span><span id="connection">Conectando…</span></div><div class="small" id="updated">—</div></div></div>
@@ -37,6 +41,35 @@ h1{font-size:25px;margin:0}.sub,.muted{color:var(--muted)}.status{display:flex;a
 </div>
 <div class="section"><h2>Estado e segurança</h2><span class="pill">Painel público · somente leitura</span></div>
 <div class="card"><div id="safety" class="muted">—</div><hr style="border-color:var(--line);margin:14px 0"><div class="k">Último ciclo de análise</div><div id="diagnostics" style="overflow-wrap:anywhere">—</div></div>
+<div class="section"><h2>TradingView · BTC ao vivo</h2><span class="pill">BINANCE.US · BTC/USDT · 1h</span></div>
+<div class="card chart-shell">
+  <div class="tradingview-widget-container">
+    <div class="tradingview-widget-container__widget"></div>
+    <div class="tradingview-widget-copyright"><a href="https://www.tradingview.com/symbols/BTCUSDT/?exchange=BINANCEUS" rel="noopener nofollow" target="_blank"><span>BTC/USDT chart</span></a> · <span>TradingView</span></div>
+    <script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js" async>
+    {
+      "autosize": true,
+      "symbol": "BINANCEUS:BTCUSDT",
+      "interval": "60",
+      "timezone": "America/New_York",
+      "theme": "dark",
+      "style": "1",
+      "locale": "br",
+      "allow_symbol_change": true,
+      "calendar": false,
+      "details": true,
+      "hotlist": false,
+      "hide_side_toolbar": false,
+      "hide_top_toolbar": false,
+      "hide_legend": false,
+      "hide_volume": false,
+      "save_image": true,
+      "withdateranges": true,
+      "support_host": "https://www.tradingview.com"
+    }
+    </script>
+  </div>
+</div>
 <div class="section"><h2>Diagnóstico da estratégia operacional</h2><span class="pill" id="score">—</span></div>
 <div class="card"><div id="strategy_reason" class="muted">Aguardando análise.</div><div id="strategy_checks" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:14px"></div><div class="small" id="method_notes" style="margin-top:12px"></div></div>
 <div class="section"><h2>BTC Brain AI · Pine Script · 1 hora</h2><span class="pill" id="brain_signal">Aguardando candles</span></div>
