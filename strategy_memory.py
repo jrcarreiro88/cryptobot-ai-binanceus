@@ -49,7 +49,9 @@ class StrategyMemory:
         with self._connect() as db:
             row = db.execute("""SELECT COUNT(*) n, AVG(outcome_r) avg_r,
                 SUM(CASE WHEN outcome_r>0 THEN 1 ELSE 0 END) wins,
-                SUM(CASE WHEN outcome_r<0 THEN 1 ELSE 0 END) losses
+                SUM(CASE WHEN outcome_r<0 THEN 1 ELSE 0 END) losses,
+                SUM(CASE WHEN outcome_r>0 THEN outcome_r ELSE 0 END) gross_profit,
+                SUM(CASE WHEN outcome_r<0 THEN -outcome_r ELSE 0 END) gross_loss
                 FROM decisions WHERE strategy=? AND regime=? AND outcome_recorded=1""",
                 (strategy, regime)).fetchone()
         n = int(row["n"] or 0)
@@ -58,7 +60,7 @@ class StrategyMemory:
             "strategy": strategy, "regime": regime, "samples": n,
             "mean_r": float(row["avg_r"]) if row["avg_r"] is not None else None,
             "win_rate": wins / n if n else None,
-            "profit_factor": None,
+            "profit_factor": (float(row["gross_profit"]) / float(row["gross_loss"]))\n                if row["gross_loss"] and float(row["gross_loss"]) > 0 else (float("inf") if row["gross_profit"] else None),
             "eligible_for_adaptation": n >= int(min_samples),
             "note": "Estatística descritiva; não prova vantagem futura."
         }
