@@ -1,4 +1,4 @@
-name: BTC ML research and strategy lab
+name: BTC ML research and expanded strategy discovery
 
 on:
   workflow_dispatch:
@@ -13,7 +13,7 @@ permissions:
 jobs:
   research:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -27,13 +27,13 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Train ML model on 365 days of closed Binance.US candles
         run: python train_ml_brain.py --days 365 --horizon 12 --fee 0.0002 --slippage-bps 5 --out artifacts/btc_ml_brain.joblib
-      - name: Run 36-strategy tournament on 90 days of closed candles
-        run: python strategy_lab.py --days 90 --fee 0.0002 --slippage-bps 5 --horizon 12 --out artifacts/strategy_lab.json
-      - name: Run five-fold walk-forward and untouched holdout on 180 days
-        run: python walk_forward_lab.py --days 180 --fee 0.0002 --slippage-bps 5 --horizon 12 --out artifacts/walk_forward.json
+      - name: Run expanded 2,240-candidate strategy discovery on 90 days
+        run: python strategy_lab.py --days 90 --fee 0.0002 --slippage-bps 5 --out artifacts/strategy_lab.json
+      - name: Run five-fold walk-forward on 2,240 candidates with top-100 validation shortlist and untouched holdout
+        run: python walk_forward_lab.py --days 180 --fee 0.0002 --slippage-bps 5 --folds 5 --shortlist-size 100 --out artifacts/walk_forward.json
       - name: Upload research reports and model
         uses: actions/upload-artifact@v4
         with:
-          name: btc-ml-research-results
+          name: btc-ml-expanded-research-results
           path: artifacts/
           if-no-files-found: error
