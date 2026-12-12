@@ -15,7 +15,7 @@ class StrategyLabTests(unittest.TestCase):
         result=run_strategy_lab(market(),fee_per_side=0.0002,slippage_per_side=0.0005,horizon=8,min_validation_trades=5)
         self.assertEqual(result["candidate_count"],36)
         self.assertEqual(result["costs"]["fee_per_side"],0.0002)
-        self.assertIn("validation",result["top_validation"][0]["metrics"])
+        self.assertIn("validation",result["top_validation"][0]["metrics"])\n        self.assertNotIn("test",result["top_validation"][0]["metrics"])\n        if result["selected"] is not None: self.assertIn("test",result["selected"]["metrics"])
         self.assertFalse(result["trade_authorized"])
     def test_rejects_too_little_history(self):
         with self.assertRaises(ValueError): run_strategy_lab(market(100))
