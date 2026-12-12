@@ -71,7 +71,7 @@ class PineLongOnlyScalpingTests(unittest.TestCase):
             result = analyze(rows)
         self.assertEqual(result["signal"], "HOLD")
 
-    def test_trailing_activates_at_half_target_and_locks_005_percent(self):
+    def test_trailing_activates_at_40_percent_target_and_locks_005_percent(self):
         updated = update_long_trailing(
             {
                 "reference_entry": 100.0,
@@ -80,11 +80,11 @@ class PineLongOnlyScalpingTests(unittest.TestCase):
                 "highest_price": 100.0,
                 "trailing_active": False,
             },
-            [1, 100, 110, 99, 108, 12],
+            [1, 100, 108, 99, 107, 12],
         )
         self.assertTrue(updated["trailing_active"])
         self.assertAlmostEqual(updated["stop"], 100.05)
-        self.assertAlmostEqual(updated["highest_price"], 110.0)
+        self.assertAlmostEqual(updated["highest_price"], 108.0)
 
     def test_trailing_stop_never_moves_back_down(self):
         position = {
