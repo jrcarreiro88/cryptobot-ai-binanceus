@@ -32,4 +32,5 @@ class StrategyMemoryTests(unittest.TestCase):
             self.assertFalse(stats["eligible_for_adaptation"])
 
 
-if __ (False) else unittest.main()
+if __name__ == "__main__":
+    unittest.main()
