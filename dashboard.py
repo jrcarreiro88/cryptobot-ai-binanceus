@@ -85,7 +85,7 @@ h1{font-size:25px;margin:0}.sub,.muted{color:var(--muted)}.status{display:flex;a
   <div class="small" id="brain_reason">Aguardando 201 candles horários fechados.</div>
   <div class="small">Este painel não envia ordens e não exibe saldos, posições ou histórico privado da conta.</div>
 </div>
-<div class="section"><h2>Pine Script · Scalping 1 minuto · Short Only</h2><span class="pill" id="pine_signal">Aguardando candles</span></div>
+<div class="section"><h2>Pine Script · Scalping 1 minuto · Long & Short</h2><span class="pill" id="pine_signal">Aguardando candles</span></div>
 <div class="card">
   <div class="pos">
     <div><div class="k">EMA 9</div><div class="v" id="pine_ema_fast">—</div></div>
@@ -144,7 +144,7 @@ async function load(){
   const pine=d.pine_scalping_candidate||{};
   const pineSignal=pine.signal||"Aguardando candles";
   set("pine_signal",pineSignal);
-  $("pine_signal").className="pill "+(pineSignal==="SHORT"?"red":"amber");
+  $("pine_signal").className="pill "+(pineSignal==="BUY"?"green":pineSignal==="SHORT"?"red":"amber");
   set("pine_ema_fast",pine.ema_fast==null?"—":Number(pine.ema_fast).toFixed(2));
   set("pine_ema_slow",pine.ema_slow==null?"—":Number(pine.ema_slow).toFixed(2));
   set("pine_ema_trend",pine.ema_trend==null?"—":Number(pine.ema_trend).toFixed(2));
@@ -215,7 +215,7 @@ def dashboard_snapshot(con, exchange=None, live_mode=False):
         "Nenhum saldo, posição ou histórico financeiro é exibido",
         "O painel não envia ordens",
         "BTC Brain AI: análise horária; execução separada",
-        "Pine 1m Scalping Short Only: observação shadow; não envia ordens",
+        "Pine 1m Scalping Long & Short: observação shadow; não envia ordens",
     ]
     if live_mode:
         safety.append("Serviço conectado ao modo REAL da Binance.US")
