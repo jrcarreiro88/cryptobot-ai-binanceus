@@ -44,7 +44,7 @@ class PineTrendContinuationTests(unittest.TestCase):
         self.assertAlmostEqual(result["target"], 103.0)
         self.assertAlmostEqual(result["breakeven_trigger"], 102.0)
         self.assertTrue(result["diagnostics"]["trend_aligned"])
-        self.assertTrue(result["diagnostics"]["bullish_confirmation"])
+        self.assertTrue(result["diagnostics"]["bullish_resume"])
         self.assertTrue(result["diagnostics"]["volume_ok"])
 
     def test_volume_threshold_is_inclusive_at_one_times_sma20(self):
@@ -81,6 +81,8 @@ class PineTrendContinuationTests(unittest.TestCase):
     def test_no_signal_without_previous_pullback_or_bullish_breakout(self):
         candles, indicators = make_fixture()
         candles[-2][3] = 101.0
+        candles[-1][1] = 100.8
+        candles[-1][3] = 100.8
         self.assertIsNone(signal_at(candles, indicators, len(candles) - 1))
 
         candles, indicators = make_fixture()
