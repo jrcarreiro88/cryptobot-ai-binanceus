@@ -1364,7 +1364,6 @@ def main(*, serve_dashboard: bool = True) -> None:
         while not stop_event.wait(30):
             pass
         if dashboard is not None:
-            if dashboard is not None:
             dashboard.shutdown()
         con.close()
         return
@@ -1376,7 +1375,8 @@ def main(*, serve_dashboard: bool = True) -> None:
         log.warning(msg)
         while not stop_event.wait(30):
             pass
-        dashboard.shutdown()
+        if dashboard is not None:
+            dashboard.shutdown()
         con.close()
         return
 
