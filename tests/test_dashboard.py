@@ -84,9 +84,21 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(d["last_signal"], "HOLD")
         self.assertEqual(d["pine_scalping_candidate"]["signal"], "HOLD")
         self.assert_private_fields_absent(d)
-        public_text = json.dumps(d)
+        scalar_values = []
+        def collect_scalars(value):
+            if isinstance(value, dict):
+                for nested in value.values():
+                    collect_scalars(nested)
+            elif isinstance(value, list):
+                for nested in value:
+                    collect_scalars(nested)
+            else:
+                scalar_values.append(str(value))
+        collect_scalars(d)
+        # Compare complete scalar values rather than substrings: e.g. "5.1"
+        # can coincidentally occur inside the dashboard's current timestamp.
         for private_value in ("51000", "0.0001", "5.1", "50000", "52000", "-0.1"):
-            self.assertNotIn(private_value, public_text)
+            self.assertNotIn(private_value, scalar_values)
 
     def test_public_dashboard_reads_market_price_but_never_account_balance(self):
         exchange = NoBalanceExchange()
