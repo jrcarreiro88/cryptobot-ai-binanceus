@@ -21,3 +21,52 @@ jobs:
         run: python -m compileall -q .
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
+      - name: PAPER API smoke test
+        if: github.ref == 'refs/heads/block2-paper' && github.event_name == 'push'
+        env:
+          PAPER_API_BASE: https://cryptobot-ai-block2-paper-production.up.railway.app
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import urllib.request
+
+          base = os.environ["PAPER_API_BASE"].rstrip("/")
+
+          def get_json(path):
+              request = urllib.request.Request(
+                  base + path,
+                  headers={"Accept": "application/json", "User-Agent": "CryptoBotAI-PAPER-smoke/1.0"},
+              )
+              with urllib.request.urlopen(request, timeout=25) as response:
+                  if response.status != 200:
+                      raise RuntimeError(f"{path}: HTTP {response.status}")
+                  return json.loads(response.read().decode("utf-8"))
+
+          dashboard = get_json("/api/dashboard")
+          chart = get_json("/api/chart")
+
+          assert dashboard.get("mode") == "PAPER", f"Unexpected mode: {dashboard.get('mode')!r}"
+          assert dashboard.get("paper_strategy_enabled") is True, "PAPER strategy flag is not enabled"
+          assert dashboard.get("live_strategy_enabled") is False, "LIVE strategy must remain disabled"
+          assert chart.get("symbol") == "BTCUSD", f"Unexpected chart symbol: {chart.get('symbol')!r}"
+          assert chart.get("interval") == "1m", f"Unexpected chart interval: {chart.get('interval')!r}"
+          assert len(chart.get("bars") or []) > 0, "Chart returned no BTCUSD candles"
+
+          candidate = dashboard.get("pine_scalping_candidate") or {}
+          strategy = chart.get("strategy_signal") or {}
+          print(
+              "PAPER_API_OK",
+              json.dumps({
+                  "mode": dashboard.get("mode"),
+                  "runtime": dashboard.get("runtime"),
+                  "last_cycle_at": dashboard.get("last_cycle_at"),
+                  "dashboard_signal": candidate.get("signal"),
+                  "chart_symbol": chart.get("symbol"),
+                  "chart_interval": chart.get("interval"),
+                  "chart_bars": len(chart.get("bars") or []),
+                  "chart_signal": strategy.get("signal"),
+                  "position_open": chart.get("position") is not None,
+              }, separators=(",", ":")),
+          )
+          PY
