@@ -29,6 +29,7 @@ from pine_scalping_strategy import (
     VOLUME_WINDOW,
     _indicators,
 )
+from pine_trend_cont_strategy import STRATEGY_ID as TREND_CONT_STRATEGY, signal_at as trend_cont_signal_at
 
 BASE = "https://api.binance.us"
 INTERVAL = "1m"
@@ -38,6 +39,7 @@ POSITION_PERCENT = 0.95
 DEFAULT_FEE = 0.0002
 DEFAULT_SLIPPAGE = 0.0005
 MIN_READY = max(MIDLINE_LEN, VOLUME_WINDOW, ATR_LEN + 1, RSI_LEN + 1, EMA_SLOW_LEN + 1)
+CONTROL_STRATEGY = "PINE_BLUE_MIDLINE"
 
 
 def fetch_history(days: int, symbol: str = "BTCUSD") -> list[list[Any]]:
@@ -81,8 +83,87 @@ def fetch_history(days: int, symbol: str = "BTCUSD") -> list[list[Any]]:
     return [row for row in rows if row[0] + INTERVAL_MS <= end]
 
 
-def _signal_at(candles: list[list[Any]], indicators: dict[str, list[Any]], index: int) -> dict[str, Any] | None:
-    """Return the exact Pine BUY plan for one closed bar, or None."""
+
+def _parse_utc(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError("Datas e horários do replay precisam incluir fuso, por exemplo Z.")
+    return parsed.astimezone(timezone.utc)
+
+
+def fetch_history_range(
+    start_utc: str,
+    end_utc: str,
+    symbol: str = "BTCUSD",
+    warmup_bars: int = 120,
+) -> tuple[list[list[Any]], int, int]:
+    """Fetch a bounded closed-candle replay plus indicator warm-up history.
+
+    start_utc is inclusive and end_utc is exclusive. No data outside the
+    evaluation window is traded; warm-up candles are used only for indicators.
+    """
+    start_dt = _parse_utc(start_utc)
+    end_dt = _parse_utc(end_utc)
+    start_ms = int(start_dt.timestamp() * 1000)
+    end_ms = int(end_dt.timestamp() * 1000)
+    if end_ms <= start_ms:
+        raise ValueError("end-utc deve ser posterior a start-utc.")
+    warmup_start_ms = max(0, start_ms - max(warmup_bars, MIN_READY + 2) * INTERVAL_MS)
+
+    cursor = warmup_start_ms
+    rows: list[list[Any]] = []
+    while cursor < end_ms:
+        response = requests.get(
+            BASE + "/api/v3/klines",
+            params={
+                "symbol": symbol,
+                "interval": INTERVAL,
+                "startTime": cursor,
+                "endTime": end_ms - 1,
+                "limit": 1000,
+            },
+            timeout=30,
+        )
+        response.raise_for_status()
+        batch = response.json()
+        if not batch:
+            break
+        rows.extend([
+            [int(row[0]), float(row[1]), float(row[2]), float(row[3]),
+             float(row[4]), float(row[5])]
+            for row in batch
+        ])
+        next_cursor = int(batch[-1][0]) + INTERVAL_MS
+        if next_cursor <= cursor:
+            raise RuntimeError("Paginação do replay histórico não avançou.")
+        cursor = next_cursor
+        if len(batch) < 1000:
+            break
+        time.sleep(0.08)
+
+    candles = sorted(
+        {row[0]: row for row in rows if row[0] + INTERVAL_MS <= end_ms}.values(),
+        key=lambda row: row[0],
+    )
+    start_index = next((i for i, row in enumerate(candles) if row[0] >= start_ms), len(candles))
+    end_index = next((i for i, row in enumerate(candles) if row[0] >= end_ms), len(candles))
+    if start_index < MIN_READY - 1:
+        raise RuntimeError("Replay sem candles suficientes para aquecer EMA/RSI/ATR/volume.")
+    if end_index <= start_index:
+        raise RuntimeError("Replay não retornou candles fechados dentro do intervalo solicitado.")
+    return candles, start_index, end_index
+
+def _signal_at(
+    candles: list[list[Any]],
+    indicators: dict[str, list[Any]],
+    index: int,
+    strategy: str = CONTROL_STRATEGY,
+) -> dict[str, Any] | None:
+    """Return a closed-bar BUY plan for the selected isolated test strategy."""
+    if strategy == TREND_CONT_STRATEGY:
+        return trend_cont_signal_at(candles, indicators, index)
+    if strategy != CONTROL_STRATEGY:
+        raise ValueError(f"Estratégia de backtest desconhecida: {strategy}")
     if index < MIN_READY - 1 or index <= 0:
         return None
 
@@ -150,6 +231,7 @@ def _summary(trades: list[dict[str, Any]], initial_capital: float, ending_equity
         "losses": len(losses),
         "win_rate": len(wins) / len(trades) if trades else 0.0,
         "net_pnl_usd": sum(pnls),
+        "average_net_pnl_per_trade_usd": sum(pnls) / len(pnls) if pnls else 0.0,
         "ending_equity_usd": ending_equity,
         "return_percent": (ending_equity / initial_capital - 1.0) * 100.0 if initial_capital else 0.0,
         "profit_factor": gross_profit / gross_loss if gross_loss else (None if not gross_profit else "INFINITY"),
@@ -170,6 +252,7 @@ def run_backtest(
     start_index: int = 0,
     end_index: int | None = None,
     indicators: dict[str, list[Any]] | None = None,
+    strategy: str = CONTROL_STRATEGY,
 ) -> dict[str, Any]:
     """Simulate one independent test window using 95% equity and the supplied rules.
 
@@ -178,6 +261,8 @@ def run_backtest(
     the stop is filled first. Breakeven, detected on a completed candle, applies
     from the following candle. The optional Blue Line sell is disabled.
     """
+    if strategy not in (CONTROL_STRATEGY, TREND_CONT_STRATEGY):
+        raise ValueError(f"Estratégia de backtest desconhecida: {strategy}")
     if not candles:
         return _summary([], initial_capital, initial_capital)
     if USE_MIDLINE_EXIT:
@@ -269,7 +354,7 @@ def run_backtest(
 
         # No stacking: the selected strategy opens only while flat.
         if position is None and pending_plan is None and index + 1 < end:
-            pending_plan = _signal_at(candles, indicators, index)
+            pending_plan = _signal_at(candles, indicators, index, strategy=strategy)
 
     # Close any position at the end of the independently tested window.
     if position is not None:
@@ -296,6 +381,7 @@ def run_backtest(
     result["assumptions"] = {
         "symbol": "BTCUSD",
         "interval": "1m",
+        "strategy": strategy,
         "entry_fill": "next 1m candle open plus slippage",
         "initial_capital_usd": initial_capital,
         "position_percent_of_equity": position_percent * 100.0,
@@ -312,6 +398,23 @@ def run_backtest(
     return result
 
 
+def _without_trade_log(result: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in result.items() if key != "trade_log"}
+
+
+def _acceptance_checks(holdout: dict[str, Any]) -> dict[str, Any]:
+    factor = holdout.get("profit_factor")
+    factor_ok = (
+        factor == "INFINITY"
+        or (isinstance(factor, (float, int)) and factor > 1.25)
+    )
+    return {
+        "positive_average_net_pnl": holdout.get("average_net_pnl_per_trade_usd", 0) > 0,
+        "profit_factor_above_1_25": bool(holdout.get("trades", 0) and factor_ok),
+        "has_completed_trades": holdout.get("trades", 0) > 0,
+    }
+
+
 def walk_forward_report(
     candles: list[list[Any]],
     periods: int = 5,
@@ -319,7 +422,13 @@ def walk_forward_report(
     fee_rate: float = DEFAULT_FEE,
     slippage: float = DEFAULT_SLIPPAGE,
 ) -> dict[str, Any]:
-    """Five chronological walk-forward windows followed by a separate final holdout."""
+    """Compare control and Variant B on identical 5-fold chronological windows.
+
+    The final 20% is held aside and evaluated independently; neither strategy
+    uses it for parameter selection. No model or threshold is optimized here.
+    """
+    if periods < 1 or not 0 < holdout_fraction < 1:
+        raise ValueError("Walk-forward exige periods >= 1 e holdout_fraction entre 0 e 1.")
     indicators = _indicators(candles)
     start = MIN_READY - 1
     usable = len(candles) - start
@@ -327,39 +436,98 @@ def walk_forward_report(
     development_end = start + development_length
     period_length = max(1, development_length // periods)
 
-    windows = []
+    strategy_windows: dict[str, list[dict[str, Any]]] = {
+        CONTROL_STRATEGY: [],
+        TREND_CONT_STRATEGY: [],
+    }
+    comparison_windows: list[dict[str, Any]] = []
+
     for period in range(periods):
         window_start = start + period * period_length
-        window_end = development_end if period == periods - 1 else min(development_end, window_start + period_length)
-        summary = run_backtest(
-            candles, fee_rate, slippage, start_index=window_start,
-            end_index=window_end, indicators=indicators,
+        window_end = development_end if period == periods - 1 else min(
+            development_end, window_start + period_length
         )
-        windows.append({
-            "period": period + 1,
-            "start": datetime.fromtimestamp(candles[window_start][0] / 1000, tz=timezone.utc).date().isoformat(),
-            "end": datetime.fromtimestamp(candles[window_end - 1][0] / 1000, tz=timezone.utc).date().isoformat(),
-            **{key: value for key, value in summary.items() if key != "trade_log"},
-        })
+        if window_end <= window_start:
+            raise RuntimeError("Histórico insuficiente para dividir os blocos Walk-Forward.")
 
-    holdout = run_backtest(
-        candles, fee_rate, slippage,
-        start_index=development_end, end_index=len(candles), indicators=indicators,
-    )
-    positive_periods = sum(1 for item in windows if item["net_pnl_usd"] > 0)
+        row: dict[str, Any] = {
+            "period": period + 1,
+            "start": datetime.fromtimestamp(
+                candles[window_start][0] / 1000, tz=timezone.utc
+            ).isoformat(),
+            "end": datetime.fromtimestamp(
+                candles[window_end - 1][0] / 1000, tz=timezone.utc
+            ).isoformat(),
+        }
+        for strategy in (CONTROL_STRATEGY, TREND_CONT_STRATEGY):
+            result = run_backtest(
+                candles, fee_rate, slippage,
+                start_index=window_start, end_index=window_end,
+                indicators=indicators, strategy=strategy,
+            )
+            summary = _without_trade_log(result)
+            strategy_windows[strategy].append({
+                "period": period + 1,
+                "start": row["start"],
+                "end": row["end"],
+                **summary,
+            })
+            row[strategy] = summary
+        comparison_windows.append(row)
+
+    holdouts: dict[str, dict[str, Any]] = {}
+    for strategy in (CONTROL_STRATEGY, TREND_CONT_STRATEGY):
+        holdout_result = run_backtest(
+            candles, fee_rate, slippage,
+            start_index=development_end, end_index=len(candles),
+            indicators=indicators, strategy=strategy,
+        )
+        holdouts[strategy] = _without_trade_log(holdout_result)
+
+    def positive_period_count(windows: list[dict[str, Any]]) -> int:
+        return sum(1 for item in windows if item["net_pnl_usd"] > 0)
+
+    control_positive = positive_period_count(strategy_windows[CONTROL_STRATEGY])
+    variant_positive = positive_period_count(strategy_windows[TREND_CONT_STRATEGY])
     return {
         "walk_forward_periods": periods,
-        "development_positive_periods": positive_periods,
-        "development_consistency": positive_periods / periods if periods else 0.0,
-        "development_windows": windows,
-        "final_holdout": {key: value for key, value in holdout.items() if key != "trade_log"},
+        "development_positive_periods": control_positive,
+        "development_consistency": control_positive / periods,
+        "development_windows": strategy_windows[CONTROL_STRATEGY],
+        "final_holdout": holdouts[CONTROL_STRATEGY],
+        "variant_b": {
+            "strategy": TREND_CONT_STRATEGY,
+            "development_positive_periods": variant_positive,
+            "development_consistency": variant_positive / periods,
+            "development_windows": strategy_windows[TREND_CONT_STRATEGY],
+            "final_holdout": holdouts[TREND_CONT_STRATEGY],
+            "final_holdout_acceptance_checks": _acceptance_checks(
+                holdouts[TREND_CONT_STRATEGY]
+            ),
+        },
+        "comparison_windows": comparison_windows,
+        "comparison_final_holdout": {
+            CONTROL_STRATEGY: holdouts[CONTROL_STRATEGY],
+            TREND_CONT_STRATEGY: holdouts[TREND_CONT_STRATEGY],
+        },
         "holdout_is_separate": True,
+        "parameters_selected_on_holdout": False,
     }
+
+
+def _write_trade_csv(path: Path, trades: list[dict[str, Any]]) -> None:
+    with path.open("w", newline="") as handle:
+        if trades:
+            writer = csv.DictWriter(handle, fieldnames=trades[0].keys())
+            writer.writeheader()
+            writer.writerows(trades)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--days", type=int, default=180)
+    parser.add_argument("--start-utc", help="Inclusive ISO-8601 UTC replay start, e.g. 2026-12-13T00:30:00Z")
+    parser.add_argument("--end-utc", help="Exclusive ISO-8601 UTC replay end, e.g. 2026-12-13T01:15:00Z")
     parser.add_argument("--fee", type=float, default=DEFAULT_FEE, help="fee per side; default 0.02 percent")
     parser.add_argument("--slippage-bps", type=float, default=5.0)
     parser.add_argument("--initial-capital", type=float, default=INITIAL_CAPITAL)
@@ -367,38 +535,72 @@ def main() -> None:
     parser.add_argument("--out", default="backtest-results")
     args = parser.parse_args()
 
-    candles = fetch_history(args.days)
-    if len(candles) < MIN_READY + 2:
-        raise RuntimeError(f"Histórico insuficiente: apenas {len(candles)} candles de 1m fechados.")
-
     fee_rate = args.fee
     slippage = args.slippage_bps / 10_000.0
-    overall = run_backtest(
-        candles, fee_rate, slippage, args.initial_capital, args.position_percent
-    )
-    walk_forward = walk_forward_report(
-        candles, periods=5, holdout_fraction=0.20,
-        fee_rate=fee_rate, slippage=slippage,
-    )
-    output = {
-        "period_days_requested": args.days,
-        "candles_closed": len(candles),
-        "from": datetime.fromtimestamp(candles[0][0] / 1000, tz=timezone.utc).isoformat(),
-        "to": datetime.fromtimestamp(candles[-1][0] / 1000, tz=timezone.utc).isoformat(),
-        "overall": {key: value for key, value in overall.items() if key != "trade_log"},
-        "walk_forward": walk_forward,
-    }
-
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "summary.json").write_text(json.dumps(output, indent=2, allow_nan=False))
-    with (out_dir / "trades.csv").open("w", newline="") as handle:
-        trades = overall["trade_log"]
-        if trades:
-            writer = csv.DictWriter(handle, fieldnames=trades[0].keys())
-            writer.writeheader()
-            writer.writerows(trades)
 
+    if bool(args.start_utc) != bool(args.end_utc):
+        parser.error("--start-utc e --end-utc precisam ser usados juntos.")
+
+    if args.start_utc and args.end_utc:
+        candles, start_index, end_index = fetch_history_range(args.start_utc, args.end_utc)
+        indicators = _indicators(candles)
+        original = run_backtest(
+            candles, fee_rate, slippage, args.initial_capital, args.position_percent,
+            start_index, end_index, indicators, strategy=CONTROL_STRATEGY,
+        )
+        variant_b = run_backtest(
+            candles, fee_rate, slippage, args.initial_capital, args.position_percent,
+            start_index, end_index, indicators, strategy=TREND_CONT_STRATEGY,
+        )
+        output = {
+            "mode": "bounded_historical_replay",
+            "start_utc_inclusive": _parse_utc(args.start_utc).isoformat(),
+            "end_utc_exclusive": _parse_utc(args.end_utc).isoformat(),
+            "warmup_candles": start_index,
+            "candles_in_test_window": end_index - start_index,
+            "fee_per_side": fee_rate,
+            "slippage_per_side": slippage,
+            "original": _without_trade_log(original),
+            "variant_b": _without_trade_log(variant_b),
+            "variant_b_acceptance_checks": _acceptance_checks(_without_trade_log(variant_b)),
+        }
+        _write_trade_csv(out_dir / "trades-original.csv", original["trade_log"])
+        _write_trade_csv(out_dir / "trades-variant-b.csv", variant_b["trade_log"])
+        # Keep the historical default artifact name for the control strategy.
+        _write_trade_csv(out_dir / "trades.csv", original["trade_log"])
+    else:
+        candles = fetch_history(args.days)
+        if len(candles) < MIN_READY + 2:
+            raise RuntimeError(f"Histórico insuficiente: apenas {len(candles)} candles de 1m fechados.")
+
+        indicators = _indicators(candles)
+        overall = run_backtest(
+            candles, fee_rate, slippage, args.initial_capital,
+            args.position_percent, indicators=indicators, strategy=CONTROL_STRATEGY,
+        )
+        overall_variant_b = run_backtest(
+            candles, fee_rate, slippage, args.initial_capital,
+            args.position_percent, indicators=indicators, strategy=TREND_CONT_STRATEGY,
+        )
+        walk_forward = walk_forward_report(
+            candles, periods=5, holdout_fraction=0.20,
+            fee_rate=fee_rate, slippage=slippage,
+        )
+        output = {
+            "period_days_requested": args.days,
+            "candles_closed": len(candles),
+            "from": datetime.fromtimestamp(candles[0][0] / 1000, tz=timezone.utc).isoformat(),
+            "to": datetime.fromtimestamp(candles[-1][0] / 1000, tz=timezone.utc).isoformat(),
+            "overall": _without_trade_log(overall),
+            "overall_variant_b": _without_trade_log(overall_variant_b),
+            "walk_forward": walk_forward,
+        }
+        _write_trade_csv(out_dir / "trades.csv", overall["trade_log"])
+        _write_trade_csv(out_dir / "trades-variant-b.csv", overall_variant_b["trade_log"])
+
+    (out_dir / "summary.json").write_text(json.dumps(output, indent=2, allow_nan=False))
     print(json.dumps(output, indent=2, allow_nan=False))
 
 
