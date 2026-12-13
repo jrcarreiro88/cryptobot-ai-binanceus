@@ -87,6 +87,14 @@ def _live_mode_enabled() -> bool:
     )
 
 
+def _live_strategy_enabled() -> bool:
+    return os.getenv("LIVE_STRATEGY_ENABLED", "false").strip().lower() in ("true", "1", "yes", "on")
+
+
+def _webhook_configured() -> bool:
+    return len(os.getenv("WEBHOOK_SECRET", "").strip()) >= 24
+
+
 @app.get("/", response_class=HTMLResponse)
 def home() -> str:
     return HTML
@@ -100,7 +108,9 @@ def health() -> dict[str, Any]:
         "service": "BTC 1m Spot Bot Binance.US",
         "worker": "running" if worker_alive else "stopped",
         "worker_error": _worker_error,
-        "mode": "LIVE" if _live_mode_enabled() else "BLOCKED",
+        "mode": "LIVE" if _live_mode_enabled() and _live_strategy_enabled() else "BLOCKED",
+        "live_strategy_enabled": _live_strategy_enabled(),
+        "webhook_configured": _webhook_configured(),
     }
 
 
