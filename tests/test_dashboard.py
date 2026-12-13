@@ -68,6 +68,43 @@ class DashboardTests(unittest.TestCase):
             self.assertNotIn(private_value, public_text)
         self.assertIn("Modo PAPER", " ".join(d["safety"]))
 
+    def test_paper_dashboard_reports_ledger_presence_without_exposing_it(self):
+        self.con.execute("CREATE TABLE live_state(id INTEGER PRIMARY KEY, payload TEXT)")
+        self.con.execute("INSERT INTO live_state VALUES(1,?)", (json.dumps({
+            "last_cycle_at": "2026-12-13T22:00:00+00:00",
+            "last_signal": "HOLD",
+            "paper_ledger": {
+                "cash_usd": "20.00",
+                "asset_btc": "0",
+                "orders": {},
+                "oco_groups": {},
+            },
+        }),))
+        self.con.commit()
+
+        d = dashboard_snapshot(
+            self.con, live_mode=True, execution_mode="PAPER"
+        )
+        self.assertEqual(d["mode"], "PAPER")
+        self.assertIs(d["paper_ledger_initialized"], True)
+        self.assert_private_fields_absent(d)
+        self.assertNotIn("cash_usd", json.dumps(d))
+        self.assertNotIn("asset_btc", json.dumps(d))
+        self.assertNotIn("paper_ledger", json.dumps(d))
+
+    def test_paper_dashboard_reports_missing_ledger_as_false(self):
+        self.con.execute("CREATE TABLE live_state(id INTEGER PRIMARY KEY, payload TEXT)")
+        self.con.execute("INSERT INTO live_state VALUES(1,?)", (json.dumps({
+            "last_signal": "HOLD",
+        }),))
+        self.con.commit()
+
+        d = dashboard_snapshot(
+            self.con, live_mode=True, execution_mode="PAPER"
+        )
+        self.assertIs(d["paper_ledger_initialized"], False)
+        self.assertNotIn("paper_ledger", json.dumps(d))
+
     def test_public_live_snapshot_does_not_expose_position_or_trades(self):
         self.con.execute("CREATE TABLE live_state(id INTEGER PRIMARY KEY, payload TEXT)")
         self.con.execute("CREATE TABLE live_events(id INTEGER PRIMARY KEY, ts TEXT, kind TEXT, payload TEXT)")

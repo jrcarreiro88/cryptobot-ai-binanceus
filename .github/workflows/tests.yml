@@ -49,6 +49,7 @@ jobs:
           assert dashboard.get("mode") == "PAPER", f"Unexpected mode: {dashboard.get('mode')!r}"
           assert dashboard.get("paper_strategy_enabled") is True, "PAPER strategy flag is not enabled"
           assert dashboard.get("live_strategy_enabled") is False, "LIVE strategy must remain disabled"
+          assert dashboard.get("paper_ledger_initialized") is True, "PAPER SQLite ledger is missing from persisted state"
           assert chart.get("symbol") == "BTCUSD", f"Unexpected chart symbol: {chart.get('symbol')!r}"
           assert chart.get("interval") == "1m", f"Unexpected chart interval: {chart.get('interval')!r}"
           assert len(chart.get("bars") or []) > 0, "Chart returned no BTCUSD candles"
@@ -60,6 +61,7 @@ jobs:
               json.dumps({
                   "mode": dashboard.get("mode"),
                   "runtime": dashboard.get("runtime"),
+                  "paper_ledger_initialized": dashboard.get("paper_ledger_initialized"),
                   "last_cycle_at": dashboard.get("last_cycle_at"),
                   "dashboard_signal": candidate.get("signal"),
                   "chart_symbol": chart.get("symbol"),

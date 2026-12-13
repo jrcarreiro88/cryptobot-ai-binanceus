@@ -388,6 +388,11 @@ def dashboard_snapshot(con, exchange=None, live_mode=False, execution_mode=None)
         "mode": mode_name,
         "live_strategy_enabled": live_strategy_enabled,
         "paper_strategy_enabled": paper_strategy_enabled,
+        # Public, balance-free persistence probe: confirms the PAPER ledger
+        # key exists in the same SQLite live_state payload after a restart.
+        "paper_ledger_initialized": (
+            mode_name == "PAPER" and isinstance(state.get("paper_ledger"), dict)
+        ),
         "runtime": runtime,
         "last_cycle_at": state.get("last_cycle_at"),
         "last_signal": state.get("last_signal", "HOLD"),
