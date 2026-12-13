@@ -16,9 +16,10 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 RUN python -m pip install --upgrade pip \
-    && pip install -r requirements.txt
+    && pip install -r requirements.txt \
+    && pip install httpx2==2.18.1
 
-# Run the entire offline regression suite at image build time.
+# Starlette's current TestClient requires httpx2; run the full offline regression suite.
 RUN env -u WEBHOOK_SECRET -u DASHBOARD_TOKEN -u DATABASE_PATH -u PAPER_TRADING \
     python -m unittest discover -s tests -v
 
