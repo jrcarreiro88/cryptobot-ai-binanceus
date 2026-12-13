@@ -1,0 +1,47 @@
+name: Research market data audit and strategy tournament
+
+on:
+  push:
+    branches: [research/strategy-lab-foundation]
+  pull_request:
+    branches: [main]
+    paths:
+      - "research_market_data_audit.py"
+      - "research_strategy_tournament.py"
+      - ".github/workflows/research-market-data-audit.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install "requests>=2.31,<3"
+      - name: Audit Binance.US public BTC market data
+        run: python research_market_data_audit.py --daily-start 2019-01-01 --intraday-days 30
+      - name: Run 15-minute BTCUSDT strategy tournament
+        run: python research_strategy_tournament.py --symbol BTCUSDT --interval 15m --days 730 --out strategy-tournament-15m
+      - name: Run hourly BTCUSDT strategy tournament
+        run: python research_strategy_tournament.py --symbol BTCUSDT --interval 1h --days 730 --out strategy-tournament-1h
+      - name: Run 15-minute BTCUSD strategy tournament
+        run: python research_strategy_tournament.py --symbol BTCUSD --interval 15m --days 730 --out strategy-tournament-btcusd-15m
+      - name: Run hourly BTCUSD strategy tournament
+        run: python research_strategy_tournament.py --symbol BTCUSD --interval 1h --days 730 --out strategy-tournament-btcusd-1h
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: strategy-lab-results
+          path: |
+            market-data-audit/
+            strategy-tournament-15m/
+            strategy-tournament-1h/
+            strategy-tournament-btcusd-15m/
+            strategy-tournament-btcusd-1h/
+          if-no-files-found: warn
