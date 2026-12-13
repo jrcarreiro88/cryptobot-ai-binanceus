@@ -22,7 +22,7 @@ PINE_BACKTEST_COMMISSION_PERCENT = 0.02
 PINE_INITIAL_CAPITAL = 20.0
 PINE_POSITION_PERCENT = 95.0
 USE_BREAKEVEN = True
-USE_MIDLINE_EXIT = True
+USE_MIDLINE_EXIT = False
 
 
 def _ema(values: list[float], period: int) -> list[float | None]:
