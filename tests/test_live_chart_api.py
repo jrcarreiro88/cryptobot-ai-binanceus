@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import MagicMock
 from decimal import Decimal
 from unittest.mock import patch
 
@@ -32,9 +33,9 @@ class LiveChartEndpointTests(unittest.TestCase):
         state = {"position": position, "last_signal": "IN_POSITION"}
 
         with patch.object(main, "BinanceUS", return_value=FakeApi()), patch(
-            "live_trader.init_db", return_value=object()
+            "live_trader.init_db", return_value=MagicMock()
         ), patch("live_trader.load_state", return_value=state), patch.object(
-            main.time, "time", return_value=1_700_000_130.0
+            main.time, "time", return_value=1_700_000_070.0
         ):
             result = main.api_chart()
 
