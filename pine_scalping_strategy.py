@@ -1,27 +1,28 @@
-"""Read-only Python mirror of the user's BTC 1m Binance.US Spot Pine strategy.
+"""Read-only mirror of the selected BTC 1m Binance.US Spot Pine strategy.
 
-The strategy is LONG-only: EMA 9/21 bullish crossover, RSI 50-70 and volume
-above SMA20 * 1.2. It uses a 0.5 ATR initial stop, 1.0 ATR target and a
-trailing stop configured to activate after 50% of the target with a 0.25 ATR
-offset. This module only creates SHADOW signals; it never submits orders.
+Blue Line = midpoint of the highest high and lowest low across the latest
+15 completed one-minute candles. This module produces signals and position
+management instructions; live order execution is handled separately.
 """
 from __future__ import annotations
 
 from typing import Any
 
+MIDLINE_LEN = 15
+ATR_LEN = 14
 EMA_FAST_LEN = 9
 EMA_SLOW_LEN = 21
 RSI_LEN = 14
 VOLUME_WINDOW = 20
 VOLUME_MULTIPLIER = 1.2
-ATR_LEN = 14
 STOP_ATR_MULTIPLIER = 0.5
 TARGET_ATR_MULTIPLIER = 1.0
-TRAIL_ACTIVATION_TARGET_FRACTION = 0.5
-TRAIL_DISTANCE_ATR_MULTIPLIER = 0.25
-PINE_BACKTEST_COMMISSION_PERCENT = 0.075
-PINE_INITIAL_CAPITAL = 1000.0
+BREAKEVEN_TARGET_FRACTION = 0.5
+PINE_BACKTEST_COMMISSION_PERCENT = 0.02
+PINE_INITIAL_CAPITAL = 20.0
 PINE_POSITION_PERCENT = 95.0
+USE_BREAKEVEN = True
+USE_MIDLINE_EXIT = True
 
 
 def _ema(values: list[float], period: int) -> list[float | None]:
@@ -48,7 +49,7 @@ def _sma(values: list[float], period: int) -> list[float | None]:
 
 
 def _rma(values: list[float | None], period: int) -> list[float | None]:
-    """Wilder's RMA, seeded with an SMA of the first period valid values."""
+    """Wilder RMA, seeded by the first SMA of valid values."""
     out: list[float | None] = [None] * len(values)
     seed: list[float] = []
     previous: float | None = None
@@ -72,23 +73,24 @@ def _indicators(candles: list[list[Any]]) -> dict[str, list[float | None]]:
     closes = [float(row[4]) for row in candles]
     volumes = [float(row[5]) for row in candles]
 
+    true_range: list[float | None] = [highs[0] - lows[0]]
     gains: list[float | None] = [None]
     losses: list[float | None] = [None]
-    true_range: list[float | None] = [highs[0] - lows[0]]
     for index in range(1, len(candles)):
-        change = closes[index] - closes[index - 1]
-        gains.append(max(change, 0.0))
-        losses.append(max(-change, 0.0))
+        previous_close = closes[index - 1]
         true_range.append(max(
             highs[index] - lows[index],
-            abs(highs[index] - closes[index - 1]),
-            abs(lows[index] - closes[index - 1]),
+            abs(highs[index] - previous_close),
+            abs(lows[index] - previous_close),
         ))
+        change = closes[index] - previous_close
+        gains.append(max(change, 0.0))
+        losses.append(max(-change, 0.0))
 
-    average_gain = _rma(gains, RSI_LEN)
-    average_loss = _rma(losses, RSI_LEN)
+    avg_gain = _rma(gains, RSI_LEN)
+    avg_loss = _rma(losses, RSI_LEN)
     rsi: list[float | None] = []
-    for gain, loss in zip(average_gain, average_loss):
+    for gain, loss in zip(avg_gain, avg_loss):
         if gain is None or loss is None:
             rsi.append(None)
         elif loss == 0:
@@ -96,100 +98,127 @@ def _indicators(candles: list[list[Any]]) -> dict[str, list[float | None]]:
         else:
             rsi.append(100.0 - 100.0 / (1.0 + gain / loss))
 
+    mid_high: list[float | None] = []
+    mid_low: list[float | None] = []
+    mid_line: list[float | None] = []
+    for index in range(len(candles)):
+        start = max(0, index - MIDLINE_LEN + 1)
+        range_high = max(highs[start:index + 1])
+        range_low = min(lows[start:index + 1])
+        mid_high.append(range_high)
+        mid_low.append(range_low)
+        mid_line.append((range_high + range_low) / 2.0)
+
     return {
-        "high": [float(value) for value in highs],
-        "low": [float(value) for value in lows],
-        "close": [float(value) for value in closes],
-        "volume": [float(value) for value in volumes],
+        "high": highs,
+        "low": lows,
+        "close": closes,
+        "volume": volumes,
         "ema_fast": _ema(closes, EMA_FAST_LEN),
         "ema_slow": _ema(closes, EMA_SLOW_LEN),
         "rsi": rsi,
         "volume_average": _sma(volumes, VOLUME_WINDOW),
         "atr": _rma(true_range, ATR_LEN),
+        "mid_high": mid_high,
+        "mid_low": mid_low,
+        "mid_line": mid_line,
     }
 
 
-def analyze(candles: list[list[Any]]) -> dict[str, Any]:
-    """Evaluate the latest completed 1m candle using the supplied Spot LONG rules."""
-    strategy_name = "BTC_1M_SPOT_EMA_RSI_VOLUME_TRAILING"
-    if len(candles) < VOLUME_WINDOW:
+def analyze(
+    candles: list[list[Any]],
+    position: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Evaluate the latest completed 1m candle and optional open position."""
+    strategy_name = "BTC_1M_SPOT_BLUE_MIDLINE_15"
+    minimum = max(MIDLINE_LEN, VOLUME_WINDOW, ATR_LEN + 1, RSI_LEN + 1, EMA_SLOW_LEN + 1)
+    if len(candles) < minimum:
         return {
-            "ready": False,
-            "signal": "HOLD",
-            "buy_signal": False,
-            "short_signal": False,
-            "reason": f"Aguardando histórico de 1m: {len(candles)}/{VOLUME_WINDOW} candles fechados.",
-            "interval": "1m",
-            "execution_mode": "SHADOW_ONLY",
-            "strategy": strategy_name,
-            "long_only": True,
-            "spot_short_supported": False,
+            "ready": False, "signal": "HOLD", "buy_signal": False,
+            "exit_signal": None, "reason": f"Aguardando histórico de 1m: {len(candles)}/{minimum} candles fechados.",
+            "interval": "1m", "execution_mode": "SHADOW_ONLY",
+            "strategy": strategy_name, "long_only": True,
         }
 
     ind = _indicators(candles)
     index = len(candles) - 1
     previous = index - 1
-    needed = ("ema_fast", "ema_slow", "rsi", "volume_average", "atr")
+    needed = ("ema_fast", "ema_slow", "rsi", "volume_average", "atr", "mid_line")
     if any(ind[key][index] is None for key in needed):
         return {
-            "ready": False,
-            "signal": "HOLD",
-            "buy_signal": False,
-            "short_signal": False,
-            "reason": "Indicadores ainda não possuem histórico suficiente.",
-            "interval": "1m",
-            "execution_mode": "SHADOW_ONLY",
-            "strategy": strategy_name,
-            "long_only": True,
-            "spot_short_supported": False,
+            "ready": False, "signal": "HOLD", "buy_signal": False,
+            "exit_signal": None, "reason": "Indicadores ainda não possuem histórico suficiente.",
+            "interval": "1m", "execution_mode": "SHADOW_ONLY",
+            "strategy": strategy_name, "long_only": True,
         }
 
     fast = float(ind["ema_fast"][index])
     slow = float(ind["ema_slow"][index])
     previous_fast = float(ind["ema_fast"][previous])
     previous_slow = float(ind["ema_slow"][previous])
+    close = float(ind["close"][index])
+    previous_close = float(ind["close"][previous])
+    high = float(ind["high"][index])
     rsi = float(ind["rsi"][index])
     volume = float(ind["volume"][index])
     volume_average = float(ind["volume_average"][index])
     atr = float(ind["atr"][index])
-    close = float(ind["close"][index])
+    mid_line = float(ind["mid_line"][index])
+    previous_mid_line = float(ind["mid_line"][previous])
+    range_high = float(ind["mid_high"][index])
+    range_low = float(ind["mid_low"][index])
 
-    bullish_cross = fast > slow and previous_fast <= previous_slow
+    ema_cross = fast > slow and previous_fast <= previous_slow and close > mid_line
+    mid_cross = close > mid_line and previous_close <= previous_mid_line and fast > slow
     rsi_ok = 50.0 < rsi < 70.0
     volume_ok = volume > volume_average * VOLUME_MULTIPLIER
-    buy_signal = bullish_cross and rsi_ok and volume_ok
+    buy_signal = (ema_cross or mid_cross) and rsi_ok and volume_ok and position is None
+
+    midline_crossunder = previous_close >= previous_mid_line and close < mid_line
+    exit_signal = "SELL" if position and USE_MIDLINE_EXIT and midline_crossunder else None
+    breakeven_trigger_price = None
+    breakeven_triggered = False
+    if position and USE_BREAKEVEN:
+        breakeven_trigger_price = float(position.get("breakeven_trigger_price") or 0.0)
+        breakeven_triggered = breakeven_trigger_price > 0 and high >= breakeven_trigger_price
 
     plan = None
     if buy_signal:
         initial_stop = close - atr * STOP_ATR_MULTIPLIER
         take_profit = close + atr * TARGET_ATR_MULTIPLIER
-        trail_activation_distance = atr * TARGET_ATR_MULTIPLIER * TRAIL_ACTIVATION_TARGET_FRACTION
-        trail_activation_price = close + trail_activation_distance
-        trail_distance = atr * TRAIL_DISTANCE_ATR_MULTIPLIER
+        breakeven_trigger_price = close + atr * TARGET_ATR_MULTIPLIER * BREAKEVEN_TARGET_FRACTION
         plan = {
             "direction": "LONG",
             "reference_entry": close,
             "initial_stop": initial_stop,
             "take_profit": take_profit,
-            "trail_activation_price": trail_activation_price,
-            "trail_activation_distance": trail_activation_distance,
-            "trail_distance": trail_distance,
+            "breakeven_trigger_price": breakeven_trigger_price,
+            "mid_line": mid_line,
+            "range_high": range_high,
+            "range_low": range_low,
+            "risk_distance": close - initial_stop,
+            "reward_distance": take_profit - close,
             "reward_risk": TARGET_ATR_MULTIPLIER / STOP_ATR_MULTIPLIER,
             "atr": atr,
         }
         signal = "BUY"
         reason = (
-            "BUY confirmado: cruzamento altista EMA 9/21, RSI entre 50 e 70 "
-            "e volume acima de SMA20 x 1,2. SL 0,5 ATR, TP 1,0 ATR e trailing "
-            "configurado para ativar a 50% do alvo com distância de 0,25 ATR. "
-            "Modo SHADOW; nenhuma ordem enviada."
+            "BUY confirmado: EMA 9/21 cruzou para alta ou o preço cruzou acima "
+            "da Linha Azul (meio da faixa de 15 candles de 1m), com RSI 50-70 "
+            "e volume acima de SMA20 x 1,2."
         )
+    elif exit_signal:
+        signal = "SELL"
+        reason = "Saída: candle de 1m fechou cruzando abaixo da Linha Azul (meio da faixa dos últimos 15 candles)."
+    elif position:
+        signal = "IN_POSITION"
+        reason = "Posição LONG aberta; acompanhando stop/alvo, breakeven e Linha Azul."
     else:
         missing = []
-        if not bullish_cross:
-            missing.append("sem cruzamento altista EMA 9/21")
+        if not (ema_cross or mid_cross):
+            missing.append("sem cruzamento de alta da EMA 9/21 ou da Linha Azul")
         if not rsi_ok:
-            missing.append("RSI fora do intervalo 50-70")
+            missing.append("RSI fora de 50-70")
         if not volume_ok:
             missing.append("volume não superou SMA20 x 1,2")
         signal = "HOLD"
@@ -201,10 +230,14 @@ def analyze(candles: list[list[Any]]) -> dict[str, Any]:
         "interval": "1m",
         "signal": signal,
         "buy_signal": buy_signal,
-        "short_signal": False,
+        "exit_signal": exit_signal,
+        "midline_crossunder": midline_crossunder,
+        "breakeven_triggered": breakeven_triggered,
+        "breakeven_trigger_price": breakeven_trigger_price,
         "reason": reason,
         "bar_open_time_ms": int(candles[index][0]),
         "close": close,
+        "high": high,
         "ema_fast": fast,
         "ema_slow": slow,
         "rsi": rsi,
@@ -212,11 +245,16 @@ def analyze(candles: list[list[Any]]) -> dict[str, Any]:
         "volume_average": volume_average,
         "volume_ratio": volume / volume_average if volume_average > 0 else None,
         "atr": atr,
-        "bullish_cross": bullish_cross,
+        "mid_line": mid_line,
+        "range_high": range_high,
+        "range_low": range_low,
+        "ema_cross": ema_cross,
+        "mid_cross": mid_cross,
         "rsi_ok": rsi_ok,
         "volume_ok": volume_ok,
         "plan": plan,
         "parameters": {
+            "midline_length": MIDLINE_LEN,
             "ema_fast": EMA_FAST_LEN,
             "ema_slow": EMA_SLOW_LEN,
             "rsi_period": RSI_LEN,
@@ -225,16 +263,14 @@ def analyze(candles: list[list[Any]]) -> dict[str, Any]:
             "atr_period": ATR_LEN,
             "stop_atr_multiplier": STOP_ATR_MULTIPLIER,
             "target_atr_multiplier": TARGET_ATR_MULTIPLIER,
-            "trail_activation_target_fraction": TRAIL_ACTIVATION_TARGET_FRACTION,
-            "trail_distance_atr_multiplier": TRAIL_DISTANCE_ATR_MULTIPLIER,
+            "use_breakeven": USE_BREAKEVEN,
+            "breakeven_target_fraction": BREAKEVEN_TARGET_FRACTION,
+            "use_midline_exit": USE_MIDLINE_EXIT,
             "initial_capital": PINE_INITIAL_CAPITAL,
             "position_percent": PINE_POSITION_PERCENT,
             "commission_percent_per_side": PINE_BACKTEST_COMMISSION_PERCENT,
-            "trailing_stop": True,
-            "trailing_parameters_recomputed_each_bar": True,
         },
         "execution_mode": "SHADOW_ONLY",
         "long_only": True,
         "spot_short_supported": False,
-        "webhook_placeholders_used": False,
     }
