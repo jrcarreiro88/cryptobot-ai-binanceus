@@ -40,6 +40,9 @@ MAX_RISK_PER_TRADE_USD = Decimal(os.getenv("MAX_RISK_PER_TRADE_USD", "0.50"))
 # Live execution remains disabled until historical walk-forward validation passes.
 LIVE_STRATEGY_ENABLED = os.getenv("LIVE_STRATEGY_ENABLED", "false").lower() in ("true", "1", "yes", "on")
 RECV_WINDOW = 5000
+TIME_SYNC_INTERVAL_SECONDS = 900
+TIME_SYNC_RETRY_SECONDS = 60
+UNKNOWN_EXECUTION_CODES = {-1000, -1001, -1006, -1007}
 
 stop_event = Event()
 
@@ -59,6 +62,15 @@ class BinanceAPIError(RuntimeError):
         self.payload = payload
 
 
+class BinanceExecutionUnknown(requests.RequestException):
+    """The exchange may have accepted an order; reconcile by its existing client ID."""
+
+    def __init__(self, status_code: int, payload: Any):
+        super().__init__(f"Binance.US execution status unknown (HTTP {status_code}): {payload}")
+        self.status_code = status_code
+        self.payload = payload
+
+
 class BinanceUS:
     """Signed Binance.US REST client using HMAC-SHA256."""
 
@@ -68,102 +80,114 @@ class BinanceUS:
         self.session = requests.Session()
         self.session.headers.update({"X-MBX-APIKEY": self.api_key, "User-Agent": "CryptoBotAI/1.0"})
         self.time_offset_ms = 0
+        self.last_sync_monotonic: float | None = None
+        self.last_sync_attempt_monotonic: float | None = None
         self.rules: dict[str, Any] | None = None
+
+    def _refresh_clock_if_due(self) -> None:
+        """Fail closed when the server clock has not been synchronized recently."""
+        now = time.monotonic()
+        sync_is_due = (
+            self.last_sync_monotonic is None
+            or now - self.last_sync_monotonic >= TIME_SYNC_INTERVAL_SECONDS
+        )
+        if not sync_is_due:
+            return
+
+        if (
+            self.last_sync_attempt_monotonic is not None
+            and now - self.last_sync_attempt_monotonic < TIME_SYNC_RETRY_SECONDS
+        ):
+            raise RuntimeError(
+                "A sincronização do relógio Binance.US falhou recentemente; "
+                "requisição assinada bloqueada por segurança."
+            )
+        self.sync_time()
 
     def _request(self, method: str, path: str, params: dict[str, Any] | None = None,
                  signed: bool = False) -> Any:
         payload = {k: v for k, v in (params or {}).items() if v is not None}
         if signed:
-            payload["timestamp"] = int(time.time() * 1000) + self.time_offset_ms
+            self._refresh_clock_if_due()
             payload["recvWindow"] = RECV_WINDOW
-            encoded_payload = urlencode(payload)
-            signature = hmac.new(
-                self.api_secret.encode(), encoded_payload.encode(), hashlib.sha256
-            ).hexdigest()
-            # Send exactly the percent-encoded bytes that were signed.
-            request_payload: Any = encoded_payload + "&signature=" + signature
-        else:
-            request_payload = payload
-        url = API_BASE + path
-        try:
-            if method.upper() in ("GET", "DELETE"):
-                response = self.session.request(method.upper(), url, params=request_payload, timeout=(5, 20))
+
+        # A timestamp rejection (-1021) is a definitive API rejection, so it is
+        # safe to resync and retry that exact request once. Every other ambiguous
+        # POST result (network error, -1006/-1007, or HTTP 5xx) is never retried here.
+        for attempt in range(2):
+            if signed:
+                payload["timestamp"] = int(time.time() * 1000) + self.time_offset_ms
+                encoded_payload = urlencode(payload)
+                signature = hmac.new(
+                    self.api_secret.encode(), encoded_payload.encode(), hashlib.sha256
+                ).hexdigest()
+                # Send exactly the percent-encoded bytes that were signed.
+                request_payload: Any = encoded_payload + "&signature=" + signature
             else:
-                headers = {"Content-Type": "application/x-www-form-urlencoded"} if signed else None
-                response = self.session.request(
-                    method.upper(), url, data=request_payload, headers=headers, timeout=(5, 20)
+                request_payload = payload
+
+            url = API_BASE + path
+            try:
+                if method.upper() in ("GET", "DELETE"):
+                    response = self.session.request(method.upper(), url, params=request_payload, timeout=(5, 20))
+                else:
+                    headers = {"Content-Type": "application/x-www-form-urlencoded"} if signed else None
+                    response = self.session.request(
+                        method.upper(), url, data=request_payload, headers=headers, timeout=(5, 20)
+                    )
+            except requests.RequestException:
+                # Never blindly retry a trade POST: its acceptance may be ambiguous.
+                raise
+
+            try:
+                data = response.json()
+            except ValueError:
+                data = {"text": response.text[:1000]}
+
+            error_code = data.get("code") if isinstance(data, dict) else None
+            if signed and error_code == -1021 and attempt == 0:
+                try:
+                    self.sync_time()
+                except Exception as sync_exc:
+                    log.exception(
+                        "Falha ao sincronizar relógio após -1021; a requisição original não será repetida."
+                    )
+                    raise BinanceAPIError(response.status_code, data) from sync_exc
+                log.warning(
+                    "Binance.US rejeitou timestamp (-1021); relógio sincronizado e mesma requisição "
+                    "será tentada uma única vez."
                 )
-        except requests.RequestException:
-            # Never blindly retry a trade POST: its acceptance may be ambiguous.
-            raise
-        try:
-            data = response.json()
-        except ValueError:
-            data = {"text": response.text[:1000]}
-        if not response.ok:
-            raise BinanceAPIError(response.status_code, data)
-        if isinstance(data, dict) and isinstance(data.get("code"), int) and data["code"] < 0:
-            raise BinanceAPIError(response.status_code, data)
-        return data
+                continue
+
+            if response.status_code >= 500 or error_code in UNKNOWN_EXECUTION_CODES:
+                # Binance.US documents these responses as execution-status unknown.
+                # Raising RequestException keeps the persisted pending intent intact;
+                # the worker reconciles it using the same client order ID.
+                raise BinanceExecutionUnknown(response.status_code, data)
+
+            if not response.ok:
+                raise BinanceAPIError(response.status_code, data)
+            if isinstance(data, dict) and isinstance(error_code, int) and error_code < 0:
+                raise BinanceAPIError(response.status_code, data)
+            return data
+
+        raise RuntimeError("Recuperação de timestamp excedeu o limite seguro de tentativas.")
 
     def sync_time(self) -> None:
+        """Estimate server clock offset using the midpoint of a /time request."""
+        self.last_sync_attempt_monotonic = time.monotonic()
+        local_start_ms = int(time.time() * 1000)
         server = self._request("GET", "/api/v3/time")
-        self.time_offset_ms = int(server["serverTime"]) - int(time.time() * 1000)
-
-    def exchange_info(self) -> dict[str, Any]:
-        data = self._request("GET", "/api/v3/exchangeInfo", {"symbol": SYMBOL})
-        symbols = data.get("symbols", [])
-        if not symbols:
-            raise RuntimeError(f"Par de negociação {SYMBOL} não encontrado na Binance.US.")
-        item = symbols[0]
-        if item.get("status") != "TRADING":
-            raise RuntimeError(f"{SYMBOL} não está disponível para negociação: {item.get('status')}.")
-        if item.get("baseAsset") != "BTC" or item.get("quoteAsset") != "USD":
-            raise RuntimeError(f"Par inesperado para este robô: {item.get('symbol')}. Esperado BTC/USD.")
-        if item.get("isSpotTradingAllowed") is False:
-            raise RuntimeError(f"{SYMBOL} não permite Spot Trading.")
-        if item.get("quoteOrderQtyMarketAllowed") is False:
-            raise RuntimeError(f"{SYMBOL} não permite compra MARKET por valor em USD (quoteOrderQty).")
-        if item.get("quoteOrderQtyMarketAllowed") is not True:
-            raise RuntimeError(f"{SYMBOL} não confirmou suporte a quoteOrderQty em ordens MARKET.")
-        permission_sets = item.get("permissionSets") or []
-        filters = {f["filterType"]: f for f in item.get("filters", []) if f.get("filterType")}
-        price_filter = filters.get("PRICE_FILTER", {})
-        lot_filter = filters.get("LOT_SIZE", {})
-        market_lot = filters.get("MARKET_LOT_SIZE", lot_filter)
-        if not price_filter.get("tickSize") or not lot_filter.get("stepSize"):
-            raise RuntimeError("Filtros PRICE_FILTER/LOT_SIZE não foram retornados pela Binance.US.")
-        market_step = Decimal(str(market_lot.get("stepSize", "0") or "0"))
-        if market_step <= 0:
-            market_step = Decimal(str(lot_filter["stepSize"]))
-        market_min_qty = Decimal(str(market_lot.get("minQty", "0") or "0"))
-        if market_min_qty <= 0:
-            market_min_qty = Decimal(str(lot_filter.get("minQty", "0") or "0"))
-        market_max_qty = Decimal(str(market_lot.get("maxQty", "0") or "0"))
-        market_min_notional = Decimal("0")
-        market_max_notional = None
-        mn = filters.get("MIN_NOTIONAL")
-        if mn and mn.get("applyToMarket") is True and mn.get("minNotional") is not None:
-            market_min_notional = Decimal(str(mn["minNotional"]))
-        nt = filters.get("NOTIONAL")
-        if nt:
-            if nt.get("applyMinToMarket") is True and nt.get("minNotional") is not None:
-                market_min_notional = max(market_min_notional, Decimal(str(nt["minNotional"])))
-            if nt.get("applyMaxToMarket") is True and nt.get("maxNotional") is not None:
-                market_max_notional = Decimal(str(nt["maxNotional"]))
-        return {
-            "symbol": item["symbol"],
-            "tick_size": Decimal(str(price_filter["tickSize"])),
-            "step_size": Decimal(str(lot_filter["stepSize"])),
-            "min_qty": Decimal(str(lot_filter.get("minQty", "0"))),
-            "market_step_size": market_step,
-            "market_min_qty": market_min_qty,
-            "market_max_qty": market_max_qty,
-            "min_notional": market_min_notional,
-            "market_max_notional": market_max_notional,
-            "permission_sets": permission_sets,
-            "max_asset_limits": {},
-        }
+        local_end_ms = int(time.time() * 1000)
+        server_time_ms = int(server["serverTime"])
+        local_midpoint_ms = (local_start_ms + local_end_ms) // 2
+        self.time_offset_ms = server_time_ms - local_midpoint_ms
+        self.last_sync_monotonic = time.monotonic()
+        self.last_sync_attempt_monotonic = self.last_sync_monotonic
+        log.info(
+            "BINANCE_TIME_SYNC | offset_ms=%s | round_trip_ms=%s",
+            self.time_offset_ms, max(0, local_end_ms - local_start_ms),
+        )
 
     def my_filters(self) -> dict[str, Any]:
         """Fetch account-specific symbol/asset filters, including MAX_ASSET."""
