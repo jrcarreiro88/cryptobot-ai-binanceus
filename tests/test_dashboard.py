@@ -60,7 +60,10 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(d["pine_scalping_candidate"]["signal"], "HOLD")
         self.assertEqual(d["strategy_reason"], "Aguardando confirmação")
         self.assert_private_fields_absent(d)
-        public_text = json.dumps(d)
+        # Exclude the generated timestamp from numeric leak checks so its
+        # fractional seconds cannot coincidentally contain a private test value.
+        public_payload = {key: value for key, value in d.items() if key != "updated_at"}
+        public_text = json.dumps(public_payload)
         for private_value in ("50000", "0.00019", "9.5", "12.5", "0.42"):
             self.assertNotIn(private_value, public_text)
         self.assertIn("Modo PAPER", " ".join(d["safety"]))

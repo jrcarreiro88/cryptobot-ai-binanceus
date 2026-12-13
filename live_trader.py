@@ -628,7 +628,9 @@ def attach_protection(api: BinanceUS, con: sqlite3.Connection,
         "quoteCost": float(summary["quote"]), "stop": float(stop),
         "target": float(target), "oco_list_id": int(oco["orderListId"]),
     })
-    log.info("Compra real confirmada e OCO ativa: qty=%s stop=%s target=%s", net_qty, stop, target)
+    execution_label = "PAPER" if os.getenv("BOT_MODE", "paper").strip().lower() == "paper" else "LIVE"
+    log.info("Compra %s confirmada e OCO ativa: qty=%s stop=%s target=%s",
+             execution_label, net_qty, stop, target)
 
 
 def reconcile_position(api: BinanceUS, con: sqlite3.Connection,
