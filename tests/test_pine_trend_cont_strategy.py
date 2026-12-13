@@ -87,6 +87,7 @@ class PineTrendContinuationTests(unittest.TestCase):
 
         candles, indicators = make_fixture()
         candles[-1][4] = candles[-2][2]
+        indicators["close"][-1] = candles[-1][4]
         self.assertIsNone(signal_at(candles, indicators, len(candles) - 1))
 
 
