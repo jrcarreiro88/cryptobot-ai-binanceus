@@ -1,0 +1,80 @@
+import unittest
+
+from pine_trend_cont_strategy import STRATEGY_ID, signal_at
+
+
+def make_fixture():
+    candles = [
+        [index * 60_000, 100.0, 100.8, 99.8, 100.3, 100.0]
+        for index in range(31)
+    ]
+    # Previous candle retests the fast EMA and the current candle breaks its high.
+    candles[-2] = [29 * 60_000, 100.0, 100.5, 100.0, 100.3, 100.0]
+    candles[-1] = [30 * 60_000, 100.4, 101.2, 100.3, 101.0, 106.0]
+
+    indicators = {
+        "ema_fast": [100.0] * 31,
+        "ema_slow": [100.2] * 31,
+        "rsi": [60.0] * 31,
+        "volume": [100.0] * 31,
+        "volume_average": [100.0] * 31,
+        "atr": [2.0] * 31,
+        "mid_line": [100.2] * 31,
+        "close": [100.3] * 31,
+    }
+    indicators["ema_fast"][-2] = 100.5
+    indicators["ema_fast"][-1] = 100.7
+    indicators["ema_slow"][-2] = 100.3
+    indicators["ema_slow"][-1] = 100.4
+    return candles, indicators
+
+
+class PineTrendContinuationTests(unittest.TestCase):
+    def test_valid_uptrend_pullback_reclaim_creates_long_plan(self):
+        candles, indicators = make_fixture()
+        result = signal_at(candles, indicators, len(candles) - 1)
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result["strategy"], STRATEGY_ID)
+        self.assertEqual(result["setup_type"], "PULLBACK_CONTINUATION")
+        self.assertAlmostEqual(result["reference_entry"], 101.0)
+        self.assertAlmostEqual(result["stop"], 100.0)
+        self.assertAlmostEqual(result["target"], 103.0)
+        self.assertAlmostEqual(result["breakeven_trigger"], 102.0)
+        self.assertTrue(result["diagnostics"]["trend_aligned"])
+        self.assertTrue(result["diagnostics"]["bullish_confirmation"])
+        self.assertTrue(result["diagnostics"]["volume_ok"])
+
+    def test_volume_threshold_is_strictly_greater_than_1_05(self):
+        candles, indicators = make_fixture()
+        indicators["volume"][-1] = 105.0
+        self.assertIsNone(signal_at(candles, indicators, len(candles) - 1))
+
+    def test_rsi_boundaries_are_excluded(self):
+        for boundary in (52.0, 68.0):
+            candles, indicators = make_fixture()
+            indicators["rsi"][-1] = boundary
+            with self.subTest(boundary=boundary):
+                self.assertIsNone(signal_at(candles, indicators, len(candles) - 1))
+
+    def test_no_signal_without_ema_alignment_or_rising_fast_ema(self):
+        candles, indicators = make_fixture()
+        indicators["ema_slow"][-1] = indicators["ema_fast"][-1]
+        self.assertIsNone(signal_at(candles, indicators, len(candles) - 1))
+
+        candles, indicators = make_fixture()
+        indicators["ema_fast"][-1] = indicators["ema_fast"][-2]
+        self.assertIsNone(signal_at(candles, indicators, len(candles) - 1))
+
+    def test_no_signal_without_previous_pullback_or_bullish_breakout(self):
+        candles, indicators = make_fixture()
+        candles[-2][3] = 101.0
+        self.assertIsNone(signal_at(candles, indicators, len(candles) - 1))
+
+        candles, indicators = make_fixture()
+        candles[-1][4] = candles[-2][2]
+        self.assertIsNone(signal_at(candles, indicators, len(candles) - 1))
+
+
+if __name__ == "__main__":
+    unittest.main()
