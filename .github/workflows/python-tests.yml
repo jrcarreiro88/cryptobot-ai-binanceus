@@ -19,6 +19,10 @@ jobs:
         run: python backtest_intraday.py --days 180 --fee 0.0002 --slippage-bps 5 --out backtest-results-180d
       - name: Historical backtest (365 days) with fees and slippage
         run: python backtest_intraday.py --days 365 --fee 0.0002 --slippage-bps 5 --out backtest-results-365d
+      - name: Replay Dec 12 consolidation (19:30-20:15 America/New_York)
+        run: python backtest_intraday.py --start-utc 2026-12-13T00:30:00Z --end-utc 2026-12-13T01:15:00Z --fee 0.0002 --slippage-bps 5 --out replay-consolidation
+      - name: Replay Dec 12 trend continuation (20:20-21:10 America/New_York)
+        run: python backtest_intraday.py --start-utc 2026-12-13T01:20:00Z --end-utc 2026-12-13T02:10:00Z --fee 0.0002 --slippage-bps 5 --out replay-trend-continuation
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -26,3 +30,5 @@ jobs:
           path: |
             backtest-results-180d/
             backtest-results-365d/
+            replay-consolidation/
+            replay-trend-continuation/
