@@ -1,0 +1,28 @@
+name: Hourly momentum 100-trade validation
+on:
+  push:
+    branches: ["research/momentum-100-hourly"]
+  pull_request:
+    branches: ["main"]
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements.txt
+      - run: python -m compileall -q .
+      - run: python -m unittest discover -s tests -p 'test_momentum_strategy.py' -v
+      - name: Hourly momentum with base costs
+        run: python backtest_momentum_hourly.py --days 365 --fee 0.001 --slippage-bps 10 --out momentum-hourly-base
+      - name: Hourly momentum with stressed costs
+        run: python backtest_momentum_hourly.py --days 365 --fee 0.002 --slippage-bps 20 --out momentum-hourly-stress
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: momentum-hourly-100-trade-results
+          path: |
+            momentum-hourly-base/
+            momentum-hourly-stress/
