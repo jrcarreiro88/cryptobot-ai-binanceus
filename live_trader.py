@@ -326,6 +326,13 @@ def add_event(con: sqlite3.Connection, kind: str, payload: dict[str, Any]) -> No
     con.commit()
 
 
+def audit_trade_stage(con: sqlite3.Connection, stage: str, **details: Any) -> None:
+    """Persist and log a factual execution milestone; this function never sends orders."""
+    payload = {"stage": stage, **details}
+    add_event(con, "TRADE_EXECUTION_AUDIT", payload)
+    log.info("TRADE_EXECUTION_AUDIT | %s", json.dumps(payload, separators=(",", ":"), default=str))
+
+
 def recent_trade_memory(con: sqlite3.Connection, limit: int = 20) -> list[dict[str, Any]]:
     rows = con.execute(
         "SELECT payload FROM live_events WHERE kind='LIVE_SELL' ORDER BY id DESC LIMIT ?",
@@ -503,6 +510,13 @@ def attach_protection(api: BinanceUS, con: sqlite3.Connection,
     state["traded_date_utc"] = str(pending.get("trading_date", pending.get("session_id", "")))
     save_state(con, state)
     summary = order_fill_summary(api, buy_order)
+    audit_trade_stage(
+        con, "BUY_FILL_CONFIRMED", symbol=SYMBOL,
+        order_status=str(buy_order.get("status", "")),
+        filled_qty=float(summary["qty"]), quote_spent=float(summary["quote"]),
+        average_fill_price=float(summary["average"]),
+        fees_quote=float(summary["fee_quote"]),
+    )
     net_qty = floor_to_step(summary["qty"] - summary["fee_base"], rules["step_size"])
     if net_qty < rules["min_qty"] or net_qty <= 0:
         state["halted"] = True
@@ -561,6 +575,12 @@ def attach_protection(api: BinanceUS, con: sqlite3.Connection,
     orders = oco.get("orders", [])
     if not oco.get("orderListId") or len(orders) < 2:
         raise RuntimeError("Binance.US não confirmou as duas pernas da OCO; estado mantido para reconciliação.")
+    audit_trade_stage(
+        con, "OCO_PROTECTION_CONFIRMED", symbol=SYMBOL,
+        order_list_status=str(oco.get("listOrderStatus", "EXECUTING")),
+        protective_order_count=len(orders),
+        stop_price=float(stop), take_profit_price=float(target),
+    )
     state["position"] = {
         "entry": float(entry_price), "qty": float(net_qty),
         "quoteCost": float(summary["quote"]), "entry_fee_quote": float(summary["fee_quote"]),
@@ -611,6 +631,10 @@ def reconcile_position(api: BinanceUS, con: sqlite3.Connection,
         save_state(con, state)
         return
 
+    audit_trade_stage(
+        con, "OCO_EXIT_STATUS_CONFIRMED", symbol=SYMBOL,
+        order_list_status=status, protective_order_count=len(position.get("oco_order_ids", [])),
+    )
     order_reports = [api.get_order_by_id(int(oid)) for oid in position.get("oco_order_ids", [])]
     filled = [o for o in order_reports if Decimal(str(o.get("executedQty", "0") or "0")) > 0]
     sold = {"qty": Decimal("0"), "quote": Decimal("0"), "fee_quote": Decimal("0")}
@@ -648,6 +672,12 @@ def reconcile_position(api: BinanceUS, con: sqlite3.Connection,
                 add_event(con, "CRITICAL_RESIDUAL_POSITION", {"qty": format(residual, "f"), "reason": state["halt_reason"]})
                 return
 
+    audit_trade_stage(
+        con, "SELL_FILL_AND_NET_RESULT_CONFIRMED", symbol=SYMBOL,
+        sold_qty=float(sold["qty"]), gross_proceeds=float(sold["quote"]),
+        exit_fees_quote=float(sold["fee_quote"]), entry_fees_quote=float(entry_fee),
+        net_pnl_after_reported_fees=float(pnl),
+    )
     state["daily_pnl"] = float(Decimal(str(state.get("daily_pnl", 0))) + pnl)
     trading_date = str(position.get("session_id", ""))
     state["position"] = None
@@ -748,6 +778,10 @@ def maybe_enter(api: BinanceUS, con: sqlite3.Connection,
 
     try:
         api.test_market_buy(budget)
+        audit_trade_stage(
+            con, "ORDER_TEST_ACCEPTED", symbol=SYMBOL,
+            quote_budget=float(budget), signal_bar=bar,
+        )
     except BinanceAPIError as exc:
         state["last_bar"] = bar
         state["last_error"] = "Validação da ordem rejeitada; nenhuma compra real enviada: " + str(exc)[:300]
@@ -780,18 +814,24 @@ def maybe_enter(api: BinanceUS, con: sqlite3.Connection,
     state["last_bar"] = bar
     state["last_signal"] = "BUY_PENDING"
     save_state(con, state)  # durable intent before submitting the real order
+    audit_trade_stage(
+        con, "LIVE_BUY_SUBMITTED", symbol=SYMBOL,
+        quote_budget=float(budget), signal_bar=bar,
+    )
 
     try:
         buy_response = api.market_buy(budget, buy_id)
     except requests.RequestException as exc:
         state["last_error"] = "Resultado da compra incerto; reconciliando por client order ID: " + str(exc)[:200]
         save_state(con, state)
+        audit_trade_stage(con, "LIVE_BUY_RESULT_UNCERTAIN", symbol=SYMBOL, error_type=type(exc).__name__)
         log.exception("Resultado da compra incerto; não será enviada outra ordem.")
         return
     except BinanceAPIError as exc:
         state["pending_entry"] = None
         state["last_error"] = str(exc)[:500]
         save_state(con, state)
+        audit_trade_stage(con, "LIVE_BUY_REJECTED", symbol=SYMBOL, error=str(exc)[:300])
         add_event(con, "BUY_REJECTED", {"reason": str(exc)[:500], "quote_budget": float(budget)})
         return
     attach_protection(api, con, state, pending, rules, buy_response)
