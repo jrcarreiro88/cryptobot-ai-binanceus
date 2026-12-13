@@ -402,16 +402,37 @@ def _without_trade_log(result: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in result.items() if key != "trade_log"}
 
 
-def _acceptance_checks(holdout: dict[str, Any]) -> dict[str, Any]:
+def _acceptance_checks(
+    holdout: dict[str, Any],
+    control_holdout: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     factor = holdout.get("profit_factor")
     factor_ok = (
         factor == "INFINITY"
         or (isinstance(factor, (float, int)) and factor > 1.25)
     )
+    drawdown = float(holdout.get("max_drawdown_usd", 0.0) or 0.0)
+    control_drawdown = (
+        float(control_holdout.get("max_drawdown_usd", 0.0) or 0.0)
+        if control_holdout is not None else None
+    )
+    drawdown_ok = (
+        control_drawdown is not None
+        and drawdown <= control_drawdown * 1.20
+    )
     return {
+        "has_completed_trades": holdout.get("trades", 0) > 0,
         "positive_average_net_pnl": holdout.get("average_net_pnl_per_trade_usd", 0) > 0,
         "profit_factor_above_1_25": bool(holdout.get("trades", 0) and factor_ok),
-        "has_completed_trades": holdout.get("trades", 0) > 0,
+        "profit_factor_below_1_15_discard": bool(
+            holdout.get("trades", 0)
+            and isinstance(factor, (float, int))
+            and factor < 1.15
+        ),
+        "max_drawdown_within_20_percent_of_control": bool(drawdown_ok),
+        "variant_max_drawdown_usd": drawdown,
+        "control_max_drawdown_usd": control_drawdown,
+        "max_allowed_drawdown_usd": control_drawdown * 1.20 if control_drawdown is not None else None,
     }
 
 
@@ -502,7 +523,7 @@ def walk_forward_report(
             "development_windows": strategy_windows[TREND_CONT_STRATEGY],
             "final_holdout": holdouts[TREND_CONT_STRATEGY],
             "final_holdout_acceptance_checks": _acceptance_checks(
-                holdouts[TREND_CONT_STRATEGY]
+                holdouts[TREND_CONT_STRATEGY], holdouts[CONTROL_STRATEGY]
             ),
         },
         "comparison_windows": comparison_windows,
@@ -564,7 +585,9 @@ def main() -> None:
             "slippage_per_side": slippage,
             "original": _without_trade_log(original),
             "variant_b": _without_trade_log(variant_b),
-            "variant_b_acceptance_checks": _acceptance_checks(_without_trade_log(variant_b)),
+            "variant_b_acceptance_checks": _acceptance_checks(
+                _without_trade_log(variant_b), _without_trade_log(original)
+            ),
         }
         _write_trade_csv(out_dir / "trades-original.csv", original["trade_log"])
         _write_trade_csv(out_dir / "trades-variant-b.csv", variant_b["trade_log"])
