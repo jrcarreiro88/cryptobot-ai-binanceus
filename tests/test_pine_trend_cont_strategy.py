@@ -26,6 +26,7 @@ def make_fixture():
     indicators["ema_fast"][-1] = 100.7
     indicators["ema_slow"][-2] = 100.3
     indicators["ema_slow"][-1] = 100.4
+    indicators["close"][-1] = 101.0
     return candles, indicators
 
 
