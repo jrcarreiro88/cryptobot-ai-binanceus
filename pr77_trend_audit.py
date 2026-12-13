@@ -430,7 +430,6 @@ def generate_signals(
             continue
         close = float(candles[index][4])
         open_price = float(candles[index][1])
-        prev_open = float(candles[previous][1])
         prev_close = float(candles[previous][4])
         prev_low = float(candles[previous][3])
         prev_high = float(candles[previous][2])
@@ -458,13 +457,11 @@ def generate_signals(
             prev_low <= ema20_prev * 1.002
             or prev_low <= ema50_prev * 1.002
         )
-        previous_candle_receded = prev_close < prev_open
         previous_close_holds_ema50 = prev_close >= ema50_prev
         continuation_confirmed = close > open_price and close > prev_high
         if (
             ema50_rising
             and pullback_zone_touch
-            and previous_candle_receded
             and previous_close_holds_ema50
             and continuation_confirmed
         ):
@@ -1084,7 +1081,7 @@ def audit_dataset(
             },
             "TREND_PULLBACK": {
                 "regime": "Completed signal close > EMA200 AND EMA50 > EMA200 AND current EMA50 > previous EMA50.",
-                "pullback": "Previous candle must be bearish (previous close < previous open), previous low <= previous EMA20 x 1.002 OR previous EMA50 x 1.002, and previous close >= previous EMA50.",
+                "pullback": "Previous low <= previous EMA20 x 1.002 OR previous EMA50 x 1.002, and previous close >= previous EMA50. The pullback is defined by the low touching the moving-average zone; no extra candle-body direction filter is added.",
                 "confirmation": "Current completed candle close > current open AND current close > previous candle high.",
                 "entry": "Next candle open +5 bps.",
                 "stop": "Entry fill - 1.5 x ATR14 measured on the signal candle.",

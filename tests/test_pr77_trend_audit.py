@@ -67,6 +67,27 @@ class SignalTests(unittest.TestCase):
         signals = generate_signals(candles, indicators)
         self.assertIn(index, signals["TREND_PULLBACK"])
 
+    def test_pullback_does_not_add_an_unlisted_red_candle_body_filter(self):
+        size = WARMUP_BARS + 2
+        candles = [candle(i) for i in range(size)]
+        indicators = empty_indicators(size)
+        prev = WARMUP_BARS - 1
+        index = WARMUP_BARS
+        candles[prev][1] = 100.7
+        candles[prev][2] = 102.0
+        candles[prev][3] = 100.1
+        candles[prev][4] = 100.8  # green candle, low still touches the EMA20 zone
+        candles[index][1] = 102.0
+        candles[index][2] = 104.0
+        candles[index][3] = 101.5
+        candles[index][4] = 103.0
+        indicators["ema20"][prev] = 100.0
+        indicators["ema_50"][prev] = 100.0
+        indicators["ema_50"][index] = 100.5
+        indicators["ema_200"][index] = 99.0
+        signals = generate_signals(candles, indicators)
+        self.assertIn(index, signals["TREND_PULLBACK"])
+
     def test_pullback_rejected_when_previous_close_loses_ema50(self):
         size = WARMUP_BARS + 2
         candles = [candle(i) for i in range(size)]
