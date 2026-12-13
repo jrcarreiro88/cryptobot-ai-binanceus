@@ -277,6 +277,26 @@ def init_db() -> sqlite3.Connection:
     con.execute("PRAGMA synchronous=FULL")
     con.execute("CREATE TABLE IF NOT EXISTS live_state (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)")
     con.execute("CREATE TABLE IF NOT EXISTS live_events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL)")
+    con.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tradingview_alerts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id TEXT NOT NULL UNIQUE,
+            action TEXT NOT NULL,
+            symbol TEXT NOT NULL,
+            price REAL NOT NULL,
+            bar_time_ms INTEGER NOT NULL,
+            received_at REAL NOT NULL,
+            status TEXT NOT NULL,
+            result TEXT NOT NULL DEFAULT '',
+            payload TEXT NOT NULL
+        )
+        """
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_tradingview_alerts_status "
+        "ON tradingview_alerts(status, id)"
+    )
     initial = {
         "position": None, "pending_entry": None, "daily_pnl": 0.0,
         "day": datetime.now(timezone.utc).date().isoformat(), "halted": False,
@@ -1195,7 +1215,134 @@ def fetch_closed_candles(api: BinanceUS) -> dict[str, list[list[Any]]]:
     return {"1m": api.klines("1m", 50)[:-1]}
 
 
-def main() -> None:
+def pending_tradingview_alerts(con: sqlite3.Connection, limit: int = 20) -> list[dict[str, Any]]:
+    """Return unprocessed, authenticated TradingView BUY intents."""
+    rows = con.execute(
+        """
+        SELECT id, event_id, action, symbol, price, bar_time_ms, received_at
+        FROM tradingview_alerts
+        WHERE status='PENDING'
+        ORDER BY id ASC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    return [
+        {
+            "id": row[0], "event_id": row[1], "action": row[2], "symbol": row[3],
+            "price": float(row[4]), "bar_time_ms": int(row[5]), "received_at": float(row[6]),
+        }
+        for row in rows
+    ]
+
+
+def update_tradingview_alert(
+    con: sqlite3.Connection,
+    alert_id: int,
+    status: str,
+    result: str,
+) -> None:
+    con.execute(
+        "UPDATE tradingview_alerts SET status=?, result=? WHERE id=? AND status='PENDING'",
+        (status, str(result)[:500], alert_id),
+    )
+    con.commit()
+
+
+def process_pending_tradingview_alerts(
+    api: BinanceUS,
+    con: sqlite3.Connection,
+    state: dict[str, Any],
+    rules: dict[str, Any],
+    scalp: dict[str, Any],
+    scalp_bar: int,
+) -> None:
+    """Only route a webhook BUY through the existing Pine-validated OCO order engine."""
+    alerts = pending_tradingview_alerts(con)
+    if not alerts:
+        return
+
+    now = time.time()
+    for alert in alerts:
+        alert_id = alert["id"]
+        if now - alert["received_at"] > 180:
+            update_tradingview_alert(con, alert_id, "EXPIRED", "Alerta venceu antes de ser processado.")
+            continue
+        if alert["action"] != "buy" or alert["symbol"] != "BTCUSD":
+            update_tradingview_alert(con, alert_id, "REJECTED", "Apenas BUY BTCUSD é aceito pelo motor Pine.")
+            continue
+        if alert["bar_time_ms"] < scalp_bar:
+            update_tradingview_alert(con, alert_id, "REJECTED_STALE_BAR", "O candle do alerta já não é o último candle fechado.")
+            continue
+        if alert["bar_time_ms"] > scalp_bar:
+            # Public candle data may be a few seconds behind the webhook. Keep it queued.
+            continue
+        if state.get("position") or state.get("pending_entry"):
+            update_tradingview_alert(con, alert_id, "REJECTED_POSITION_OPEN", "Já existe posição ou entrada pendente.")
+            continue
+        if state.get("halted"):
+            update_tradingview_alert(con, alert_id, "REJECTED_BOT_HALTED", "O robô está pausado por segurança.")
+            continue
+        if not LIVE_STRATEGY_ENABLED:
+            update_tradingview_alert(con, alert_id, "REJECTED_LIVE_DISABLED", "LIVE_STRATEGY_ENABLED não está habilitado.")
+            continue
+        if scalp.get("signal") != "BUY" or not scalp.get("plan"):
+            update_tradingview_alert(
+                con, alert_id, "REJECTED_PINE_MISMATCH",
+                "O motor local não confirmou a mesma condição de compra da estratégia Pine.",
+            )
+            continue
+        pine_close = float(scalp.get("close") or 0.0)
+        if pine_close <= 0 or abs(alert["price"] - pine_close) / pine_close > 0.005:
+            update_tradingview_alert(
+                con, alert_id, "REJECTED_PRICE_MISMATCH",
+                "Preço do alerta difere mais de 0,5% do candle Binance.US validado.",
+            )
+            continue
+
+        plan = scalp["plan"]
+        trading_date = datetime.fromtimestamp(scalp_bar / 1000.0, tz=timezone.utc).date().isoformat()
+        live_signal = {
+            "signal": "BUY",
+            "entry_price": plan["reference_entry"],
+            "stop_price": plan["initial_stop"],
+            "target_price": plan["take_profit"],
+            "atr14": plan["atr"],
+            "risk_distance": plan["risk_distance"],
+            "reward_distance": plan["reward_distance"],
+            "reward_risk": plan["reward_risk"],
+            "fair_price": plan["mid_line"],
+            "trading_date": trading_date,
+            "setup_type": "PINE_BLUE_MIDLINE_15",
+            "strategy_id": "BTC_1M_SPOT_BLUE_MIDLINE_15",
+            "breakeven_trigger_price": plan["breakeven_trigger_price"],
+            "breakeven_stop_price": plan["reference_entry"],
+            "midline_exit_enabled": False,
+            "allow_multiple_daily": True,
+        }
+        maybe_enter(api, con, state, rules, live_signal, scalp_bar)
+        state = load_state(con)
+        position = state.get("position") or {}
+        pending = state.get("pending_entry") or {}
+        strategy_id = "BTC_1M_SPOT_BLUE_MIDLINE_15"
+        if position.get("strategy_id") == strategy_id or pending.get("strategy_id") == strategy_id:
+            update_tradingview_alert(
+                con, alert_id, "ORDER_SUBMITTED",
+                "Alerta validado pelo Pine local e encaminhado ao executor Binance.US com proteção OCO.",
+            )
+            add_event(con, "TRADINGVIEW_BUY_VALIDATED", {
+                "event_id": alert["event_id"], "bar_time_ms": scalp_bar,
+            })
+        elif int(state.get("last_bar", 0)) >= scalp_bar:
+            update_tradingview_alert(
+                con, alert_id, "PROCESSED_NO_ORDER",
+                state.get("last_signal") or "A entrada foi bloqueada pelos limites do executor.",
+            )
+        # If the order engine did not consume the candle yet, leave this alert pending
+        # so transient exchange/account checks can be retried without creating a new order.
+
+
+def main(*, serve_dashboard: bool = True) -> None:
     if os.getenv("BOT_MODE", "live").lower() != "live":
         raise RuntimeError("Este serviço foi configurado exclusivamente para BOT_MODE=live.")
     if os.getenv("DRY_RUN", "false").lower() in ("true", "1", "yes", "on"):
@@ -1212,22 +1359,24 @@ def main() -> None:
         msg = "Aguardando BINANCEUS_API_KEY e BINANCEUS_API_SECRET no Railway. Nenhuma ordem será enviada."
         set_setup_state(con, msg)
         public_api = BinanceUS("", "")
-        dashboard = start_dashboard(con, public_api)
+        dashboard = start_dashboard(con, public_api) if serve_dashboard else None
         log.warning(msg)
         while not stop_event.wait(30):
             pass
-        dashboard.shutdown()
+        if dashboard is not None:
+            dashboard.shutdown()
         con.close()
         return
     if not live_enabled:
         msg = "Credenciais presentes, mas LIVE_TRADING_ENABLED não está true. Nenhuma ordem será enviada."
         set_setup_state(con, msg)
         public_api = BinanceUS("", "")
-        dashboard = start_dashboard(con, public_api)
+        dashboard = start_dashboard(con, public_api) if serve_dashboard else None
         log.warning(msg)
         while not stop_event.wait(30):
             pass
-        dashboard.shutdown()
+        if dashboard is not None:
+            dashboard.shutdown()
         con.close()
         return
 
@@ -1266,7 +1415,7 @@ def main() -> None:
         state["halt_reason"] = ""
     save_state(con, state)
 
-    dashboard = start_dashboard(con, api)
+    dashboard = start_dashboard(con, api) if serve_dashboard else None
     log.info("CryptoBot AI LIVE online | %s | order cap=$%s | exposure cap=$%s | daily stop=$%s | poll=%ss",
              SYMBOL, MAX_ORDER_USD, MAX_EXPOSURE_USD, MAX_DAILY_LOSS_USD, POLL_SECONDS)
     add_event(con, "BOT_STARTED_LIVE", {
@@ -1313,12 +1462,14 @@ def main() -> None:
                 )
                 if can_analyze:
                     candle_data = fetch_closed_candles(api)
-                    # Evaluate the selected BTC Spot Blue Midline Pine strategy on each newly closed 1m candle.
-                    # Buy only on its EMA/midline cross + RSI/volume conditions; manage breakeven and midline exits.
+                    # The webhook is only an entry transport. The worker recalculates
+                    # the exact local Pine rules before any BUY can reach maybe_enter().
                     closed1m = candle_data.get("1m", [])
                     if closed1m:
                         scalp_bar = int(closed1m[-1][0])
-                        if scalp_bar > int(state.get("last_pine_scalping_bar", 0)):
+                        has_pending_webhook = bool(pending_tradingview_alerts(con, limit=1))
+                        is_new_bar = scalp_bar > int(state.get("last_pine_scalping_bar", 0))
+                        if is_new_bar or has_pending_webhook:
                             current_position = state.get("position")
                             scalp = analyze_pine_scalping(closed1m, position=current_position)
                             scalp["execution_mode"] = "LIVE_ENABLED" if LIVE_STRATEGY_ENABLED else "SHADOW_ONLY"
@@ -1326,43 +1477,26 @@ def main() -> None:
                                 scalp["active_stop"] = current_position.get("stop")
                                 scalp["active_target"] = current_position.get("target")
                                 scalp["breakeven_active"] = bool(current_position.get("breakeven_active"))
-                            state["pine_scalping_candidate"] = scalp
-                            state["last_pine_scalping_bar"] = scalp_bar
-                            state["last_signal"] = scalp.get("signal", "HOLD")
-                            state["strategy_reason"] = scalp.get("reason", "")
-                            add_event(con, "PINE_SCALPING_CANDIDATE", scalp)
-                            save_state(con, state)
-                            log.info(
-                                "PINE_BLUE_MIDLINE | interval=1m | signal=%s | ready=%s | live_enabled=%s | reason=%s",
-                                scalp.get("signal"), scalp.get("ready"), LIVE_STRATEGY_ENABLED, scalp.get("reason"),
-                            )
 
-                            if current_position:
-                                manage_pine_position(api, con, state, rules, scalp, scalp_bar)
-                            elif scalp.get("signal") == "BUY" and scalp.get("plan"):
-                                plan = scalp["plan"]
-                                trading_date = datetime.fromtimestamp(
-                                    scalp_bar / 1000.0, tz=timezone.utc
-                                ).date().isoformat()
-                                live_signal = {
-                                    "signal": "BUY",
-                                    "entry_price": plan["reference_entry"],
-                                    "stop_price": plan["initial_stop"],
-                                    "target_price": plan["take_profit"],
-                                    "atr14": plan["atr"],
-                                    "risk_distance": plan["risk_distance"],
-                                    "reward_distance": plan["reward_distance"],
-                                    "reward_risk": plan["reward_risk"],
-                                    "fair_price": plan["mid_line"],
-                                    "trading_date": trading_date,
-                                    "setup_type": "PINE_BLUE_MIDLINE_15",
-                                    "strategy_id": "BTC_1M_SPOT_BLUE_MIDLINE_15",
-                                    "breakeven_trigger_price": plan["breakeven_trigger_price"],
-                                    "breakeven_stop_price": plan["reference_entry"],
-                                    "midline_exit_enabled": False,
-                                    "allow_multiple_daily": True,
-                                }
-                                maybe_enter(api, con, state, rules, live_signal, scalp_bar)
+                            if is_new_bar:
+                                state["pine_scalping_candidate"] = scalp
+                                state["last_pine_scalping_bar"] = scalp_bar
+                                state["last_signal"] = scalp.get("signal", "HOLD")
+                                state["strategy_reason"] = scalp.get("reason", "")
+                                add_event(con, "PINE_SCALPING_CANDIDATE", scalp)
+                                save_state(con, state)
+                                log.info(
+                                    "PINE_BLUE_MIDLINE | interval=1m | signal=%s | ready=%s | live_enabled=%s | reason=%s",
+                                    scalp.get("signal"), scalp.get("ready"), LIVE_STRATEGY_ENABLED, scalp.get("reason"),
+                                )
+
+                                if current_position:
+                                    manage_pine_position(api, con, state, rules, scalp, scalp_bar)
+
+                            if has_pending_webhook:
+                                process_pending_tradingview_alerts(
+                                    api, con, load_state(con), rules, scalp, scalp_bar
+                                )
                 state = load_state(con)
                 state["last_cycle_at"] = utc_now().isoformat()
                 save_state(con, state)
@@ -1385,7 +1519,8 @@ def main() -> None:
                               time.monotonic() - cycle_started, bool(state.get("halted")))
             stop_event.wait(POLL_SECONDS)
     finally:
-        dashboard.shutdown()
+        if dashboard is not None:
+            dashboard.shutdown()
         con.close()
 
 

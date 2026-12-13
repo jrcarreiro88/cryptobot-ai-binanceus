@@ -1,0 +1,95 @@
+//@version=5
+strategy(
+     "BTC 1m Spot Bot [Binance.US | $20 USD | Linha Azul 15m Final]",
+     overlay=true,
+     initial_capital=20,
+     default_qty_type=strategy.percent_of_equity,
+     default_qty_value=95,
+     commission_type=strategy.commission.percent,
+     commission_value=0.02)
+
+// Use this strategy on BINANCEUS:BTCUSD, timeframe 1 minute.
+// The Railway endpoint accepts this alert only after its local Pine mirror
+// independently confirms the same BUY on the exact same closed candle.
+webhookSecret = input.string("", "Railway webhook secret (24+ characters)")
+
+// 1. Strategy inputs
+midLen       = input.int(15, "Período da Linha Azul (candles de 1m)", minval=5)
+atrLen       = input.int(14, "Período do ATR", minval=1)
+slMult       = input.float(0.5, "Stop Loss (ATR)", step=0.1)
+tpMult       = input.float(1.0, "Take Profit (ATR)", step=0.1)
+useBreakeven = input.bool(true, "Mover Stop para Entrada em 50% do Alvo")
+useMidExit   = input.bool(false, "Vender se perder a Linha Azul (desativado)")
+
+emaFastLen   = input.int(9, "EMA Rápida")
+emaSlowLen   = input.int(21, "EMA Lenta")
+rsiLen       = input.int(14, "Período RSI")
+volMult      = input.float(1.2, "Filtro de Volume (Média x)", step=0.1)
+
+// 2. Indicators and Blue Line
+highRange = ta.highest(high, midLen)
+lowRange  = ta.lowest(low, midLen)
+midLine   = (highRange + lowRange) / 2.0
+
+atr      = ta.atr(atrLen)
+emaFast  = ta.ema(close, emaFastLen)
+emaSlow  = ta.ema(close, emaSlowLen)
+rsi      = ta.rsi(close, rsiLen)
+volMa    = ta.sma(volume, 20)
+volOk    = volume > (volMa * volMult)
+
+emaCross = ta.crossover(emaFast, emaSlow) and close > midLine
+midCross = ta.crossover(close, midLine) and emaFast > emaSlow
+longCond = (emaCross or midCross) and rsi > 50 and rsi < 70 and volOk
+
+// 3. Risk management
+var float entryPrice = na
+var float stopLoss   = na
+var float takeProfit = na
+var float trailAct   = na
+
+if longCond and strategy.position_size == 0
+    entryPrice := close
+    stopLoss   := entryPrice - (atr * slMult)
+    takeProfit := entryPrice + (atr * tpMult)
+    trailAct   := entryPrice + (atr * tpMult * 0.5)
+    strategy.entry("COMPRA", strategy.long, alert_message="buy")
+
+    // Signal at the confirmed 1m candle close (not the later broker-emulator fill).
+    // The webhook sends an intent only; Railway rechecks this exact candle locally.
+    if str.length(webhookSecret) >= 24
+        alert(
+             '{"secret":"' + webhookSecret +
+             '","action":"buy","ticker":"' + syminfo.tickerid +
+             '","price":' + str.tostring(close, format.mintick) +
+             ',"bar_time_ms":' + str.tostring(time) +
+             ',"event_id":"' + syminfo.tickerid + '-BUY-' + str.tostring(time) + '"}',
+             alert.freq_once_per_bar_close)
+
+if strategy.position_size > 0 and useBreakeven and high >= trailAct
+    stopLoss := math.max(stopLoss, entryPrice)
+
+// 4. Exchange-side live exits are placed as Binance.US OCO by Railway.
+// Pine's tester keeps the same stop/target levels for backtest parity.
+if strategy.position_size > 0
+    strategy.exit(
+         "Saída Alvo/Stop",
+         from_entry="COMPRA",
+         stop=stopLoss,
+         limit=takeProfit,
+         alert_message="sell")
+    if useMidExit and ta.crossunder(close, midLine)
+        strategy.close("COMPRA", comment="Perdeu Linha Azul 15m", alert_message="sell")
+
+if strategy.position_size == 0
+    entryPrice := na
+    stopLoss   := na
+    takeProfit := na
+    trailAct   := na
+
+// 5. Visual plots
+plot(midLine, "Linha Azul (Meio 15 candles)", color=color.blue, linewidth=2)
+plot(highRange, "Máxima 15 candles", color=color.new(color.gray, 60), style=plot.style_stepline)
+plot(lowRange, "Mínima 15 candles", color=color.new(color.gray, 60), style=plot.style_stepline)
+plot(strategy.position_size != 0 ? stopLoss : na, "Stop Loss", color=color.red, style=plot.style_linebr, linewidth=2)
+plot(strategy.position_size != 0 ? takeProfit : na, "Take Profit", color=color.green, style=plot.style_linebr, linewidth=2)
