@@ -14,9 +14,9 @@ from pine_scalping_strategy import (
 )
 
 STRATEGY_ID = "PINE_TREND_CONT"
-VOLUME_MULTIPLIER = 1.05
-RSI_MIN_EXCLUSIVE = 52.0
-RSI_MAX_EXCLUSIVE = 68.0
+VOLUME_MULTIPLIER = 1.0
+RSI_MIN_INCLUSIVE = 50.0
+RSI_MAX_INCLUSIVE = 68.0
 PULLBACK_TOLERANCE = 0.0005
 
 
@@ -27,19 +27,30 @@ def signal_at(
 ) -> dict[str, Any] | None:
     """Return a closed-candle continuation BUY plan, or None.
 
-    Rules:
-    - Current trend regime: EMA9 > EMA21, close > Blue Line, and EMA9 rising.
-    - Previous candle retests EMA9 or Blue Line within the stated 0.05% tolerance.
-    - Current candle is bullish and closes above the previous candle's high.
-    - 52 < RSI < 68 and volume > SMA20 * 1.05.
-    - Stop/target/breakeven distances match the original Pine strategy (0.5/1.0 ATR).
+    Rules follow the supplied research specification:
+    - Regime: EMA9 > EMA21, close > Blue Line, and EMA9 rising.
+    - Pullback: prior or current candle low touches the higher of EMA9/Blue
+      Line, allowing the configured 0.05% tolerance above that support zone.
+    - Confirmation: current candle closes green and above the prior candle high.
+    - Momentum: 50 <= RSI(14) <= 68.
+    - Volume: current volume >= SMA20 * 1.0 by default.
+    - Risk: same 0.5 ATR stop, 1.0 ATR target and 50%-to-target breakeven.
+
+    Indicator arrays are supplied by the same Pine-compatible indicator engine
+    used by the control strategy, so no pandas/numpy dependency or second
+    indicator implementation can cause control/variant calculation drift.
     """
     if index <= 0 or index >= len(candles):
         return None
 
     required = ("ema_fast", "ema_slow", "rsi", "volume_average", "atr", "mid_line", "close")
-    if any(indicators.get(name) is None or indicators[name][index] is None
-           or indicators[name][index - 1] is None for name in required):
+    if any(
+        indicators.get(name) is None
+        or len(indicators[name]) <= index
+        or indicators[name][index] is None
+        or indicators[name][index - 1] is None
+        for name in required
+    ):
         return None
 
     previous = index - 1
@@ -47,27 +58,25 @@ def signal_at(
     slow = float(indicators["ema_slow"][index])
     previous_fast = float(indicators["ema_fast"][previous])
     close = float(indicators["close"][index])
-    previous_close = float(indicators["close"][previous])
     mid_line = float(indicators["mid_line"][index])
-    previous_mid_line = float(indicators["mid_line"][previous])
     rsi = float(indicators["rsi"][index])
     volume = float(indicators["volume"][index])
     volume_average = float(indicators["volume_average"][index])
     atr = float(indicators["atr"][index])
 
     current_open = float(candles[index][1])
+    current_low = float(candles[index][3])
     previous_high = float(candles[previous][2])
     previous_low = float(candles[previous][3])
 
     trend_aligned = fast > slow and close > mid_line and fast > previous_fast
-    pullback_to_ema = previous_low <= previous_fast * (1.0 + PULLBACK_TOLERANCE)
-    pullback_to_midline = previous_low <= previous_mid_line * (1.0 + PULLBACK_TOLERANCE)
-    pullback_reclaim = pullback_to_ema or pullback_to_midline
-    bullish_confirmation = close > current_open and close > previous_high
-    momentum_ok = RSI_MIN_EXCLUSIVE < rsi < RSI_MAX_EXCLUSIVE
-    volume_ok = volume_average > 0 and volume > volume_average * VOLUME_MULTIPLIER
+    support_zone = max(fast, mid_line) * (1.0 + PULLBACK_TOLERANCE)
+    touched_support = previous_low <= support_zone or current_low <= support_zone
+    bullish_resume = close > current_open and close > previous_high
+    rsi_ok = RSI_MIN_INCLUSIVE <= rsi <= RSI_MAX_INCLUSIVE
+    volume_ok = volume_average > 0 and volume >= volume_average * VOLUME_MULTIPLIER
 
-    if not (trend_aligned and pullback_reclaim and bullish_confirmation and momentum_ok and volume_ok):
+    if not (trend_aligned and touched_support and bullish_resume and rsi_ok and volume_ok):
         return None
     if atr <= 0:
         return None
@@ -87,10 +96,10 @@ def signal_at(
         "strategy": STRATEGY_ID,
         "diagnostics": {
             "trend_aligned": trend_aligned,
-            "pullback_to_ema": pullback_to_ema,
-            "pullback_to_midline": pullback_to_midline,
-            "bullish_confirmation": bullish_confirmation,
-            "momentum_ok": momentum_ok,
+            "support_zone": support_zone,
+            "touched_support": touched_support,
+            "bullish_resume": bullish_resume,
+            "rsi_ok": rsi_ok,
             "volume_ok": volume_ok,
             "volume_ratio": volume / volume_average if volume_average > 0 else None,
         },
