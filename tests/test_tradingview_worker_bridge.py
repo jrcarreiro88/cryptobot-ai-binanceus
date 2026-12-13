@@ -74,6 +74,68 @@ class TradingViewWorkerBridgeTests(unittest.TestCase):
         row = self.con.execute("SELECT status FROM tradingview_alerts WHERE event_id='evt-1'").fetchone()
         self.assertEqual(row[0], "ORDER_SUBMITTED")
 
+    def test_local_pine_buy_reaches_executor_without_webhook_alert(self):
+        self.con.execute("DELETE FROM tradingview_alerts")
+        self.con.commit()
+        plan = {
+            "reference_entry": 100.0,
+            "initial_stop": 99.5,
+            "take_profit": 101.0,
+            "atr": 1.0,
+            "risk_distance": 0.5,
+            "reward_distance": 1.0,
+            "reward_risk": 2.0,
+            "mid_line": 99.0,
+            "breakeven_trigger_price": 100.5,
+        }
+        scalp = {"signal": "BUY", "plan": plan, "close": 100.0}
+
+        with patch.object(live_trader, "LIVE_STRATEGY_ENABLED", True), patch.object(
+            live_trader, "maybe_enter"
+        ) as enter:
+            routed = live_trader.execute_local_pine_buy(
+                object(), self.con, {}, scalp, self.bar_time
+            )
+
+        self.assertTrue(routed)
+        enter.assert_called_once()
+        signal_data = enter.call_args.args[4]
+        self.assertEqual(signal_data["strategy_id"], "BTC_1M_SPOT_BLUE_MIDLINE_15")
+        self.assertEqual(signal_data["entry_price"], 100.0)
+        self.assertEqual(signal_data["stop_price"], 99.5)
+        self.assertEqual(signal_data["target_price"], 101.0)
+        self.assertFalse(signal_data["midline_exit_enabled"])
+
+    def test_local_pine_buy_does_not_duplicate_an_existing_position(self):
+        self.con.execute(
+            "UPDATE live_state SET payload=? WHERE id=1",
+            (json.dumps({"position": {"strategy_id": "BTC_1M_SPOT_BLUE_MIDLINE_15"}}),),
+        )
+        self.con.commit()
+        scalp = {
+            "signal": "BUY",
+            "plan": {
+                "reference_entry": 100.0, "initial_stop": 99.5,
+                "take_profit": 101.0, "atr": 1.0, "risk_distance": 0.5,
+                "reward_distance": 1.0, "reward_risk": 2.0,
+                "mid_line": 99.0, "breakeven_trigger_price": 100.5,
+            },
+        }
+        with patch.object(live_trader, "maybe_enter") as enter:
+            routed = live_trader.execute_local_pine_buy(
+                object(), self.con, {}, scalp, self.bar_time
+            )
+        self.assertFalse(routed)
+        enter.assert_not_called()
+
+    def test_non_buy_candidate_never_reaches_local_executor(self):
+        with patch.object(live_trader, "maybe_enter") as enter:
+            routed = live_trader.execute_local_pine_buy(
+                object(), self.con, {}, {"signal": "HOLD", "plan": None}, self.bar_time
+            )
+        self.assertFalse(routed)
+        enter.assert_not_called()
+
     def test_webhook_buy_is_rejected_when_local_pine_conditions_do_not_match(self):
         scalp = {"signal": "HOLD", "plan": None, "close": 100.0}
         with patch.object(live_trader, "LIVE_STRATEGY_ENABLED", True), patch.object(

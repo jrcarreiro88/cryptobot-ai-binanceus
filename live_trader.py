@@ -1250,6 +1250,64 @@ def update_tradingview_alert(
     con.commit()
 
 
+def build_live_pine_signal(scalp: dict[str, Any], scalp_bar: int) -> dict[str, Any] | None:
+    """Map one locally confirmed Pine BUY candle to the protected live executor format."""
+    plan = scalp.get("plan")
+    required = (
+        "reference_entry", "initial_stop", "take_profit", "atr",
+        "risk_distance", "reward_distance", "reward_risk",
+        "mid_line", "breakeven_trigger_price",
+    )
+    if scalp.get("signal") != "BUY" or not isinstance(plan, dict):
+        return None
+    if any(key not in plan or plan[key] is None for key in required):
+        return None
+
+    trading_date = datetime.fromtimestamp(scalp_bar / 1000.0, tz=timezone.utc).date().isoformat()
+    return {
+        "signal": "BUY",
+        "entry_price": plan["reference_entry"],
+        "stop_price": plan["initial_stop"],
+        "target_price": plan["take_profit"],
+        "atr14": plan["atr"],
+        "risk_distance": plan["risk_distance"],
+        "reward_distance": plan["reward_distance"],
+        "reward_risk": plan["reward_risk"],
+        "fair_price": plan["mid_line"],
+        "trading_date": trading_date,
+        "setup_type": "PINE_BLUE_MIDLINE_15",
+        "strategy_id": "BTC_1M_SPOT_BLUE_MIDLINE_15",
+        "breakeven_trigger_price": plan["breakeven_trigger_price"],
+        "breakeven_stop_price": plan["reference_entry"],
+        "midline_exit_enabled": False,
+        "allow_multiple_daily": True,
+    }
+
+
+def execute_local_pine_buy(
+    api: BinanceUS,
+    con: sqlite3.Connection,
+    rules: dict[str, Any],
+    scalp: dict[str, Any],
+    scalp_bar: int,
+) -> bool:
+    """Execute a confirmed local Pine BUY without requiring a TradingView webhook."""
+    live_signal = build_live_pine_signal(scalp, scalp_bar)
+    if live_signal is None:
+        return False
+
+    state = load_state(con)
+    # A webhook handled earlier in this cycle may already have submitted the same entry.
+    # Never send a second order when a position, pending entry, or safety halt exists.
+    if state.get("position") or state.get("pending_entry") or state.get("halted"):
+        return False
+
+    maybe_enter(api, con, state, rules, live_signal, scalp_bar)
+    log.info("PINE_LOCAL_BUY_HANDOFF | bar=%s | strategy=%s",
+             scalp_bar, live_signal["strategy_id"])
+    return True
+
+
 def process_pending_tradingview_alerts(
     api: BinanceUS,
     con: sqlite3.Connection,
@@ -1301,26 +1359,13 @@ def process_pending_tradingview_alerts(
             )
             continue
 
-        plan = scalp["plan"]
-        trading_date = datetime.fromtimestamp(scalp_bar / 1000.0, tz=timezone.utc).date().isoformat()
-        live_signal = {
-            "signal": "BUY",
-            "entry_price": plan["reference_entry"],
-            "stop_price": plan["initial_stop"],
-            "target_price": plan["take_profit"],
-            "atr14": plan["atr"],
-            "risk_distance": plan["risk_distance"],
-            "reward_distance": plan["reward_distance"],
-            "reward_risk": plan["reward_risk"],
-            "fair_price": plan["mid_line"],
-            "trading_date": trading_date,
-            "setup_type": "PINE_BLUE_MIDLINE_15",
-            "strategy_id": "BTC_1M_SPOT_BLUE_MIDLINE_15",
-            "breakeven_trigger_price": plan["breakeven_trigger_price"],
-            "breakeven_stop_price": plan["reference_entry"],
-            "midline_exit_enabled": False,
-            "allow_multiple_daily": True,
-        }
+        live_signal = build_live_pine_signal(scalp, scalp_bar)
+        if live_signal is None:
+            update_tradingview_alert(
+                con, alert_id, "REJECTED_PINE_MISMATCH",
+                "O plano local de entrada Pine está incompleto ou inválido.",
+            )
+            continue
         maybe_enter(api, con, state, rules, live_signal, scalp_bar)
         state = load_state(con)
         position = state.get("position") or {}
@@ -1498,6 +1543,12 @@ def main(*, serve_dashboard: bool = True) -> None:
                                 process_pending_tradingview_alerts(
                                     api, con, load_state(con), rules, scalp, scalp_bar
                                 )
+
+                            # TradingView is an optional alert transport, not a required
+                            # dependency. A locally confirmed BUY must also reach the
+                            # same guarded Binance.US/OCO executor.
+                            if is_new_bar and scalp.get("signal") == "BUY":
+                                execute_local_pine_buy(api, con, rules, scalp, scalp_bar)
                 state = load_state(con)
                 state["last_cycle_at"] = utc_now().isoformat()
                 save_state(con, state)
