@@ -543,6 +543,28 @@ def walk_forward_report(
     control_positive = positive_period_count(strategy_windows[CONTROL_STRATEGY])
     variant_positive = positive_period_count(strategy_windows[TREND_CONT_STRATEGY])
     guarded_positive = positive_period_count(strategy_windows[GUARDED_STRATEGY])
+    decisions: dict[str, dict[str, Any]] = {}
+    for strategy in (CONTROL_STRATEGY, TREND_CONT_STRATEGY, GUARDED_STRATEGY):
+        holdout = holdouts[strategy]
+        factor = holdout.get("profit_factor")
+        holdout_positive = float(holdout.get("net_pnl_usd", 0.0)) > 0
+        factor_pass = factor == "INFINITY" or (
+            isinstance(factor, (int, float)) and factor > 1.25
+        )
+        reasons = []
+        if not holdout_positive:
+            reasons.append("HOLDOUT_NET_PNL_NOT_POSITIVE")
+        if not factor_pass:
+            reasons.append("HOLDOUT_PROFIT_FACTOR_NOT_ABOVE_1_25")
+        decisions[strategy] = {
+            "status": "APPROVED_FOR_FURTHER_RISK_REVIEW" if not reasons else "REJECTED_FOR_THIS_SAMPLE",
+            "holdout_net_positive": holdout_positive,
+            "holdout_profit_factor_above_1_25": bool(factor_pass),
+            "development_positive_periods": positive_period_count(strategy_windows[strategy]),
+            "development_periods": periods,
+            "rejection_reasons": reasons,
+            "live_trading_authorized": False,
+        }
     return {
         "walk_forward_periods": periods,
         "development_positive_periods": control_positive,
@@ -575,6 +597,7 @@ def walk_forward_report(
             TREND_CONT_STRATEGY: holdouts[TREND_CONT_STRATEGY],
             GUARDED_STRATEGY: holdouts[GUARDED_STRATEGY],
         },
+        "strategy_decisions": decisions,
         "holdout_is_separate": True,
         "parameters_selected_on_holdout": False,
     }
