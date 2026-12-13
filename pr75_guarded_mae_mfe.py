@@ -285,9 +285,10 @@ def _gap_report(candles: list[list[Any]], interval: str) -> tuple[list[dict[str,
 def _vision_month_daily_plan(now_utc: datetime) -> tuple[list[date], list[date]]:
     current_month = date(now_utc.year, now_utc.month, 1)
     monthly = _month_starts(VISION_START, current_month)
-    # Binance publishes daily archives on the following day. Keep a two-day
-    # safety lag so an as-yet-unpublished file is not mistaken for data loss.
-    latest_daily_date = now_utc.date() - timedelta(days=2)
+    # Binance says daily archives are available on the following day. Probe
+    # through yesterday; a missing trailing date is reported as not yet
+    # published, while a missing date followed by later files is an interior gap.
+    latest_daily_date = now_utc.date() - timedelta(days=1)
     daily = (
         _dates_in_month(current_month, latest_daily_date)
         if latest_daily_date >= current_month else []
@@ -308,6 +309,8 @@ def fetch_binance_vision_dataset(
     manifest: list[dict[str, Any]] = []
     missing_monthly: list[str] = []
     fallback_days_missing: list[str] = []
+    current_daily_missing: list[str] = []
+    current_daily_verified: list[str] = []
     monthly_verified = 0
     daily_verified = 0
     monthly_fallback_count = 0
@@ -352,19 +355,37 @@ def fetch_binance_vision_dataset(
         day_candles, entry = fetch_verified_vision_archive(interval, "daily", day_text)
         manifest.append({"source": "binance_vision", "interval": interval, "kind": "daily_current_month", **entry})
         if day_candles is None:
-            fallback_days_missing.append(day_text)
+            current_daily_missing.append(day_text)
         else:
             collected.extend(day_candles)
             daily_verified += 1
+            current_daily_verified.append(day_text)
         time.sleep(0.015)
 
     ordered, ordering = _deduplicate_and_sort(collected)
     gaps, segments = _gap_report(ordered, interval)
     expected_daily_count = len(daily_plan)
-    data_coverage_complete = (
+    current_daily_missing_set = set(current_daily_missing)
+    current_daily_tail_unavailable: list[str] = []
+    for day in reversed(daily_plan):
+        day_text = day.isoformat()
+        if day_text in current_daily_missing_set:
+            current_daily_tail_unavailable.append(day_text)
+        else:
+            break
+    current_daily_tail_unavailable.reverse()
+    current_daily_interior_missing = sorted(
+        current_daily_missing_set - set(current_daily_tail_unavailable)
+    )
+    archive_coverage_complete_through_last_available = (
         len(missing_monthly) == monthly_fallback_count
         and not fallback_days_missing
+        and not current_daily_interior_missing
         and monthly_verified + monthly_fallback_count == expected_monthly_count
+    )
+    data_coverage_complete = (
+        archive_coverage_complete_through_last_available
+        and not current_daily_tail_unavailable
     )
     report = {
         "source": "Binance Vision official public archive",
@@ -373,7 +394,7 @@ def fetch_binance_vision_dataset(
         "interval": interval,
         "requested_start_utc": "2021-01-01T00:00:00+00:00",
         "archive_strategy": "monthly for completed months; daily for the current partial month; daily fallback is explicit for a missing monthly ZIP",
-        "current_month_daily_safety_lag_days": 2,
+        "current_month_daily_safety_lag_days": 1,
         "current_month_daily_dates_requested": [day.isoformat() for day in daily_plan],
         "monthly_archives_expected": expected_monthly_count,
         "monthly_archives_checksum_validated": monthly_verified,
@@ -399,12 +420,21 @@ def fetch_binance_vision_dataset(
             "indicator_warmup_restart_after_each_gap": True,
             "trade_state_carried_across_gaps": False,
         },
+        "timestamp_normalization": {
+            "cutover_utc": "2025-01-01T00:00:00+00:00",
+            "raw_unit_before_cutover": "13-digit milliseconds",
+            "raw_unit_from_cutover": "16-digit microseconds",
+            "canonical_unit": "epoch milliseconds",
+            "records_normalized_from_milliseconds": sum(1 for row in ordered if int(row[0]) < CUTOFF_MS),
+            "records_normalized_from_microseconds": sum(1 for row in ordered if int(row[0]) >= CUTOFF_MS),
+            "timestamp_boundary_validation_applied_to_every_open_and_close_time": True,
+        },
         "first_candle_utc": _iso_ms(int(ordered[0][0])) if ordered else None,
         "last_candle_utc": _iso_ms(int(ordered[-1][0])) if ordered else None,
     }
     if ordering["conflicting_duplicate_count"]:
         report["dataset_status"] = "CONFLICTING_DUPLICATES"
-    elif not data_coverage_complete:
+    elif not archive_coverage_complete_through_last_available:
         report["dataset_status"] = "INCOMPLETE_ARCHIVE_COVERAGE"
     elif not ordered:
         report["dataset_status"] = "EMPTY"
@@ -498,6 +528,12 @@ def fetch_binance_us_dataset(
             "synthetic_candles": 0,
             "indicator_warmup_restart_after_each_gap": True,
             "trade_state_carried_across_gaps": False,
+        },
+        "timestamp_normalization": {
+            "raw_exchange_unit": "milliseconds",
+            "canonical_unit": "epoch milliseconds",
+            "records_normalized": len(ordered),
+            "conversion_required": False,
         },
         "first_candle_utc": _iso_ms(int(ordered[0][0])) if ordered else None,
         "last_candle_utc": _iso_ms(int(ordered[-1][0])) if ordered else None,
@@ -785,6 +821,7 @@ def analyze_guarded_mae_mfe(
             "stop_event": "First post-entry candle whose low touches the unchanged GUARDED signal stop.",
             "mae_before_recovery": "Lowest low from entry through the first close with modeled net P&L > 0, divided by signal ATR; absent where no net recovery occurs in that horizon.",
             "first_candle_negative": "Reported both as close below fill and net mark-to-market <= 0 after modeled costs.",
+            "first_candle_low_below_fill_caution": "This is mechanically expected in many/all long entries because the fill is next-bar open plus positive slippage and the bar low is at or below its open; do not treat this percentage alone as proof of late entries.",
             "truncated_windows": "If fewer than 1/3/6/12 candles remain before the series end or a data gap, that horizon is excluded from its aggregate and counted as incomplete.",
             "overlapping_signals": "Signals are independent telemetry observations, not combined into a portfolio backtest.",
         },

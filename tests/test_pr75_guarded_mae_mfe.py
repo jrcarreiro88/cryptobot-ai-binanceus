@@ -19,6 +19,7 @@ from pr75_guarded_mae_mfe import (
     fetch_verified_vision_archive,
     _write_csv,
     normalize_spot_timestamp,
+    _vision_month_daily_plan,
 )
 
 
@@ -28,6 +29,16 @@ def make_zip(csv_text: str) -> bytes:
         archive.writestr("BTCUSDT-1h-2021-01.csv", csv_text)
     return stream.getvalue()
 
+
+
+class VisionArchivePlanTests(unittest.TestCase):
+    def test_current_month_plan_probes_through_yesterday(self):
+        now = datetime(2026, 12, 13, 3, 0, tzinfo=timezone.utc)
+        monthly, daily = _vision_month_daily_plan(now)
+        self.assertEqual(monthly[0].isoformat(), "2021-01-01")
+        self.assertEqual(monthly[-1].isoformat(), "2026-11-01")
+        self.assertEqual(daily[0].isoformat(), "2026-12-01")
+        self.assertEqual(daily[-1].isoformat(), "2026-12-12")
 
 class TimestampNormalizationTests(unittest.TestCase):
     def test_milliseconds_before_2025(self):
