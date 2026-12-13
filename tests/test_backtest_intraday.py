@@ -123,7 +123,7 @@ class PineMinuteBacktestTests(unittest.TestCase):
         candles = make_candles()
         indicators = make_indicators()
         # A valid Variant B signal on candle 23, followed by the next-bar entry.
-        candles[22] = [22 * 60_000, 100.0, 100.5, 100.0, 100.3, 100.0]
+        candles[22] = [22 * 60_000, 100.4, 100.5, 100.0, 100.3, 100.0]
         candles[23] = [23 * 60_000, 100.4, 101.2, 100.3, 101.0, 106.0]
         indicators["ema_fast"] = [100.0] * len(candles)
         indicators["ema_slow"] = [100.2] * len(candles)
