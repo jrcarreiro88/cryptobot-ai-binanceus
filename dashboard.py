@@ -33,6 +33,14 @@ h1{font-size:25px;margin:0}h2{font-size:17px;margin:0}.sub,.muted,.small{color:v
 .chart-meta{font-size:12px;color:var(--muted)}
 .chart-legend{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin-top:8px}
 .legend-dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}
+.activity-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.activity-item{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:#101a2d;min-width:0}
+.activity-title{font-size:13px;font-weight:650;display:flex;justify-content:space-between;gap:10px}
+.activity-time,.activity-reason{font-size:11px;color:var(--muted);margin-top:4px;overflow-wrap:anywhere}
+.activity-buy{color:var(--green)}.activity-sell,.activity-alert{color:var(--red)}.activity-be{color:#b8a2ff}.activity-wait{color:var(--amber)}
+.chart-legend span{white-space:nowrap}
+@media(max-width:600px){.activity-list{grid-template-columns:1fr}.chart-canvas{height:340px}}
+
 
 @media(max-width:750px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:460px){main{padding:16px 11px 35px}.grid{gap:8px}.card{padding:12px}.v{font-size:19px}.metrics{gap:8px}}
@@ -57,14 +65,23 @@ h1{font-size:25px;margin:0}h2{font-size:17px;margin:0}.sub,.muted,.small{color:v
   </div>
   <canvas id="tradeChart" class="chart-canvas" aria-label="Gráfico ao vivo de candles BTC/USD com Linha Azul e níveis de operação"></canvas>
   <div class="chart-legend">
-    <span><i class="legend-dot" style="background:#3bd69f"></i>Alta</span>
-    <span><i class="legend-dot" style="background:#ff6877"></i>Baixa</span>
-    <span><i class="legend-dot" style="background:#3988ff"></i>Linha Azul 15 candles</span>
+    <span><i class="legend-dot" style="background:#3bd69f"></i>Candle alta / compra</span>
+    <span><i class="legend-dot" style="background:#ff6877"></i>Candle baixa / venda</span>
+    <span><i class="legend-dot" style="background:#3988ff"></i>Linha Azul / meio 15</span>
+    <span><i class="legend-dot" style="background:#f5c451"></i>EMA 9</span>
+    <span><i class="legend-dot" style="background:#c28cff"></i>EMA 21</span>
+    <span><i class="legend-dot" style="background:#8c9aad"></i>Máxima / mínima 15</span>
     <span><i class="legend-dot" style="background:#ff6877"></i>Stop Loss</span>
     <span><i class="legend-dot" style="background:#3bd69f"></i>Take Profit</span>
+    <span><i class="legend-dot" style="background:#e6edf7"></i>Entrada</span>
+    <span><i class="legend-dot" style="background:#b8a2ff"></i>Breakeven</span>
+    <span><i class="legend-dot" style="background:#ffc66d"></i>Volume</span>
   </div>
   <div class="chart-meta" id="chart-position">Sem posição aberta no robô.</div>
+  <div class="chart-meta" id="chart-signal-reason" style="margin-top:8px">Aguardando sinal calculado no último candle fechado.</div>
 </div>
+<div class="section"><h2>Histórico visual de compras, vendas e proteções</h2><span class="pill">Eventos reais do robô</span></div>
+<div class="activity-list" id="trade-events"><div class="activity-item">Carregando histórico do robô…</div></div>
 <div class="section"><h2>Estratégia selecionada · 1 minuto</h2><span class="pill">Somente LONG Spot</span></div>
 <div class="card">
   <div class="metrics">
@@ -98,62 +115,175 @@ const $=id=>document.getElementById(id);
 const money=n=>n==null?"—":Number(n).toLocaleString("en-US",{style:"currency",currency:"USD"});
 const val=(id,n,d=2)=>$(id).textContent=n==null?"—":Number(n).toFixed(d);
 let lastChartData=null;
+function emaSeries(values,period){
+ const alpha=2/(period+1),out=[];let previous=null;
+ values.forEach(v=>{previous=previous==null?v:alpha*v+(1-alpha)*previous;out.push(previous);});
+ return out;
+}
+function rollingLines(bars,period){
+ const mid=[],upper=[],lower=[];
+ bars.forEach((bar,i)=>{
+  const window=bars.slice(Math.max(0,i-period+1),i+1);
+  const hi=Math.max(...window.map(x=>x.high)),lo=Math.min(...window.map(x=>x.low));
+  upper.push(hi);lower.push(lo);mid.push((hi+lo)/2);
+ });
+ return {mid,upper,lower};
+}
+function chartEventList(events){
+ const root=$("trade-events");if(!root)return;
+ const selected=(events||[]).filter(e=>["ENTRY","EXIT","BREAKEVEN","ALERT","BLOCKED","BUY_SIGNAL","WEBHOOK"].includes(e.marker)).slice(-14).reverse();
+ root.replaceChildren();
+ if(!selected.length){const empty=document.createElement("div");empty.className="activity-item";empty.textContent="Ainda não existem compras, vendas ou proteções registradas no histórico recente.";root.appendChild(empty);return;}
+ selected.forEach(e=>{
+  const card=document.createElement("div");card.className="activity-item";
+  const title=document.createElement("div");title.className="activity-title";
+  const label=document.createElement("span");label.textContent=e.label||e.kind;
+  label.className= e.marker==="ENTRY"||e.marker==="BUY_SIGNAL"?"activity-buy":
+   e.marker==="EXIT"?"activity-sell":e.marker==="BREAKEVEN"?"activity-be":
+   e.marker==="ALERT"?"activity-alert":"activity-wait";
+  const price=document.createElement("span");price.textContent=e.price==null?"":money(e.price);
+  title.append(label,price);
+  const time=document.createElement("div");time.className="activity-time";time.textContent=new Date(e.timestamp*1000).toLocaleString("pt-BR");
+  const reason=document.createElement("div");reason.className="activity-reason";reason.textContent=e.reason||"Registro de evento do robô.";
+  card.append(title,time,reason);root.appendChild(card);
+ });
+}
 function drawTradeChart(payload){
- const canvas=$("tradeChart");
- if(!canvas)return;
- const rect=canvas.getBoundingClientRect();
- const w=Math.max(320,rect.width),h=Math.max(280,rect.height),dpr=window.devicePixelRatio||1;
+ const canvas=$("tradeChart");if(!canvas)return;
+ const rect=canvas.getBoundingClientRect(),w=Math.max(320,rect.width),h=Math.max(280,rect.height),dpr=window.devicePixelRatio||1;
  canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);
- const ctx=canvas.getContext("2d");ctx.setTransform(dpr,0,0,dpr,0,0);
- ctx.clearRect(0,0,w,h);
- const bars=(payload.bars||[]).slice(-100);
+ const ctx=canvas.getContext("2d");ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);
+ const allBars=payload.bars||[],visibleStart=Math.max(0,allBars.length-100);
+ const bars=allBars.slice(visibleStart),events=payload.activity||[];
  if(!bars.length){ctx.fillStyle="#8fa1bd";ctx.fillText("Aguardando candles da Binance.US…",20,35);return;}
- const pos=payload.position||null;
- let low=Math.min(...bars.map(b=>b.low)),high=Math.max(...bars.map(b=>b.high));
+ const pos=payload.position||null,signal=payload.strategy_signal||{},plan=signal.plan||null;
+ const closes=allBars.map(b=>b.close),ema9=emaSeries(closes,9).slice(visibleStart),ema21=emaSeries(closes,21).slice(visibleStart);
+ const range=rollingLines(allBars,15),blue=range.mid.slice(visibleStart),rangeHigh=range.upper.slice(visibleStart),rangeLow=range.lower.slice(visibleStart);
  const levels=[];
- if(pos){for(const v of [pos.entry,pos.stop,pos.target])if(Number.isFinite(Number(v)))levels.push(Number(v));}
- if(Number.isFinite(Number(payload.current_price)))levels.push(Number(payload.current_price));
- low=Math.min(low,...levels);high=Math.max(high,...levels);
- const pad=(high-low||1)*0.08;low-=pad;high+=pad;
- const left=74,right=18,top=18,bottom=32,plotW=w-left-right,plotH=h-top-bottom;
- const y=v=>top+(high-v)/(high-low)*plotH;
- const x=i=>left+(i+.5)*plotW/bars.length;
+ if(pos){[pos.entry,pos.stop,pos.target,pos.breakeven].forEach(v=>{if(v!=null)levels.push(Number(v));});}
+ if(plan){[plan.reference_entry,plan.initial_stop,plan.take_profit,plan.breakeven_trigger_price].forEach(v=>{if(v!=null)levels.push(Number(v));});}
+ if(payload.current_price!=null)levels.push(Number(payload.current_price));
+ events.forEach(e=>{if(e.price!=null&&e.marker!=="WAIT")levels.push(Number(e.price));});
+ let low=Math.min(...bars.map(b=>b.low),...levels),high=Math.max(...bars.map(b=>b.high),...levels);
+ if(!Number.isFinite(low)||!Number.isFinite(high)){low=0;high=1;}
+ const pad=(high-low||1)*0.10;low-=pad;high+=pad;
+ const left=78,right=20,top=18,bottom=34,plotW=w-left-right,plotH=h-top-bottom;
+ const priceBottom=top+plotH*.77,priceH=priceBottom-top,volTop=priceBottom+8,volBottom=h-bottom-8;
+ const y=v=>top+(high-v)/(high-low)*priceH,x=i=>left+(i+.5)*plotW/bars.length;
+ const minVisibleTime=bars[0].time,maxVisibleTime=bars[bars.length-1].time+60;
+ const eventX=e=>{
+  const t=Number(e.bar_time??e.timestamp);
+  if(!Number.isFinite(t)||t<minVisibleTime-60||t>maxVisibleTime+60)return null;
+  let index=0,best=Infinity;
+  bars.forEach((bar,i)=>{const diff=Math.abs(bar.time-t);if(diff<best){best=diff;index=i;}});
+  return x(index);
+ };
  ctx.font="11px system-ui";ctx.textBaseline="middle";
  for(let i=0;i<=4;i++){
   const value=high-(high-low)*i/4,yy=y(value);
   ctx.strokeStyle="#26334d";ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(left,yy);ctx.lineTo(w-right,yy);ctx.stroke();
   ctx.fillStyle="#9aabc3";ctx.textAlign="right";ctx.fillText("$"+value.toLocaleString("en-US",{maximumFractionDigits:2}),left-8,yy);
  }
- const cw=Math.max(2,Math.min(10,plotW/bars.length*.66));
- bars.forEach((b,i)=>{
-  const xx=x(i),up=b.close>=b.open,color=up?"#3bd69f":"#ff6877";
-  ctx.strokeStyle=color;ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(xx,y(b.high));ctx.lineTo(xx,y(b.low));ctx.stroke();
-  const yo=y(Math.max(b.open,b.close)),yc=y(Math.min(b.open,b.close));
-  ctx.fillStyle=color;ctx.fillRect(xx-cw/2,yo,cw,Math.max(1,yc-yo));
+ // Volume histogram under the price chart.
+ const maxVol=Math.max(...bars.map(b=>b.volume),1),barW=Math.max(2,Math.min(10,plotW/bars.length*.68));
+ bars.forEach((bar,i)=>{
+  const xx=x(i),vh=(bar.volume/maxVol)*(volBottom-volTop),up=bar.close>=bar.open;
+  ctx.fillStyle=up?"rgba(59,214,159,.34)":"rgba(255,104,119,.34)";
+  ctx.fillRect(xx-barW/2,volBottom-vh,barW,vh);
  });
- // Recreate the Pine Blue Line: midpoint of the last 15 one-minute highs/lows.
- ctx.strokeStyle="#3988ff";ctx.lineWidth=2;ctx.beginPath();let started=false;
- bars.forEach((b,i)=>{
-  const start=Math.max(0,i-14),hi=Math.max(...bars.slice(start,i+1).map(q=>q.high)),lo=Math.min(...bars.slice(start,i+1).map(q=>q.low));
-  const yy=y((hi+lo)/2),xx=x(i);
-  if(!started){ctx.moveTo(xx,yy);started=true;}else ctx.lineTo(xx,yy);
- });ctx.stroke();
- const drawLevel=(value,color,label,dash)=>{
-  if(!Number.isFinite(Number(value)))return;
-  const yy=y(Number(value));ctx.save();ctx.strokeStyle=color;ctx.setLineDash(dash||[5,4]);ctx.beginPath();ctx.moveTo(left,yy);ctx.lineTo(w-right,yy);ctx.stroke();
-  ctx.setLineDash([]);ctx.fillStyle=color;ctx.textAlign="left";ctx.fillText(label+" $"+Number(value).toLocaleString("en-US",{maximumFractionDigits:2}),left+6,Math.max(top+8,Math.min(top+plotH-8,yy-9)));ctx.restore();
+ ctx.strokeStyle="#31415b";ctx.setLineDash([2,4]);ctx.beginPath();ctx.moveTo(left,priceBottom);ctx.lineTo(w-right,priceBottom);ctx.stroke();ctx.setLineDash([]);
+ // Candlesticks.
+ bars.forEach((bar,i)=>{
+  const xx=x(i),up=bar.close>=bar.open,color=up?"#3bd69f":"#ff6877";
+  ctx.strokeStyle=color;ctx.lineWidth=1.2;ctx.beginPath();ctx.moveTo(xx,y(bar.high));ctx.lineTo(xx,y(bar.low));ctx.stroke();
+  const bodyTop=y(Math.max(bar.open,bar.close)),bodyBottom=y(Math.min(bar.open,bar.close));
+  ctx.fillStyle=color;ctx.fillRect(xx-barW/2,bodyTop,barW,Math.max(1,bodyBottom-bodyTop));
+ });
+ const drawSeries=(values,color,width,dash=[])=>{
+  ctx.save();ctx.strokeStyle=color;ctx.lineWidth=width;ctx.setLineDash(dash);ctx.beginPath();let started=false;
+  values.forEach((v,i)=>{if(!Number.isFinite(Number(v)))return;const xx=x(i),yy=y(Number(v));if(!started){ctx.moveTo(xx,yy);started=true;}else ctx.lineTo(xx,yy);});
+  ctx.stroke();ctx.restore();
  };
- if(pos){drawLevel(pos.entry,"#e6edf7","ENTRADA",[3,4]);drawLevel(pos.stop,"#ff6877","STOP",[5,4]);drawLevel(pos.target,"#3bd69f","ALVO",[5,4]);}
- if(payload.current_price!=null)drawLevel(payload.current_price,"#ffc66d","PREÇO",[2,5]);
+ // All Pine/strategy overlays.
+ drawSeries(blue,"#3988ff",2.5);
+ drawSeries(ema9,"#f5c451",1.7);
+ drawSeries(ema21,"#c28cff",1.7);
+ drawSeries(rangeHigh,"rgba(160,176,198,.72)",1,[5,5]);
+ drawSeries(rangeLow,"rgba(160,176,198,.72)",1,[5,5]);
+ const drawLevel=(value,color,label,dash=[5,4],fromX=left,toX=w-right)=>{
+  const n=Number(value);if(!Number.isFinite(n)||n<=0)return;
+  const yy=y(n);ctx.save();ctx.strokeStyle=color;ctx.lineWidth=1.4;ctx.setLineDash(dash);
+  ctx.beginPath();ctx.moveTo(fromX,yy);ctx.lineTo(toX,yy);ctx.stroke();ctx.setLineDash([]);
+  ctx.fillStyle=color;ctx.textAlign="left";ctx.textBaseline="middle";
+  ctx.fillText(label+" "+money(n),left+5,Math.max(top+8,Math.min(priceBottom-8,yy-9)));ctx.restore();
+ };
+ // Draw each completed trade's entry/stop/target lines across its real lifetime.
+ let opened=null;
+ events.forEach(e=>{
+  if(e.kind==="LIVE_BUY_PROTECTED")opened=e;
+  if(e.kind==="LIVE_SELL"&&opened){
+   const x1=eventX(opened),x2=eventX(e);
+   if(x1!=null&&x2!=null&&x2>=x1){
+    if(opened.price!=null)drawLevel(opened.price,"rgba(230,237,247,.8)","ENTRADA HISTÓRICA",[2,4],x1,x2);
+    if(opened.stop!=null)drawLevel(opened.stop,"rgba(255,104,119,.8)","STOP HISTÓRICO",[3,5],x1,x2);
+    if(opened.target!=null)drawLevel(opened.target,"rgba(59,214,159,.8)","ALVO HISTÓRICO",[3,5],x1,x2);
+   }
+   opened=null;
+  }
+ });
+ if(pos){
+  drawLevel(pos.entry,"#e6edf7","ENTRADA",[3,4]);
+  drawLevel(pos.stop,"#ff6877","STOP LOSS",[5,4]);
+  drawLevel(pos.target,"#3bd69f","TAKE PROFIT",[5,4]);
+  if(pos.breakeven!=null)drawLevel(pos.breakeven,"#b8a2ff","GATILHO BE",[2,4]);
+ }else if(plan){
+  drawLevel(plan.reference_entry,"rgba(230,237,247,.9)","ENTRADA POTENCIAL",[2,5],x(Math.max(0,bars.length-12)),w-right);
+  drawLevel(plan.initial_stop,"rgba(255,104,119,.9)","STOP POTENCIAL",[2,5],x(Math.max(0,bars.length-12)),w-right);
+  drawLevel(plan.take_profit,"rgba(59,214,159,.9)","ALVO POTENCIAL",[2,5],x(Math.max(0,bars.length-12)),w-right);
+  drawLevel(plan.breakeven_trigger_price,"rgba(184,162,255,.95)","GATILHO BE POTENCIAL",[2,5],x(Math.max(0,bars.length-12)),w-right);
+ }
+ if(payload.current_price!=null)drawLevel(payload.current_price,"#ffc66d","PREÇO ATUAL",[2,5]);
+ // Historical buy signals, executed buys/sells, breakeven changes and alerts.
+ events.forEach(e=>{
+  const xx=eventX(e);if(xx==null)return;
+  let color=null,shape="dot",label="";
+  if(e.marker==="BUY_SIGNAL"){color="#3bd69f";shape="up";label="SINAL COMPRA";}
+  else if(e.marker==="ENTRY"){color="#e6edf7";shape="up";label="COMPRA REAL";}
+  else if(e.marker==="EXIT"){color="#ff6877";shape="down";label="VENDA REAL";}
+  else if(e.marker==="BREAKEVEN"){color="#b8a2ff";shape="star";label="BREAKEVEN";}
+  else if(e.marker==="ALERT"){color="#ff6877";shape="dot";label="ALERTA";}
+  else if(e.marker==="BLOCKED"){color="#ffc66d";shape="dot";label="BLOQUEIO";}
+  else if(e.marker==="WEBHOOK"){color="#3988ff";shape="dot";label="WEBHOOK";}
+  else if(e.marker==="WAIT"){color="#9aa8ba";shape="dot";label="ANÁLISE";}
+  else if(e.marker==="MANAGE"){color="#b8a2ff";shape="dot";label="GESTÃO";}
+  if(!color)return;
+  const price=Number(e.price),yy=Number.isFinite(price)&&price>0?y(price):(shape==="down"?priceBottom-8:priceBottom-18);
+  ctx.save();ctx.fillStyle=color;ctx.strokeStyle="#0b1020";ctx.lineWidth=1.5;
+  if(shape==="up"||shape==="down"){
+   const direction=shape==="up"?-1:1,cy=yy+direction*11;
+   ctx.beginPath();ctx.moveTo(xx,cy+direction*7);ctx.lineTo(xx-6,cy-direction*5);ctx.lineTo(xx+6,cy-direction*5);ctx.closePath();ctx.fill();ctx.stroke();
+  }else if(shape==="star"){
+   ctx.font="bold 16px system-ui";ctx.textAlign="center";ctx.fillText("★",xx,yy);
+  }else{
+   ctx.beginPath();ctx.arc(xx,yy,3.5,0,Math.PI*2);ctx.fill();ctx.stroke();
+  }
+  if(["BUY_SIGNAL","ENTRY","EXIT","BREAKEVEN","ALERT"].includes(e.marker)){
+   ctx.font="bold 10px system-ui";ctx.textAlign="center";ctx.textBaseline="bottom";
+   ctx.fillText(label,xx,Math.max(top+10,yy-9));
+  }
+  ctx.restore();
+ });
  const labels=[bars[0],bars[Math.floor(bars.length/2)],bars[bars.length-1]];
  ctx.fillStyle="#9aabc3";ctx.textAlign="center";ctx.textBaseline="top";
- [left+5,left+plotW/2,w-right-5].forEach((xx,i)=>ctx.fillText(new Date(labels[i].time*1000).toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit"}),xx,h-bottom+9));
+ [left+5,left+plotW/2,w-right-5].forEach((xx,i)=>ctx.fillText(new Date(labels[i].time*1000).toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit"}),xx,h-bottom+8));
  $("chart-price").textContent=money(payload.current_price);
  $("chart-status").textContent="AO VIVO · Binance.US";
  $("chart-updated").textContent="Atualizado "+new Date(payload.updated_at).toLocaleTimeString();
  $("chart-position").textContent=pos
-  ? "POSIÇÃO LONG ABERTA · Entrada "+money(pos.entry)+" · Stop "+money(pos.stop)+" · Alvo "+money(pos.target)+(pos.breakeven_active?" · Breakeven ativo":"")
-  : "Sem posição aberta no robô. Gráfico real da Binance.US atualizado a cada 5 segundos.";
+  ? "POSIÇÃO LONG ABERTA · Entrada "+money(pos.entry)+" · Stop "+money(pos.stop)+" · Alvo "+money(pos.target)+(pos.breakeven_active?" · BREAKEVEN ativo":" · Breakeven aguardando")
+  : "Sem posição aberta. O gráfico mostra os sinais e operações históricas disponíveis.";
+ $("chart-signal-reason").textContent="Último candle fechado: "+(signal.signal||"—")+" · EMA 9 "+(signal.ema_fast==null?"—":money(signal.ema_fast))+" · EMA 21 "+(signal.ema_slow==null?"—":money(signal.ema_slow))+" · RSI "+(signal.rsi==null?"—":Number(signal.rsi).toFixed(1))+" · "+(signal.reason||"");
+ chartEventList(events);
 }
 async function loadChart(){
  try{
