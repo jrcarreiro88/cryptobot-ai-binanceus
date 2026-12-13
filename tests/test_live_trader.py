@@ -134,7 +134,13 @@ class BinanceRequestCompatibilityTests(unittest.TestCase):
         response.json.return_value = {"status": "ok"}
         api.session.request = Mock(return_value=response)
 
-        with patch("live_trader.time.time", return_value=1700000000):
+        # This test exercises a mocked signed request, not an exchange order.
+        # Explicit opt-in is required by the production mutation guard.
+        with patch.dict("os.environ", {
+            "BOT_MODE": "live",
+            "LIVE_TRADING_ENABLED": "true",
+            "DRY_RUN": "false",
+        }), patch("live_trader.time.time", return_value=1700000000):
             result = api._request(
                 "POST", "/api/v3/order",
                 {"symbol": "BTC USD", "newClientOrderId": "bot+test"},

@@ -335,7 +335,10 @@ def load_state(con: sqlite3.Connection) -> dict[str, Any]:
 
 def save_state(con: sqlite3.Connection, state: dict[str, Any]) -> None:
     """Persist worker state without overwriting a concurrently updated PAPER ledger."""
-    con.execute("BEGIN IMMEDIATE")
+    # Existing callers may already have an implicit SQLite transaction open.
+    # Start an immediate write transaction only when this function owns the transaction.
+    if not con.in_transaction:
+        con.execute("BEGIN IMMEDIATE")
     try:
         row = con.execute("SELECT payload FROM live_state WHERE id=1").fetchone()
         current = json.loads(row[0]) if row else {}
@@ -346,6 +349,7 @@ def save_state(con: sqlite3.Connection, state: dict[str, Any]) -> None:
             "UPDATE live_state SET payload=? WHERE id=1",
             (json.dumps(state_to_save, separators=(",", ":")),),
         )
+        # Preserve the historical save_state contract: flush any pending caller writes too.
         con.commit()
     except Exception:
         con.rollback()
