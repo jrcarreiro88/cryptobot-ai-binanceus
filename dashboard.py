@@ -303,7 +303,8 @@ async function load(){
   $("price").textContent=money(d.price);
   $("mode").textContent=d.mode==="LIVE"?"REAL":"PAPER";
   $("mode").className="v "+(d.mode==="LIVE"?"amber":"green");
-  $("mode_note").textContent=d.live_strategy_enabled?"Estratégia habilitada":"Ordens reais bloqueadas";
+  const strategyEnabled=d.mode==="PAPER"?d.paper_strategy_enabled:d.live_strategy_enabled;
+  $("mode_note").textContent=strategyEnabled?"Estratégia habilitada":(d.mode==="PAPER"?"Simulação bloqueada":"Ordens reais bloqueadas");
   $("runtime").textContent=d.runtime||"—";
   const p=d.pine_scalping_candidate||{};
   const signal=p.signal||"Aguardando candles";
@@ -341,9 +342,10 @@ def _read_state(con, table):
         return {}
 
 
-def dashboard_snapshot(con, exchange=None, live_mode=False):
-    """Return only public market/selected-strategy diagnostics, never account data."""
+def dashboard_snapshot(con, exchange=None, live_mode=False, execution_mode=None):
+    """Return public market/strategy diagnostics; live_mode selects the worker state table."""
     state = _read_state(con, "live_state" if live_mode else "bot_state")
+    mode_name = execution_mode or ("LIVE" if live_mode else "PAPER")
 
     price = None
     if exchange is not None:
@@ -363,22 +365,29 @@ def dashboard_snapshot(con, exchange=None, live_mode=False):
         "Estratégia ativa no worker: BTC 1m Spot Linha Azul 15 candles",
         "Somente compra Spot; sem short, margem ou alavancagem",
         "Entradas somente após sinal confirmado em candle 1m fechado",
-        "Stop e alvo protegidos por OCO na Binance.US",
+        "Stop e alvo cobertos por ordens OCO no ambiente de execução",
         "Breakeven substitui a OCO depois de 50% do alvo",
         "Venda pela Linha Azul desativada conforme o Pine fornecido",
         "Painel somente leitura; não envia ordens",
     ]
     live_strategy_enabled = os.getenv("LIVE_STRATEGY_ENABLED", "false").strip().lower() in ("true", "1", "yes", "on")
-    if live_mode:
+    paper_strategy_enabled = os.getenv("PAPER_STRATEGY_ENABLED", "true").strip().lower() in ("true", "1", "yes", "on")
+    if mode_name == "LIVE":
         safety.append("Conectado ao modo REAL da Binance.US")
+        safety.append("OCO real hospedada na Binance.US")
         safety.append("Execução da estratégia habilitada" if live_strategy_enabled else "Execução real bloqueada: LIVE_STRATEGY_ENABLED não está true")
-    else:
+    elif mode_name == "PAPER":
         safety.append("Modo PAPER: nenhuma ordem real")
+        safety.append("OCO simulada localmente pelo PaperBroker")
+        safety.append("Estratégia PAPER habilitada" if paper_strategy_enabled else "Estratégia PAPER desabilitada")
+    else:
+        safety.append("Modo de execução bloqueado; nenhuma ordem real será enviada")
 
     return {
         "updated_at": datetime.now(timezone.utc).isoformat(),
-        "mode": "LIVE" if live_mode else "PAPER",
+        "mode": mode_name,
         "live_strategy_enabled": live_strategy_enabled,
+        "paper_strategy_enabled": paper_strategy_enabled,
         "runtime": runtime,
         "last_cycle_at": state.get("last_cycle_at"),
         "last_signal": state.get("last_signal", "HOLD"),
@@ -389,7 +398,7 @@ def dashboard_snapshot(con, exchange=None, live_mode=False):
     }
 
 
-def make_handler(database_path, exchange, live_mode):
+def make_handler(database_path, exchange, live_mode, execution_mode=None):
     """Build a read-only HTTP handler that uses a separate SQLite connection per request."""
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
@@ -424,14 +433,15 @@ def make_handler(database_path, exchange, live_mode):
                 request_connection = sqlite3.connect(database_path, timeout=10)
                 try:
                     request_connection.execute("PRAGMA query_only = ON")
-                    snapshot = dashboard_snapshot(request_connection, exchange, live_mode)
+                    snapshot = dashboard_snapshot(request_connection, exchange, live_mode, execution_mode)
                 finally:
                     request_connection.close()
             else:
                 snapshot = {
                     "updated_at": datetime.now(timezone.utc).isoformat(),
-                    "mode": "LIVE" if live_mode else "PAPER",
+                    "mode": execution_mode or ("LIVE" if live_mode else "PAPER"),
                     "live_strategy_enabled": False,
+                    "paper_strategy_enabled": False,
                     "runtime": "Indisponível",
                     "last_cycle_at": None,
                     "last_signal": "HOLD",
@@ -453,10 +463,9 @@ def make_handler(database_path, exchange, live_mode):
 
 
 def start_dashboard(connection, exchange):
-    live_mode = (
-        os.getenv("DRY_RUN", "true").strip().lower() not in ("true", "1", "yes", "on")
-        and os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() in ("true", "1", "yes", "on")
-    )
+    configured_mode = os.getenv("BOT_MODE", "paper").strip().lower()
+    live_mode = configured_mode in ("paper", "live")  # both modes persist in live_state
+    execution_mode = "LIVE" if configured_mode == "live" else "PAPER"
     database_path = os.getenv("DB_PATH", "").strip()
     if not database_path:
         try:
@@ -471,7 +480,7 @@ def start_dashboard(connection, exchange):
     port = int(os.getenv("PORT", "8080"))
     server = ThreadingHTTPServer(
         ("0.0.0.0", port),
-        make_handler(database_path, exchange, live_mode),
+        make_handler(database_path, exchange, live_mode, execution_mode),
     )
     server.daemon_threads = True
     Thread(target=server.serve_forever, name="dashboard", daemon=True).start()

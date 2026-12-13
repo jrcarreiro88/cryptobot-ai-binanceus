@@ -85,13 +85,22 @@ app = FastAPI(
 
 def _live_mode_enabled() -> bool:
     return (
-        os.getenv("DRY_RUN", "true").strip().lower() not in ("true", "1", "yes", "on")
+        os.getenv("BOT_MODE", "paper").strip().lower() == "live"
+        and os.getenv("DRY_RUN", "true").strip().lower() not in ("true", "1", "yes", "on")
         and os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() in ("true", "1", "yes", "on")
     )
 
 
+def _paper_mode_enabled() -> bool:
+    return os.getenv("BOT_MODE", "paper").strip().lower() == "paper"
+
+
 def _live_strategy_enabled() -> bool:
     return os.getenv("LIVE_STRATEGY_ENABLED", "false").strip().lower() in ("true", "1", "yes", "on")
+
+
+def _paper_strategy_enabled() -> bool:
+    return os.getenv("PAPER_STRATEGY_ENABLED", "true").strip().lower() in ("true", "1", "yes", "on")
 
 
 def _webhook_configured() -> bool:
@@ -112,6 +121,8 @@ def chart_activity(connection: sqlite3.Connection, limit: int = 240) -> list[dic
         "PINE_SCALPING_CANDIDATE": "Candle analisado pela Linha Azul",
         "LIVE_BUY_PROTECTED": "COMPRA executada · OCO confirmada",
         "LIVE_SELL": "VENDA executada",
+        "PAPER_BUY_PROTECTED": "COMPRA simulada · OCO confirmada",
+        "PAPER_SELL": "VENDA simulada",
         "PINE_BREAKEVEN_REQUESTED": "Breakeven solicitado",
         "PINE_BREAKEVEN_PROTECTED": "Breakeven protegido pela OCO",
         "BUY_NOT_FILLED": "Compra não executada",
@@ -132,6 +143,8 @@ def chart_activity(connection: sqlite3.Connection, limit: int = 240) -> list[dic
         "PINE_SCALPING_CANDIDATE": None,
         "LIVE_BUY_PROTECTED": "ENTRY",
         "LIVE_SELL": "EXIT",
+        "PAPER_BUY_PROTECTED": "ENTRY",
+        "PAPER_SELL": "EXIT",
         "PINE_BREAKEVEN_REQUESTED": "BREAKEVEN",
         "PINE_BREAKEVEN_PROTECTED": "BREAKEVEN",
         "BUY_NOT_FILLED": "BLOCKED",
@@ -259,8 +272,13 @@ def health() -> dict[str, Any]:
         "service": "BTC 1m Spot Bot Binance.US",
         "worker": "running" if worker_alive else "stopped",
         "worker_error": _worker_error,
-        "mode": "LIVE" if _live_mode_enabled() and _live_strategy_enabled() else "BLOCKED",
+        "mode": (
+            "PAPER" if _paper_mode_enabled()
+            else "LIVE" if _live_mode_enabled() and _live_strategy_enabled()
+            else "BLOCKED"
+        ),
         "live_strategy_enabled": _live_strategy_enabled(),
+        "paper_strategy_enabled": _paper_strategy_enabled(),
         "webhook_configured": _webhook_configured(),
     }
 
@@ -273,7 +291,10 @@ def api_dashboard() -> dict[str, Any]:
     try:
         connection.execute("PRAGMA query_only = ON")
         public_api = BinanceUS("", "")
-        return dashboard_snapshot(connection, public_api, _live_mode_enabled())
+        execution_mode = "PAPER" if _paper_mode_enabled() else ("LIVE" if _live_mode_enabled() else "BLOCKED")
+        return dashboard_snapshot(
+            connection, public_api, True, execution_mode=execution_mode
+        )
     finally:
         connection.close()
 

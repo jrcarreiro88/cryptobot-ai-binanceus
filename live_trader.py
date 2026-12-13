@@ -39,7 +39,16 @@ MAX_DAILY_LOSS_USD = Decimal(os.getenv("MAX_DAILY_LOSS_USD", "5"))
 MAX_RISK_PER_TRADE_USD = Decimal(os.getenv("MAX_RISK_PER_TRADE_USD", "0.50"))
 # Live execution remains disabled until historical walk-forward validation passes.
 LIVE_STRATEGY_ENABLED = os.getenv("LIVE_STRATEGY_ENABLED", "false").lower() in ("true", "1", "yes", "on")
+PAPER_STRATEGY_ENABLED = os.getenv("PAPER_STRATEGY_ENABLED", "true").lower() in ("true", "1", "yes", "on")
 RECV_WINDOW = 5000
+
+
+def strategy_enabled_for_mode() -> bool:
+    """Read the execution-mode-specific strategy switch at call time."""
+    mode = os.getenv("BOT_MODE", "paper").strip().lower()
+    if mode == "paper":
+        return os.getenv("PAPER_STRATEGY_ENABLED", "true").strip().lower() in ("true", "1", "yes", "on")
+    return os.getenv("LIVE_STRATEGY_ENABLED", "false").strip().lower() in ("true", "1", "yes", "on")
 
 stop_event = Event()
 
@@ -72,6 +81,16 @@ class BinanceUS:
 
     def _request(self, method: str, path: str, params: dict[str, Any] | None = None,
                  signed: bool = False) -> Any:
+        verb = method.upper()
+        if verb in ("POST", "PUT", "DELETE"):
+            mode = os.getenv("BOT_MODE", "paper").strip().lower()
+            live_enabled = os.getenv("LIVE_TRADING_ENABLED", "false").strip().lower() in ("true", "1", "yes", "on")
+            dry_run = os.getenv("DRY_RUN", "true").strip().lower() in ("true", "1", "yes", "on")
+            if mode != "live" or not live_enabled or dry_run:
+                raise RuntimeError(
+                    "SECURITY_BLOCK: Binance.US mutating request blocked; "
+                    "requires BOT_MODE=live, LIVE_TRADING_ENABLED=true and DRY_RUN=false."
+                )
         payload = {k: v for k, v in (params or {}).items() if v is not None}
         if signed:
             payload["timestamp"] = int(time.time() * 1000) + self.time_offset_ms
@@ -315,8 +334,22 @@ def load_state(con: sqlite3.Connection) -> dict[str, Any]:
 
 
 def save_state(con: sqlite3.Connection, state: dict[str, Any]) -> None:
-    con.execute("UPDATE live_state SET payload=? WHERE id=1", (json.dumps(state, separators=(",", ":")),))
-    con.commit()
+    """Persist worker state without overwriting a concurrently updated PAPER ledger."""
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        row = con.execute("SELECT payload FROM live_state WHERE id=1").fetchone()
+        current = json.loads(row[0]) if row else {}
+        state_to_save = dict(state)
+        if "paper_ledger" in current:
+            state_to_save["paper_ledger"] = current["paper_ledger"]
+        con.execute(
+            "UPDATE live_state SET payload=? WHERE id=1",
+            (json.dumps(state_to_save, separators=(",", ":")),),
+        )
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
 
 
 def add_event(con: sqlite3.Connection, kind: str, payload: dict[str, Any]) -> None:
@@ -328,7 +361,7 @@ def add_event(con: sqlite3.Connection, kind: str, payload: dict[str, Any]) -> No
 
 def recent_trade_memory(con: sqlite3.Connection, limit: int = 20) -> list[dict[str, Any]]:
     rows = con.execute(
-        "SELECT payload FROM live_events WHERE kind='LIVE_SELL' ORDER BY id DESC LIMIT ?",
+        "SELECT payload FROM live_events WHERE kind IN ('LIVE_SELL','PAPER_SELL') ORDER BY id DESC LIMIT ?",
         (limit,),
     ).fetchall()
     fields = (
@@ -586,7 +619,7 @@ def attach_protection(api: BinanceUS, con: sqlite3.Connection,
     state["halted"] = False
     state["halt_reason"] = ""
     save_state(con, state)
-    add_event(con, "LIVE_BUY_PROTECTED", {
+    add_event(con, "PAPER_BUY_PROTECTED" if os.getenv("BOT_MODE", "paper").strip().lower() == "paper" else "LIVE_BUY_PROTECTED", {
         "price": float(entry_price), "qty": float(net_qty),
         "quoteCost": float(summary["quote"]), "stop": float(stop),
         "target": float(target), "oco_list_id": int(oco["orderListId"]),
@@ -651,7 +684,7 @@ def reconcile_position(api: BinanceUS, con: sqlite3.Connection,
     state["daily_pnl"] = float(Decimal(str(state.get("daily_pnl", 0))) + pnl)
     trading_date = str(position.get("session_id", ""))
     state["position"] = None
-    add_event(con, "LIVE_SELL", {
+    add_event(con, "PAPER_SELL" if os.getenv("BOT_MODE", "paper").strip().lower() == "paper" else "LIVE_SELL", {
         "price": float(sold["quote"] / sold["qty"]), "qty": float(sold["qty"]),
         "quote": float(sold["quote"]), "net_pnl": float(pnl),
         "reason": "OCO exit", "oco_list_id": position["oco_list_id"],
@@ -686,24 +719,27 @@ def maybe_enter(api: BinanceUS, con: sqlite3.Connection,
         return
     if state.get("position") or state.get("pending_entry") or state.get("halted"):
         return
-    if Decimal(str(state.get("daily_pnl", 0))) <= -MAX_DAILY_LOSS_USD:
+    paper_mode = os.getenv("BOT_MODE", "paper").strip().lower() == "paper"
+    if not paper_mode and Decimal(str(state.get("daily_pnl", 0))) <= -MAX_DAILY_LOSS_USD:
         state["halted"] = True
         state["halt_reason"] = "Limite diário de perda atingido."
         save_state(con, state)
         return
     if signal_data.get("signal") != "BUY" or bar <= int(state.get("last_bar", 0)):
         return
-    if not LIVE_STRATEGY_ENABLED and not ai_authorized:
+    strategy_enabled = strategy_enabled_for_mode()
+    if not strategy_enabled and (paper_mode or not ai_authorized):
         state["last_bar"] = bar
-        state["last_signal"] = "BUY_BLOCKED_BACKTEST_REQUIRED"
+        state["last_signal"] = "BUY_BLOCKED_STRATEGY_DISABLED"
         save_state(con, state)
-        add_event(con, "BUY_CANDIDATE_BACKTEST_ONLY", {
-            "reason": "Execução real bloqueada até validação histórica e habilitação explícita de LIVE_STRATEGY_ENABLED.",
+        add_event(con, "BUY_CANDIDATE_STRATEGY_DISABLED", {
+            "mode": "PAPER" if paper_mode else "LIVE",
+            "reason": "A estratégia está desabilitada para o modo de execução atual.",
             "confluence_score": signal_data.get("confluence_score"),
             "required_confluences": signal_data.get("required_confluences"),
             "diagnostics": signal_data.get("diagnostics"),
         })
-        log.warning("BUY_CANDIDATE_BACKTEST_ONLY | live execution disabled pending validation")
+        log.warning("BUY_CANDIDATE_STRATEGY_DISABLED | mode=%s", "PAPER" if paper_mode else "LIVE")
         return
 
     if api.open_orders() or api.open_oco_lists():
@@ -720,6 +756,15 @@ def maybe_enter(api: BinanceUS, con: sqlite3.Connection,
         save_state(con, state)
         return
     free_usd = api.free_balance(account, "USD")
+    if paper_mode:
+        daily_loss_pct = Decimal(os.getenv("MAX_DAILY_LOSS_PCT", "0.05"))
+        dynamic_daily_limit = max(Decimal("1.00"), free_usd * daily_loss_pct)
+        if Decimal(str(state.get("daily_pnl", 0))) <= -dynamic_daily_limit:
+            state["halted"] = True
+            state["halt_reason"] = "Trava diária de perda de PAPER atingida ($" + format(dynamic_daily_limit, ".2f") + ")."
+            save_state(con, state)
+            return
+
     entry_reference = Decimal(str(signal_data["entry_price"]))
     stop_reference = Decimal(str(signal_data["stop_price"]))
     stop_distance = entry_reference - stop_reference
@@ -729,8 +774,16 @@ def maybe_enter(api: BinanceUS, con: sqlite3.Connection,
         save_state(con, state)
         return
     risk_fraction = stop_distance / entry_reference
-    risk_sized_notional = MAX_RISK_PER_TRADE_USD / risk_fraction
-    budget = min(MAX_ORDER_USD, MAX_EXPOSURE_USD, risk_sized_notional, free_usd * Decimal("0.995"))
+    if paper_mode:
+        alloc_pct = Decimal(os.getenv("COMPOUND_ALLOC_PCT", "0.95"))
+        risk_pct = Decimal(os.getenv("RISK_PER_TRADE_PCT", "0.02"))
+        if not (Decimal("0") < alloc_pct <= Decimal("1")) or not (Decimal("0") < risk_pct <= Decimal("1")):
+            raise ValueError("COMPOUND_ALLOC_PCT e RISK_PER_TRADE_PCT devem estar entre 0 e 1.")
+        risk_sized_notional = (free_usd * risk_pct) / risk_fraction
+        budget = min(free_usd * alloc_pct, risk_sized_notional)
+    else:
+        risk_sized_notional = MAX_RISK_PER_TRADE_USD / risk_fraction
+        budget = min(MAX_ORDER_USD, MAX_EXPOSURE_USD, risk_sized_notional, free_usd * Decimal("0.995"))
     # Respect account-specific MAX_ASSET filters returned by /api/v3/myFilters.
     asset_limits = rules.get("max_asset_limits", {})
     if asset_limits.get("USD") is not None:
@@ -918,7 +971,7 @@ def recover_ai_exit(api: BinanceUS, con: sqlite3.Connection,
     state["halted"] = False
     state["halt_reason"] = ""
     state["last_signal"] = "AI_SELL_FILLED"
-    add_event(con, "LIVE_SELL", {
+    add_event(con, "PAPER_SELL" if os.getenv("BOT_MODE", "paper").strip().lower() == "paper" else "LIVE_SELL", {
         "price": float(sold["quote"] / sold["qty"]) if sold["qty"] > 0 else 0,
         "qty": float(sold["qty"]), "quote": float(sold["quote"]),
         "net_pnl": float(pnl), "reason": "AI autonomous exit",
@@ -1342,8 +1395,9 @@ def process_pending_tradingview_alerts(
         if state.get("halted"):
             update_tradingview_alert(con, alert_id, "REJECTED_BOT_HALTED", "O robô está pausado por segurança.")
             continue
-        if not LIVE_STRATEGY_ENABLED:
-            update_tradingview_alert(con, alert_id, "REJECTED_LIVE_DISABLED", "LIVE_STRATEGY_ENABLED não está habilitado.")
+        if not strategy_enabled_for_mode():
+            mode_name = "PAPER_STRATEGY_ENABLED" if os.getenv("BOT_MODE", "paper").strip().lower() == "paper" else "LIVE_STRATEGY_ENABLED"
+            update_tradingview_alert(con, alert_id, "REJECTED_STRATEGY_DISABLED", f"{mode_name} não está habilitado.")
             continue
         if scalp.get("signal") != "BUY" or not scalp.get("plan"):
             update_tradingview_alert(
@@ -1389,68 +1443,90 @@ def process_pending_tradingview_alerts(
 
 
 def main(*, serve_dashboard: bool = True) -> None:
-    if os.getenv("BOT_MODE", "live").lower() != "live":
-        raise RuntimeError("Este serviço foi configurado exclusivamente para BOT_MODE=live.")
-    if os.getenv("DRY_RUN", "false").lower() in ("true", "1", "yes", "on"):
-        raise RuntimeError("DRY_RUN está ligado. Serviço live bloqueado por segurança.")
+    mode = os.getenv("BOT_MODE", "paper").strip().lower()
+    if mode not in ("paper", "live"):
+        raise RuntimeError("BOT_MODE deve ser exatamente 'paper' ou 'live'.")
+    if mode == "live":
+        if os.getenv("DRY_RUN", "false").lower() in ("true", "1", "yes", "on"):
+            raise RuntimeError("DRY_RUN está ligado. Serviço live bloqueado por segurança.")
 
     con = init_db()
     state = load_state(con)
     day_rollover(state)
-    api_key = os.getenv("BINANCEUS_API_KEY", "").strip()
-    api_secret = os.getenv("BINANCEUS_API_SECRET", "").strip()
-    live_enabled = os.getenv("LIVE_TRADING_ENABLED", "false").lower() in ("true", "1", "yes", "on")
 
-    if not api_key or not api_secret:
-        msg = "Aguardando BINANCEUS_API_KEY e BINANCEUS_API_SECRET no Railway. Nenhuma ordem será enviada."
-        set_setup_state(con, msg)
-        public_api = BinanceUS("", "")
-        dashboard = start_dashboard(con, public_api) if serve_dashboard else None
-        log.warning(msg)
-        while not stop_event.wait(30):
-            pass
-        if dashboard is not None:
-            dashboard.shutdown()
-        con.close()
-        return
-    if not live_enabled:
-        msg = "Credenciais presentes, mas LIVE_TRADING_ENABLED não está true. Nenhuma ordem será enviada."
-        set_setup_state(con, msg)
-        public_api = BinanceUS("", "")
-        dashboard = start_dashboard(con, public_api) if serve_dashboard else None
-        log.warning(msg)
-        while not stop_event.wait(30):
-            pass
-        if dashboard is not None:
-            dashboard.shutdown()
-        con.close()
-        return
+    if mode == "paper":
+        # PAPER uses public market-data GETs only. Every order is simulated locally.
+        public_market = BinanceUS("", "")
+        public_market.sync_time()
+        rules = public_market.exchange_info()
+        from paper_broker import PaperSimBroker
+        api = PaperSimBroker(
+            con,
+            public_market,
+            initial_cash=Decimal(os.getenv("PAPER_INITIAL_CASH", "20.00")),
+            fee_rate=Decimal(os.getenv("PAPER_FEE_RATE", "0.001")),
+        )
+        api.rules = rules
+        state = load_state(con)
+        log.info(
+            "CryptoBot AI PAPER online | %s | initial_cash=$%s | fee_rate=%s | strategy_enabled=%s",
+            SYMBOL, os.getenv("PAPER_INITIAL_CASH", "20.00"),
+            os.getenv("PAPER_FEE_RATE", "0.001"), strategy_enabled_for_mode(),
+        )
+    else:
+        api_key = os.getenv("BINANCEUS_API_KEY", "").strip()
+        api_secret = os.getenv("BINANCEUS_API_SECRET", "").strip()
+        live_enabled = os.getenv("LIVE_TRADING_ENABLED", "false").lower() in ("true", "1", "yes", "on")
 
-    api = BinanceUS(api_key, api_secret)
-    api.sync_time()
-    rules = api.exchange_info()
-    api.rules = rules
-    account = api.account()
-    validate_account_trading_permission(account)
+        if not api_key or not api_secret:
+            msg = "Aguardando BINANCEUS_API_KEY e BINANCEUS_API_SECRET no Railway. Nenhuma ordem será enviada."
+            set_setup_state(con, msg)
+            public_api = BinanceUS("", "")
+            dashboard = start_dashboard(con, public_api) if serve_dashboard else None
+            log.warning(msg)
+            while not stop_event.wait(30):
+                pass
+            if dashboard is not None:
+                dashboard.shutdown()
+            con.close()
+            return
+        if not live_enabled:
+            msg = "Credenciais presentes, mas LIVE_TRADING_ENABLED não está true. Nenhuma ordem será enviada."
+            set_setup_state(con, msg)
+            public_api = BinanceUS("", "")
+            dashboard = start_dashboard(con, public_api) if serve_dashboard else None
+            log.warning(msg)
+            while not stop_event.wait(30):
+                pass
+            if dashboard is not None:
+                dashboard.shutdown()
+            con.close()
+            return
 
-    # Binance.US now publishes symbol permission requirements in permissionSets.
-    # Check them against account permissions when the account payload includes them.
-    account_permissions = set(account.get("permissions") or [])
-    permission_sets = rules.get("permission_sets") or []
-    if account_permissions and any(
-        group and not (set(group) & account_permissions) for group in permission_sets
-    ):
-        raise RuntimeError("As permissões desta conta não satisfazem permissionSets exigidos para BTC/USD.")
+        api = BinanceUS(api_key, api_secret)
+        api.sync_time()
+        rules = api.exchange_info()
+        api.rules = rules
+        account = api.account()
+        validate_account_trading_permission(account)
 
-    account_filters = api.my_filters()
-    asset_limits: dict[str, Decimal] = {}
-    for filter_item in account_filters.get("assetFilters", []) if isinstance(account_filters, dict) else []:
-        if filter_item.get("filterType") == "MAX_ASSET":
-            asset = str(filter_item.get("asset", "")).upper()
-            limit = filter_item.get("limit")
-            if asset and limit is not None:
-                asset_limits[asset] = Decimal(str(limit))
-    rules["max_asset_limits"] = asset_limits
+        # Binance.US permission sets are checked when the account publishes them.
+        account_permissions = set(account.get("permissions") or [])
+        permission_sets = rules.get("permission_sets") or []
+        if account_permissions and any(
+            group and not (set(group) & account_permissions) for group in permission_sets
+        ):
+            raise RuntimeError("As permissões desta conta não satisfazem permissionSets exigidos para BTC/USD.")
+
+        account_filters = api.my_filters()
+        asset_limits: dict[str, Decimal] = {}
+        for filter_item in account_filters.get("assetFilters", []) if isinstance(account_filters, dict) else []:
+            if filter_item.get("filterType") == "MAX_ASSET":
+                asset = str(filter_item.get("asset", "")).upper()
+                limit = filter_item.get("limit")
+                if asset and limit is not None:
+                    asset_limits[asset] = Decimal(str(limit))
+        rules["max_asset_limits"] = asset_limits
 
     was_setup_required = bool(state.get("setup_required"))
     state["setup_required"] = False
@@ -1462,12 +1538,15 @@ def main(*, serve_dashboard: bool = True) -> None:
     save_state(con, state)
 
     dashboard = start_dashboard(con, api) if serve_dashboard else None
-    log.info("CryptoBot AI LIVE online | %s | order cap=$%s | exposure cap=$%s | daily stop=$%s | poll=%ss",
-             SYMBOL, MAX_ORDER_USD, MAX_EXPOSURE_USD, MAX_DAILY_LOSS_USD, POLL_SECONDS)
-    add_event(con, "BOT_STARTED_LIVE", {
-        "symbol": SYMBOL, "max_order_usd": float(MAX_ORDER_USD),
-        "max_exposure_usd": float(MAX_EXPOSURE_USD),
-        "daily_loss_limit_usd": float(MAX_DAILY_LOSS_USD),
+    start_event = "BOT_STARTED_PAPER" if mode == "paper" else "BOT_STARTED_LIVE"
+    log.info(
+        "CryptoBot AI %s online | %s | strategy_enabled=%s | poll=%ss",
+        mode.upper(), SYMBOL, strategy_enabled_for_mode(), POLL_SECONDS,
+    )
+    add_event(con, start_event, {
+        "symbol": SYMBOL, "mode": mode.upper(),
+        "initial_cash": float(Decimal(os.getenv("PAPER_INITIAL_CASH", "20.00"))) if mode == "paper" else None,
+        "fee_rate": float(Decimal(os.getenv("PAPER_FEE_RATE", "0.001"))) if mode == "paper" else None,
     })
 
     try:
@@ -1518,7 +1597,10 @@ def main(*, serve_dashboard: bool = True) -> None:
                         if is_new_bar or has_pending_webhook:
                             current_position = state.get("position")
                             scalp = analyze_pine_scalping(closed1m, position=current_position)
-                            scalp["execution_mode"] = "LIVE_ENABLED" if LIVE_STRATEGY_ENABLED else "SHADOW_ONLY"
+                            if mode == "paper":
+                                scalp["execution_mode"] = "PAPER_ENABLED" if strategy_enabled_for_mode() else "PAPER_SHADOW_ONLY"
+                            else:
+                                scalp["execution_mode"] = "LIVE_ENABLED" if LIVE_STRATEGY_ENABLED else "SHADOW_ONLY"
                             if current_position:
                                 scalp["active_stop"] = current_position.get("stop")
                                 scalp["active_target"] = current_position.get("target")
@@ -1532,8 +1614,8 @@ def main(*, serve_dashboard: bool = True) -> None:
                                 add_event(con, "PINE_SCALPING_CANDIDATE", scalp)
                                 save_state(con, state)
                                 log.info(
-                                    "PINE_BLUE_MIDLINE | interval=1m | signal=%s | ready=%s | live_enabled=%s | reason=%s",
-                                    scalp.get("signal"), scalp.get("ready"), LIVE_STRATEGY_ENABLED, scalp.get("reason"),
+                                    "PINE_BLUE_MIDLINE | mode=%s | interval=1m | signal=%s | ready=%s | strategy_enabled=%s | reason=%s",
+                                    mode.upper(), scalp.get("signal"), scalp.get("ready"), strategy_enabled_for_mode(), scalp.get("reason"),
                                 )
 
                                 if current_position:
