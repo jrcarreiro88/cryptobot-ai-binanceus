@@ -157,10 +157,7 @@ def dashboard_snapshot(con, exchange=None, live_mode=False):
     else:
         safety.append("Modo PAPER: nenhuma ordem real")
 
-    position_data = state.get("position") or {}
-    position = None
-    if position_data:
-        return {
+    return {
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "mode": "LIVE" if live_mode else "PAPER",
         "live_strategy_enabled": live_strategy_enabled,
