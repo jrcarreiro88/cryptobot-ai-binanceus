@@ -1322,6 +1322,10 @@ def main() -> None:
                             current_position = state.get("position")
                             scalp = analyze_pine_scalping(closed1m, position=current_position)
                             scalp["execution_mode"] = "LIVE_ENABLED" if LIVE_STRATEGY_ENABLED else "SHADOW_ONLY"
+                            if current_position:
+                                scalp["active_stop"] = current_position.get("stop")
+                                scalp["active_target"] = current_position.get("target")
+                                scalp["breakeven_active"] = bool(current_position.get("breakeven_active"))
                             state["pine_scalping_candidate"] = scalp
                             state["last_pine_scalping_bar"] = scalp_bar
                             state["last_signal"] = scalp.get("signal", "HOLD")
