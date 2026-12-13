@@ -16,19 +16,19 @@ jobs:
       - run: python -m compileall -q .
       - run: python -m unittest discover -s tests -v
       - name: Exit audit 15m, 180 days
-        if: github.ref != 'refs/heads/feat/guarded-mae-mfe-data-pr75' && github.ref != 'refs/heads/feat/mean-rev-a1-30m-pr76'
+        if: github.ref != 'refs/heads/feat/guarded-mae-mfe-data-pr75' && github.ref != 'refs/heads/feat/mean-rev-a1-30m-pr76' && github.ref != 'refs/heads/feat/trend-donchian-pullback-pr77'
         run: python backtest_intraday.py --interval 15m --days 180 --fee 0.0002 --slippage-bps 5 --out exit-audit-15m-180d
       - name: Exit audit 15m, 365 days
-        if: github.ref != 'refs/heads/feat/guarded-mae-mfe-data-pr75' && github.ref != 'refs/heads/feat/mean-rev-a1-30m-pr76'
+        if: github.ref != 'refs/heads/feat/guarded-mae-mfe-data-pr75' && github.ref != 'refs/heads/feat/mean-rev-a1-30m-pr76' && github.ref != 'refs/heads/feat/trend-donchian-pullback-pr77'
         run: python backtest_intraday.py --interval 15m --days 365 --fee 0.0002 --slippage-bps 5 --out exit-audit-15m-365d
       - name: Exit audit 1h, 180 days
-        if: github.ref != 'refs/heads/feat/guarded-mae-mfe-data-pr75' && github.ref != 'refs/heads/feat/mean-rev-a1-30m-pr76'
+        if: github.ref != 'refs/heads/feat/guarded-mae-mfe-data-pr75' && github.ref != 'refs/heads/feat/mean-rev-a1-30m-pr76' && github.ref != 'refs/heads/feat/trend-donchian-pullback-pr77'
         run: python backtest_intraday.py --interval 1h --days 180 --fee 0.0002 --slippage-bps 5 --out exit-audit-1h-180d
       - name: Exit audit 1h, 365 days
-        if: github.ref != 'refs/heads/feat/guarded-mae-mfe-data-pr75' && github.ref != 'refs/heads/feat/mean-rev-a1-30m-pr76'
+        if: github.ref != 'refs/heads/feat/guarded-mae-mfe-data-pr75' && github.ref != 'refs/heads/feat/mean-rev-a1-30m-pr76' && github.ref != 'refs/heads/feat/trend-donchian-pullback-pr77'
         run: python backtest_intraday.py --interval 1h --days 365 --fee 0.0002 --slippage-bps 5 --out exit-audit-1h-365d
       - name: PR74 BE isolation and 1h regime audit
-        if: github.ref != 'refs/heads/feat/guarded-mae-mfe-data-pr75' && github.ref != 'refs/heads/feat/mean-rev-a1-30m-pr76'
+        if: github.ref != 'refs/heads/feat/guarded-mae-mfe-data-pr75' && github.ref != 'refs/heads/feat/mean-rev-a1-30m-pr76' && github.ref != 'refs/heads/feat/trend-donchian-pullback-pr77'
         run: python pr74_regime_be_audit.py --days 180 365 --symbol BTCUSD --fee 0.0002 --slippage-bps 5 --out pr74-audit-artifacts
       - name: PR75 Deliveries 1+2 — verified data, MAE/MFE, Family A/B WF and holdout
         if: github.ref == 'refs/heads/feat/guarded-mae-mfe-data-pr75'
@@ -36,6 +36,9 @@ jobs:
       - name: PR76 — frozen MEAN_REV_A1_30M audit
         if: github.ref == 'refs/heads/feat/mean-rev-a1-30m-pr76'
         run: python pr76_mean_rev_a1_30m.py --binance-us-days 662 --out pr76-audit-artifacts
+      - name: PR77 — frozen 4h trend hypotheses and independent 1D validation
+        if: github.ref == 'refs/heads/feat/trend-donchian-pullback-pr77'
+        run: python pr77_trend_audit.py --out pr77-audit-artifacts
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -48,3 +51,4 @@ jobs:
             pr74-audit-artifacts/
             pr75-audit-artifacts/
             pr76-audit-artifacts/
+            pr77-audit-artifacts/
