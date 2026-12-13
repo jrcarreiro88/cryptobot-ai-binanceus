@@ -190,7 +190,8 @@ class BinanceUS:
         return self._request("GET", "/api/v3/openOrders", {"symbol": SYMBOL}, signed=True)
 
     def open_oco_lists(self) -> list[dict[str, Any]]:
-        return self._request("GET", "/api/v3/openOrderList", {"symbol": SYMBOL}, signed=True)
+        # Binance.US returns all open OCO lists; this endpoint does not accept a symbol parameter.
+        return self._request("GET", "/api/v3/openOrderList", {}, signed=True)
 
     def test_market_buy(self, quote_amount: Decimal) -> None:
         self._request("POST", "/api/v3/order/test", {
