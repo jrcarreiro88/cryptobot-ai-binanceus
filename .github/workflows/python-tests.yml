@@ -15,32 +15,20 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - run: python -m compileall -q .
       - run: python -m unittest discover -s tests -v
-      - name: Historical backtest (180 days) with fees and slippage
-        run: python backtest_intraday.py --days 180 --fee 0.0002 --slippage-bps 5 --out backtest-results-180d
-      - name: Historical backtest (365 days) with fees and slippage
-        run: python backtest_intraday.py --days 365 --fee 0.0002 --slippage-bps 5 --out backtest-results-365d
-      - name: Historical backtest 180 days (5m)
-        run: python backtest_intraday.py --interval 5m --days 180 --fee 0.0002 --slippage-bps 5 --out backtest-results-5m-180d
-      - name: Historical backtest 365 days (5m)
-        run: python backtest_intraday.py --interval 5m --days 365 --fee 0.0002 --slippage-bps 5 --out backtest-results-5m-365d
-      - name: Historical backtest 180 days (15m)
-        run: python backtest_intraday.py --interval 15m --days 180 --fee 0.0002 --slippage-bps 5 --out backtest-results-15m-180d
-      - name: Historical backtest 365 days (15m)
-        run: python backtest_intraday.py --interval 15m --days 365 --fee 0.0002 --slippage-bps 5 --out backtest-results-15m-365d
-      - name: Replay Dec 12 consolidation (19:30-20:15 America/New_York)
-        run: python backtest_intraday.py --start-utc 2026-12-13T00:30:00Z --end-utc 2026-12-13T01:15:00Z --fee 0.0002 --slippage-bps 5 --out replay-consolidation
-      - name: Replay Dec 12 trend continuation (20:20-21:10 America/New_York)
-        run: python backtest_intraday.py --start-utc 2026-12-13T01:20:00Z --end-utc 2026-12-13T02:10:00Z --fee 0.0002 --slippage-bps 5 --out replay-trend-continuation
+      - name: Exit audit 15m, 180 days
+        run: python backtest_intraday.py --interval 15m --days 180 --fee 0.0002 --slippage-bps 5 --out exit-audit-15m-180d
+      - name: Exit audit 15m, 365 days
+        run: python backtest_intraday.py --interval 15m --days 365 --fee 0.0002 --slippage-bps 5 --out exit-audit-15m-365d
+      - name: Exit audit 1h, 180 days
+        run: python backtest_intraday.py --interval 1h --days 180 --fee 0.0002 --slippage-bps 5 --out exit-audit-1h-180d
+      - name: Exit audit 1h, 365 days
+        run: python backtest_intraday.py --interval 1h --days 365 --fee 0.0002 --slippage-bps 5 --out exit-audit-1h-365d
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: intraday-backtest-results
           path: |
-            backtest-results-180d/
-            backtest-results-365d/
-            backtest-results-5m-180d/
-            backtest-results-5m-365d/
-            backtest-results-15m-180d/
-            backtest-results-15m-365d/
-            replay-consolidation/
-            replay-trend-continuation/
+            exit-audit-15m-180d/
+            exit-audit-15m-365d/
+            exit-audit-1h-180d/
+            exit-audit-1h-365d/
