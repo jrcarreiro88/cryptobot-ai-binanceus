@@ -384,7 +384,13 @@ def run_backtest(
                 # Pine checks high >= trailAct at bar close. The breakeven stop
                 # therefore protects from the next completed-bar evaluation.
                 if high >= float(position["breakeven_trigger"]) and not position["breakeven_active"]:
-                    position["current_stop"] = float(position["reference_entry"])
+                    # For the explicit PR73 audit, BE means zero gross P&L at
+                    # the actual filled entry. Preserve legacy behavior otherwise.
+                    position["current_stop"] = (
+                        float(position["entry"])
+                        if position.get("exit_variant") != "legacy"
+                        else float(position["reference_entry"])
+                    )
                     position["breakeven_active"] = True
 
         # No stacking: the selected strategy opens only while flat.
