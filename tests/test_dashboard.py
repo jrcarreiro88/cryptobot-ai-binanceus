@@ -33,7 +33,7 @@ class DashboardTests(unittest.TestCase):
             "last_cycle_at": "2026-12-11T10:00:00+00:00",
             "last_signal": "HOLD",
             "strategy_reason": "Aguardando confirmação",
-            "btc_brain": {"signal": "HOLD", "rsi": 52.1},
+            "pine_scalping_candidate": {"signal": "HOLD", "rsi": 52.1},
             "position": {"entry": 50000, "qty": 0.00019, "cost": 9.5,
                          "stop": 49000, "target": 51250}
         }),))
@@ -57,7 +57,7 @@ class DashboardTests(unittest.TestCase):
         d = dashboard_snapshot(self.con, live_mode=False)
         self.assertEqual(d["mode"], "PAPER")
         self.assertEqual(d["last_signal"], "HOLD")
-        self.assertEqual(d["btc_brain"]["signal"], "HOLD")
+        self.assertEqual(d["pine_scalping_candidate"]["signal"], "HOLD")
         self.assertEqual(d["strategy_reason"], "Aguardando confirmação")
         self.assert_private_fields_absent(d)
         public_text = json.dumps(d)
@@ -72,7 +72,7 @@ class DashboardTests(unittest.TestCase):
             "position": {"entry": 51000, "qty": 0.0001, "quoteCost": 5.1,
                          "stop": 50000, "target": 52000, "protection": "CONFIRMED"},
             "daily_pnl": -0.1, "halted": False, "last_signal": "HOLD",
-            "btc_brain": {"signal": "HOLD"}
+            "pine_scalping_candidate": {"signal": "HOLD"}
         }),))
         self.con.execute("INSERT INTO live_events VALUES(1,?,?,?)", (
             "2026-12-11T10:01:00+00:00", "OCO_CONFIRMED",
@@ -82,7 +82,7 @@ class DashboardTests(unittest.TestCase):
         d = dashboard_snapshot(self.con, live_mode=True)
         self.assertEqual(d["mode"], "LIVE")
         self.assertEqual(d["last_signal"], "HOLD")
-        self.assertEqual(d["btc_brain"]["signal"], "HOLD")
+        self.assertEqual(d["pine_scalping_candidate"]["signal"], "HOLD")
         self.assert_private_fields_absent(d)
         public_text = json.dumps(d)
         for private_value in ("51000", "0.0001", "5.1", "50000", "52000", "-0.1"):
@@ -109,14 +109,10 @@ class DashboardTests(unittest.TestCase):
             db.execute("INSERT INTO live_state VALUES(1,?)", (json.dumps({
                 "last_cycle_at": "2026-12-12T22:10:00+00:00",
                 "last_signal": "HOLD",
-                "strategy_diagnostics": {
-                    "market_structure": {"status": "CONFIRMED", "confirmed": True},
-                    "vwap": {"status": "NOT_CONFIRMED", "confirmed": False}
+                "pine_scalping_candidate": {
+                    "signal": "HOLD", "rsi": 48.2, "mid_line": 89000
                 },
-                "strategy_reason": "Aguardando confluência",
-                "confluence_score": 2,
-                "required_confluences": 4,
-                "btc_brain": {"signal": "HOLD", "rsi": 48.2},
+                "strategy_reason": "Aguardando cruzamento da Linha Azul",
                 "position": {"entry": 70000, "qty": 0.2, "quoteCost": 14000},
                 "daily_pnl": 678.90
             }),))
@@ -131,10 +127,8 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual(response.status, 200)
                 data = json.loads(response.read().decode("utf-8"))
             self.assertEqual(data["last_cycle_at"], "2026-12-12T22:10:00+00:00")
-            self.assertEqual(data["strategy_diagnostics"]["market_structure"]["status"], "CONFIRMED")
-            self.assertEqual(data["confluence_score"], 2)
-            self.assertEqual(data["required_confluences"], 4)
-            self.assertEqual(data["btc_brain"]["rsi"], 48.2)
+            self.assertEqual(data["pine_scalping_candidate"]["signal"], "HOLD")
+            self.assertEqual(data["pine_scalping_candidate"]["mid_line"], 89000)
             self.assert_private_fields_absent(data)
             self.assertNotIn("14000", json.dumps(data))
         finally:

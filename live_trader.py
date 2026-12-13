@@ -23,8 +23,7 @@ from urllib.parse import urlencode
 import requests
 from ai_trade_gate import OpenAICompatibleTradeGate
 from dashboard import start_dashboard
-from neo_wilder_strategy import analyze
-from btc_brain_strategy import analyze as analyze_btc_brain
+from pine_scalping_strategy import analyze as analyze_pine_scalping
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper(),
                     format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -33,14 +32,13 @@ log = logging.getLogger("binanceus-live-daytrader")
 API_BASE = os.getenv("BINANCEUS_API_BASE", "https://api.binance.us").rstrip("/")
 SYMBOL = os.getenv("BINANCEUS_SYMBOL", "BTCUSD").upper()
 DB_PATH = Path(os.getenv("DB_PATH", "/data/live_daytrader.sqlite3"))
-POLL_SECONDS = max(10, int(os.getenv("POLL_SECONDS", "30")))
-MAX_ORDER_USD = Decimal(os.getenv("MAX_ORDER_USD", "10"))
+POLL_SECONDS = max(3, int(os.getenv("POLL_SECONDS", "5")))
+MAX_ORDER_USD = Decimal(os.getenv("MAX_ORDER_USD", "19"))
 MAX_EXPOSURE_USD = Decimal(os.getenv("MAX_EXPOSURE_USD", "20"))
 MAX_DAILY_LOSS_USD = Decimal(os.getenv("MAX_DAILY_LOSS_USD", "5"))
 MAX_RISK_PER_TRADE_USD = Decimal(os.getenv("MAX_RISK_PER_TRADE_USD", "0.50"))
 # Live execution remains disabled until historical walk-forward validation passes.
 LIVE_STRATEGY_ENABLED = os.getenv("LIVE_STRATEGY_ENABLED", "false").lower() in ("true", "1", "yes", "on")
-AI_TRADE_GATE_ENABLED = os.getenv("AI_TRADE_GATE_ENABLED", "false").lower() in ("true", "1", "yes", "on")
 RECV_WINDOW = 5000
 
 stop_event = Event()
@@ -284,7 +282,6 @@ def init_db() -> sqlite3.Connection:
         "day": datetime.now(timezone.utc).date().isoformat(), "halted": False,
         "halt_reason": "", "setup_required": False, "last_bar": 0,
         "last_signal": "HOLD", "last_error": "",
-        "last_btc_brain_bar": 0, "btc_brain": None,
     }
     con.execute("INSERT OR IGNORE INTO live_state(id,payload) VALUES(1,?)", (json.dumps(initial),))
     con.commit()
@@ -555,7 +552,11 @@ def attach_protection(api: BinanceUS, con: sqlite3.Connection,
         "fair_price": float(pending.get("fair_price", 0)),
         "session_id": pending.get("session_id", ""),
         "setup_type": pending.get("setup_type", ""),
-        "daily_bias": pending.get("daily_bias", ""),
+        "strategy_id": pending.get("strategy_id", ""),
+        "breakeven_trigger_price": pending.get("breakeven_trigger_price"),
+        "breakeven_stop_price": pending.get("breakeven_stop_price"),
+        "breakeven_active": False,
+        "midline_exit_enabled": bool(pending.get("midline_exit_enabled", False)),
         "confluence_score": pending.get("confluence_score"),
         "opened_at": utc_now().isoformat(), "protection": "CONFIRMED",
         "protection_status": str(oco.get("listOrderStatus", "EXECUTING")),
@@ -658,7 +659,9 @@ def maybe_enter(api: BinanceUS, con: sqlite3.Connection,
                 signal_data: dict[str, Any], bar: int,
                 ai_authorized: bool = False) -> None:
     trading_date = str(signal_data.get("trading_date", ""))
-    if not trading_date or state.get("traded_date_utc") == trading_date:
+    if not trading_date:
+        return
+    if not signal_data.get("allow_multiple_daily", False) and state.get("traded_date_utc") == trading_date:
         return
     if state.get("position") or state.get("pending_entry") or state.get("halted"):
         return
@@ -743,6 +746,11 @@ def maybe_enter(api: BinanceUS, con: sqlite3.Connection,
         "session_id": trading_date,
         "trading_date": trading_date,
         "setup_type": str(signal_data["setup_type"]),
+        "strategy_id": str(signal_data.get("strategy_id", "")),
+        "breakeven_trigger_price": signal_data.get("breakeven_trigger_price"),
+        "breakeven_stop_price": signal_data.get("breakeven_stop_price"),
+        "midline_exit_enabled": bool(signal_data.get("midline_exit_enabled", False)),
+        "allow_multiple_daily": bool(signal_data.get("allow_multiple_daily", False)),
         "daily_bias": str(signal_data.get("daily_bias", "")),
         "confluence_score": signal_data.get("confluence_score"),
         "signal_bar": bar, "created_at": utc_now().isoformat(),
@@ -923,6 +931,154 @@ def request_ai_exit(api: BinanceUS, con: sqlite3.Connection,
     recover_ai_exit(api, con, state, api.rules or {})
 
 
+def recover_pine_breakeven_oco(api: BinanceUS, con: sqlite3.Connection,
+                                  state: dict[str, Any], rules: dict[str, Any]) -> None:
+    """Finish an OCO replacement after the Pine 1m breakeven trigger.
+
+    The old OCO is canceled and verified before a new OCO is created. The
+    replacement client ID is persisted first so a restart can safely discover
+    an order that may have been accepted before a network timeout.
+    """
+    position = state.get("position")
+    if not position:
+        return
+    pending = position.get("pending_breakeven_oco")
+    if not pending:
+        return
+
+    old_oco = get_oco_or_none(api, position["oco_client_id"])
+    if old_oco is None:
+        state["halted"] = True
+        state["halt_reason"] = "OCO original não encontrada durante ativação do breakeven."
+        save_state(con, state)
+        add_event(con, "PINE_BREAKEVEN_REVIEW_REQUIRED", {"reason": state["halt_reason"]})
+        return
+    status = str(old_oco.get("listOrderStatus", ""))
+    if status == "EXECUTING":
+        try:
+            api.cancel_oco(position["oco_client_id"])
+        except (BinanceAPIError, requests.RequestException) as exc:
+            log.warning("Cancelamento da OCO para breakeven incerto (%s).", type(exc).__name__)
+        old_oco = get_oco_or_none(api, position["oco_client_id"])
+        status = str(old_oco.get("listOrderStatus", "")) if old_oco else ""
+    if status == "EXECUTING":
+        state["last_error"] = "Aguardando confirmação do cancelamento da OCO antes de mover o stop para entrada."
+        save_state(con, state)
+        return
+    if status not in ("ALL_DONE", "REJECT"):
+        state["halted"] = True
+        state["halt_reason"] = "Status da OCO original inesperado ao mover stop para breakeven: " + status
+        save_state(con, state)
+        add_event(con, "PINE_BREAKEVEN_REVIEW_REQUIRED", {"reason": state["halt_reason"]})
+        return
+
+    # If either old OCO leg filled during cancellation, reconcile and close any
+    # residual rather than creating a second sell order over an uncertain balance.
+    old_orders = [api.get_order_by_id(int(oid)) for oid in position.get("oco_order_ids", [])]
+    if any(Decimal(str(order.get("executedQty", "0") or "0")) > 0 for order in old_orders):
+        position.pop("pending_breakeven_oco", None)
+        reconcile_position(api, con, state)
+        return
+
+    new_client_id = str(pending["client_order_id"])
+    new_oco = get_oco_or_none(api, new_client_id)
+    if new_oco is None:
+        try:
+            new_oco = api.create_oco_sell(
+                Decimal(str(position["qty"])),
+                Decimal(str(pending["target_price"])),
+                Decimal(str(pending["stop_price"])),
+                new_client_id,
+            )
+        except requests.RequestException as exc:
+            # Acceptance may be ambiguous; retry only after looking up this
+            # exact list client ID on the next cycle.
+            new_oco = get_oco_or_none(api, new_client_id)
+            if new_oco is None:
+                state["last_error"] = "Resultado da nova OCO de breakeven incerto; reconciliação pelo ID pendente: " + str(exc)[:180]
+                save_state(con, state)
+                return
+        except BinanceAPIError as exc:
+            new_oco = get_oco_or_none(api, new_client_id)
+            if new_oco is None:
+                state["last_error"] = "Nova OCO de breakeven rejeitada; posição será encerrada por segurança: " + str(exc)[:220]
+                save_state(con, state)
+                request_ai_exit(api, con, state, int(pending.get("bar", 0)), "Falha ao substituir OCO pelo stop de breakeven")
+                return
+
+    orders = new_oco.get("orders", []) if isinstance(new_oco, dict) else []
+    if not new_oco or not new_oco.get("orderListId") or len(orders) < 2:
+        state["halted"] = True
+        state["halt_reason"] = "Binance.US não confirmou as duas pernas da OCO de breakeven."
+        state["last_error"] = state["halt_reason"]
+        save_state(con, state)
+        add_event(con, "PINE_BREAKEVEN_REVIEW_REQUIRED", {"reason": state["halt_reason"]})
+        return
+
+    position["oco_list_id"] = int(new_oco["orderListId"])
+    position["oco_client_id"] = new_client_id
+    position["oco_order_ids"] = [int(order["orderId"]) for order in orders]
+    position["stop"] = float(pending["stop_price"])
+    position["target"] = float(pending["target_price"])
+    position["breakeven_active"] = True
+    position["pending_breakeven_oco"] = None
+    position["protection"] = "CONFIRMED"
+    position["protection_status"] = str(new_oco.get("listOrderStatus", "EXECUTING"))
+    state["last_signal"] = "BREAKEVEN_PROTECTED"
+    state["last_error"] = ""
+    save_state(con, state)
+    add_event(con, "PINE_BREAKEVEN_PROTECTED", {
+        "stop": position["stop"], "target": position["target"],
+        "oco_list_id": position["oco_list_id"], "bar": pending.get("bar"),
+    })
+
+
+def activate_pine_breakeven(api: BinanceUS, con: sqlite3.Connection,
+                            state: dict[str, Any], rules: dict[str, Any],
+                            bar: int) -> None:
+    position = state.get("position")
+    if (not position or position.get("strategy_id") != "BTC_1M_SPOT_BLUE_MIDLINE_15"
+            or position.get("breakeven_active")
+            or position.get("pending_breakeven_oco")):
+        return
+    entry = Decimal(str(position.get("breakeven_stop_price") or position["entry"]))
+    stop = floor_to_step(entry, rules["tick_size"])
+    target = ceil_to_step(Decimal(str(position["target"])), rules["tick_size"])
+    market = api.ticker_price()
+    if market <= stop or target <= market:
+        request_ai_exit(
+            api, con, state, bar,
+            "Gatilho de breakeven atingido, mas o mercado já atravessou um nível da OCO; saída por segurança",
+        )
+        return
+
+    position["pending_breakeven_oco"] = {
+        "client_order_id": "beoco-" + uuid.uuid4().hex[:18],
+        "stop_price": float(stop),
+        "target_price": float(target),
+        "bar": bar,
+        "requested_at": utc_now().isoformat(),
+    }
+    save_state(con, state)
+    add_event(con, "PINE_BREAKEVEN_REQUESTED", {
+        "entry": float(entry), "stop": float(stop), "target": float(target), "bar": bar,
+    })
+    recover_pine_breakeven_oco(api, con, state, rules)
+
+
+def manage_pine_position(api: BinanceUS, con: sqlite3.Connection,
+                         state: dict[str, Any], rules: dict[str, Any],
+                         analysis: dict[str, Any], bar: int) -> None:
+    position = state.get("position")
+    if not position or position.get("strategy_id") != "BTC_1M_SPOT_BLUE_MIDLINE_15":
+        return
+    if analysis.get("exit_signal") == "SELL":
+        request_ai_exit(api, con, state, bar, analysis.get("reason", "Fechamento abaixo da Linha Azul de 15 candles"))
+        return
+    if analysis.get("breakeven_triggered") and not position.get("breakeven_active"):
+        activate_pine_breakeven(api, con, state, rules, bar)
+
+
 def maybe_ai_trade(api: BinanceUS, con: sqlite3.Connection,
                    state: dict[str, Any], rules: dict[str, Any],
                    analysis: dict[str, Any], candles: dict[str, list[list[Any]]],
@@ -1033,11 +1189,10 @@ def validate_account_trading_permission(account: dict[str, Any]) -> None:
 
 
 def fetch_closed_candles(api: BinanceUS) -> dict[str, list[list[Any]]]:
-    limits = {
-        "1m": 120, "5m": 300, "15m": 120, "1h": 500,
-        "4h": 100, "1d": 100, "1w": 52,
-    }
-    return {interval: api.klines(interval, limit)[:-1] for interval, limit in limits.items()}
+    """Fetch only 1m candles required by the selected Pine strategy."""
+    # 50 requested rows leaves 49 closed candles after excluding the open candle;
+    # enough for EMA21, RSI14, ATR14, SMA20 and the 15-candle Blue Line.
+    return {"1m": api.klines("1m", 50)[:-1]}
 
 
 def main() -> None:
@@ -1076,7 +1231,6 @@ def main() -> None:
         con.close()
         return
 
-    ai_gate = OpenAICompatibleTradeGate.from_env() if AI_TRADE_GATE_ENABLED else None
     api = BinanceUS(api_key, api_secret)
     api.sync_time()
     rules = api.exchange_info()
@@ -1129,7 +1283,10 @@ def main() -> None:
             recover_pending(api, con, state, rules)
         state = load_state(con)
         if state.get("position") and not state.get("pending_ai_exit"):
-            reconcile_position(api, con, state)
+            if state["position"].get("pending_breakeven_oco"):
+                recover_pine_breakeven_oco(api, con, state, rules)
+            else:
+                reconcile_position(api, con, state)
 
         while not stop_event.is_set():
             cycle_started = time.monotonic()
@@ -1145,82 +1302,67 @@ def main() -> None:
                     recover_pending(api, con, state, rules)
                 state = load_state(con)
                 if state.get("position") and not state.get("pending_ai_exit"):
-                    reconcile_position(api, con, state)
+                    if state["position"].get("pending_breakeven_oco"):
+                        recover_pine_breakeven_oco(api, con, state, rules)
+                    else:
+                        reconcile_position(api, con, state)
                 state = load_state(con)
                 can_analyze = (
                     not state.get("pending_entry")
                     and not state.get("pending_ai_exit")
-                    and (AI_TRADE_GATE_ENABLED or not state.get("position"))
                 )
                 if can_analyze:
                     candle_data = fetch_closed_candles(api)
-                    closed1h = candle_data.get("1h", [])
-                    if closed1h:
-                        brain_bar = int(closed1h[-1][0])
-                        if brain_bar > int(state.get("last_btc_brain_bar", 0)):
-                            brain = analyze_btc_brain(closed1h)
-                            state["btc_brain"] = brain
-                            state["last_btc_brain_bar"] = brain_bar
-                            add_event(con, "BTC_BRAIN_ANALYSIS", brain)
+                    # Evaluate the selected BTC Spot Blue Midline Pine strategy on each newly closed 1m candle.
+                    # Buy only on its EMA/midline cross + RSI/volume conditions; manage breakeven and midline exits.
+                    closed1m = candle_data.get("1m", [])
+                    if closed1m:
+                        scalp_bar = int(closed1m[-1][0])
+                        if scalp_bar > int(state.get("last_pine_scalping_bar", 0)):
+                            current_position = state.get("position")
+                            scalp = analyze_pine_scalping(closed1m, position=current_position)
+                            scalp["execution_mode"] = "LIVE_ENABLED" if LIVE_STRATEGY_ENABLED else "SHADOW_ONLY"
+                            if current_position:
+                                scalp["active_stop"] = current_position.get("stop")
+                                scalp["active_target"] = current_position.get("target")
+                                scalp["breakeven_active"] = bool(current_position.get("breakeven_active"))
+                            state["pine_scalping_candidate"] = scalp
+                            state["last_pine_scalping_bar"] = scalp_bar
+                            state["last_signal"] = scalp.get("signal", "HOLD")
+                            state["strategy_reason"] = scalp.get("reason", "")
+                            add_event(con, "PINE_SCALPING_CANDIDATE", scalp)
                             save_state(con, state)
                             log.info(
-                                "BTC_BRAIN_SIGNAL | interval=1h | signal=%s | ready=%s | reason=%s",
-                                brain.get("signal"), brain.get("ready"), brain.get("reason"),
+                                "PINE_BLUE_MIDLINE | interval=1m | signal=%s | ready=%s | live_enabled=%s | reason=%s",
+                                scalp.get("signal"), scalp.get("ready"), LIVE_STRATEGY_ENABLED, scalp.get("reason"),
                             )
-                    closed5, closed15, closed1d = (
-                        candle_data["5m"], candle_data["15m"], candle_data["1d"]
-                    )
-                    if len(closed5) >= 30 and len(closed15) >= 40 and len(closed1d) >= 51:
-                        analysis = analyze(closed5, closed15, closed1d)
-                        add_event(con, "STRATEGY_DIAGNOSTICS", {
-                            "signal": analysis.get("signal"),
-                            "reason": analysis.get("reason"),
-                            "daily_bias": analysis.get("daily_bias"),
-                            "confluence_score": analysis.get("confluence_score"),
-                            "required_confluences": analysis.get("required_confluences"),
-                            "confluences": analysis.get("confluences"),
-                            "diagnostics": analysis.get("diagnostics"),
-                            "reward_risk": analysis.get("reward_risk"),
-                        })
-                        log.info("STRATEGY_DIAGNOSTICS | %s", json.dumps(
-                            analysis.get("diagnostics", {}), separators=(",", ":"), default=str
-                        ))
-                        bar = int(closed5[-1][0])
-                        state["last_signal"] = analysis.get("signal", "HOLD")
-                        state["strategy_diagnostics"] = analysis.get("diagnostics", {})
-                        state["strategy_reason"] = analysis.get("reason", "")
-                        state["confluence_score"] = analysis.get("confluence_score")
-                        state["required_confluences"] = analysis.get("required_confluences")
-                        if not AI_TRADE_GATE_ENABLED and analysis.get("signal") != "BUY":
-                            state["last_bar"] = max(int(state.get("last_bar", 0)), bar)
-                        add_event(con, "ANALYSIS", {
-                            "signal": analysis.get("signal"), "price": analysis.get("entry_price"),
-                            "reason": analysis.get("reason"), "setup_type": analysis.get("setup_type"),
-                            "opening_range_high": analysis.get("opening_range_high"),
-                            "opening_range_low": analysis.get("opening_range_low"),
-                            "opening_range": analysis.get("opening_range"),
-                            "daily_bias": analysis.get("daily_bias"),
-                            "daily_sma50": analysis.get("daily_sma50"),
-                            "daily_atr14": analysis.get("daily_atr14"),
-                            "trading_date": analysis.get("trading_date"),
-                            "reward_risk": analysis.get("reward_risk"),
-                            "confluence_score": analysis.get("confluence_score"),
-                            "confluences": analysis.get("confluences"),
-                            "poc": analysis.get("poc"),
-                            "vwap": analysis.get("vwap"),
-                            "liquidity_sweep": analysis.get("liquidity_sweep"),
-                            "order_block": analysis.get("order_block"),
-                            "bullish_structure": analysis.get("bullish_structure"),
-                        })
-                        save_state(con, state)
-                        log.info("ANALYSIS_RESULT | signal=%s | price=%s | reason=%s | confluence=%s | trading_date=%s",
-                                 analysis.get("signal"), analysis.get("entry_price", closed5[-1][4]),
-                                 analysis.get("reason"), analysis.get("confluence_score"),
-                                 analysis.get("trading_date"))
-                        if AI_TRADE_GATE_ENABLED:
-                            maybe_ai_trade(api, con, state, rules, analysis, candle_data, bar, ai_gate)
-                        else:
-                            maybe_enter(api, con, state, rules, analysis, bar)
+
+                            if current_position:
+                                manage_pine_position(api, con, state, rules, scalp, scalp_bar)
+                            elif scalp.get("signal") == "BUY" and scalp.get("plan"):
+                                plan = scalp["plan"]
+                                trading_date = datetime.fromtimestamp(
+                                    scalp_bar / 1000.0, tz=timezone.utc
+                                ).date().isoformat()
+                                live_signal = {
+                                    "signal": "BUY",
+                                    "entry_price": plan["reference_entry"],
+                                    "stop_price": plan["initial_stop"],
+                                    "target_price": plan["take_profit"],
+                                    "atr14": plan["atr"],
+                                    "risk_distance": plan["risk_distance"],
+                                    "reward_distance": plan["reward_distance"],
+                                    "reward_risk": plan["reward_risk"],
+                                    "fair_price": plan["mid_line"],
+                                    "trading_date": trading_date,
+                                    "setup_type": "PINE_BLUE_MIDLINE_15",
+                                    "strategy_id": "BTC_1M_SPOT_BLUE_MIDLINE_15",
+                                    "breakeven_trigger_price": plan["breakeven_trigger_price"],
+                                    "breakeven_stop_price": plan["reference_entry"],
+                                    "midline_exit_enabled": False,
+                                    "allow_multiple_daily": True,
+                                }
+                                maybe_enter(api, con, state, rules, live_signal, scalp_bar)
                 state = load_state(con)
                 state["last_cycle_at"] = utc_now().isoformat()
                 save_state(con, state)
