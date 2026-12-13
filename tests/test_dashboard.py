@@ -88,9 +88,9 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(d["mode"], "PAPER")
         self.assertIs(d["paper_ledger_initialized"], True)
         self.assert_private_fields_absent(d)
-        self.assertNotIn("cash_usd", json.dumps(d))
-        self.assertNotIn("asset_btc", json.dumps(d))
-        self.assertNotIn("paper_ledger", json.dumps(d))
+        public_text = json.dumps(d)
+        self.assertNotIn("cash_usd", public_text)
+        self.assertNotIn("asset_btc", public_text)
 
     def test_paper_dashboard_reports_missing_ledger_as_false(self):
         self.con.execute("CREATE TABLE live_state(id INTEGER PRIMARY KEY, payload TEXT)")
@@ -103,7 +103,9 @@ class DashboardTests(unittest.TestCase):
             self.con, live_mode=True, execution_mode="PAPER"
         )
         self.assertIs(d["paper_ledger_initialized"], False)
-        self.assertNotIn("paper_ledger", json.dumps(d))
+        public_text = json.dumps(d)
+        self.assertNotIn("cash_usd", public_text)
+        self.assertNotIn("asset_btc", public_text)
 
     def test_public_live_snapshot_does_not_expose_position_or_trades(self):
         self.con.execute("CREATE TABLE live_state(id INTEGER PRIMARY KEY, payload TEXT)")
