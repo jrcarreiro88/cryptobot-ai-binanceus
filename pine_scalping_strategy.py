@@ -67,6 +67,53 @@ def _rma(values: list[float | None], period: int) -> list[float | None]:
     return out
 
 
+
+
+def _adx_components(
+    highs: list[float],
+    lows: list[float],
+    closes: list[float],
+    period: int = 14,
+) -> tuple[list[float | None], list[float | None], list[float | None]]:
+    """Standard Wilder +DI/-DI/ADX, seeded by 14-period Wilder RMAs."""
+    # The first candle has no previous close/high/low, so it is not
+    # one of the 14 valid directional-movement observations.
+    true_range: list[float | None] = [None]
+    plus_dm: list[float | None] = [None]
+    minus_dm: list[float | None] = [None]
+    for index in range(1, len(closes)):
+        up_move = highs[index] - highs[index - 1]
+        down_move = lows[index - 1] - lows[index]
+        plus_dm.append(up_move if up_move > down_move and up_move > 0.0 else 0.0)
+        minus_dm.append(down_move if down_move > up_move and down_move > 0.0 else 0.0)
+        true_range.append(max(
+            highs[index] - lows[index],
+            abs(highs[index] - closes[index - 1]),
+            abs(lows[index] - closes[index - 1]),
+        ))
+
+    smoothed_tr = _rma(true_range, period)
+    smoothed_plus = _rma(plus_dm, period)
+    smoothed_minus = _rma(minus_dm, period)
+    plus_di: list[float | None] = []
+    minus_di: list[float | None] = []
+    dx: list[float | None] = []
+    for tr, plus, minus in zip(smoothed_tr, smoothed_plus, smoothed_minus):
+        if tr is None or plus is None or minus is None:
+            plus_di.append(None)
+            minus_di.append(None)
+            dx.append(None)
+            continue
+        pdi = 100.0 * plus / tr if tr > 0 else 0.0
+        mdi = 100.0 * minus / tr if tr > 0 else 0.0
+        denominator = pdi + mdi
+        plus_di.append(pdi)
+        minus_di.append(mdi)
+        dx.append(100.0 * abs(pdi - mdi) / denominator if denominator > 0 else 0.0)
+
+    adx = _rma(dx, period)
+    return plus_di, minus_di, adx
+
 def _indicators(candles: list[list[Any]]) -> dict[str, list[float | None]]:
     highs = [float(row[2]) for row in candles]
     lows = [float(row[3]) for row in candles]
@@ -109,6 +156,8 @@ def _indicators(candles: list[list[Any]]) -> dict[str, list[float | None]]:
         mid_low.append(range_low)
         mid_line.append((range_high + range_low) / 2.0)
 
+    plus_di_14, minus_di_14, adx_14 = _adx_components(highs, lows, closes, 14)
+
     return {
         "high": highs,
         "low": lows,
@@ -122,6 +171,11 @@ def _indicators(candles: list[list[Any]]) -> dict[str, list[float | None]]:
         "mid_high": mid_high,
         "mid_low": mid_low,
         "mid_line": mid_line,
+        "ema_50": _ema(closes, 50),
+        "ema_200": _ema(closes, 200),
+        "plus_di_14": plus_di_14,
+        "minus_di_14": minus_di_14,
+        "adx_14": adx_14,
     }
 
 
