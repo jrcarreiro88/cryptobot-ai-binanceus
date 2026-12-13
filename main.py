@@ -11,6 +11,7 @@ import logging
 import os
 import sqlite3
 import threading
+import time
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -125,6 +126,62 @@ def api_dashboard() -> dict[str, Any]:
         return dashboard_snapshot(connection, public_api, _live_mode_enabled())
     finally:
         connection.close()
+
+
+@app.get("/api/chart")
+def api_chart() -> dict[str, Any]:
+    """Return live public Binance.US BTC/USD candles plus the bot's active Pine levels."""
+    from live_trader import init_db, load_state
+
+    public_api = BinanceUS("", "")
+    try:
+        raw_bars = public_api.klines("1m", 120)
+        current_price = float(public_api.ticker_price())
+    except Exception:
+        log.exception("Falha ao buscar candles públicos BTCUSD da Binance.US.")
+        raise HTTPException(status_code=502, detail="Não foi possível atualizar os candles da Binance.US.") from None
+
+    now_ms = int(time.time() * 1000)
+    bars = [
+        {
+            "time": int(row[0] // 1000),
+            "open": float(row[1]),
+            "high": float(row[2]),
+            "low": float(row[3]),
+            "close": float(row[4]),
+            "volume": float(row[5]),
+            "closed": int(row[0]) + 60_000 <= now_ms,
+        }
+        for row in raw_bars
+    ]
+
+    connection = init_db()
+    try:
+        state = load_state(connection)
+        position = state.get("position") or {}
+        active_position = None
+        if position.get("strategy_id") == "BTC_1M_SPOT_BLUE_MIDLINE_15":
+            active_position = {
+                "entry": float(position.get("entry", 0)),
+                "stop": float(position.get("stop", 0)),
+                "target": float(position.get("target", 0)),
+                "breakeven_active": bool(position.get("breakeven_active")),
+                "opened_at": position.get("opened_at"),
+                "protection": position.get("protection", "UNKNOWN"),
+            }
+    finally:
+        connection.close()
+
+    return {
+        "symbol": "BTCUSD",
+        "venue": "Binance.US",
+        "interval": "1m",
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "current_price": current_price,
+        "bars": bars,
+        "position": active_position,
+        "last_signal": state.get("last_signal", "HOLD"),
+    }
 
 
 @app.post("/webhook", status_code=202)
