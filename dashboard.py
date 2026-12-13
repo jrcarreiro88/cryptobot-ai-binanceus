@@ -99,11 +99,10 @@ async function load(){
   if(p.volume_ratio!=null)$("volume_ratio").textContent+="x";
   $("atr").textContent=money(p.atr);
   const plan=p.plan||{};
-  const position=d.position||{};
-  $("stop").textContent=money(position.stop??plan.initial_stop);
-  $("target").textContent=money(position.target??plan.take_profit);
-  $("breakeven").textContent=money(position.breakeven_trigger_price??plan.breakeven_trigger_price);
-  $("position").textContent=p.signal==="IN_POSITION"?"LONG · gerenciamento":"Sem posição";
+  $("stop").textContent=money(p.active_stop??plan.initial_stop);
+  $("target").textContent=money(p.active_target??plan.take_profit);
+  $("breakeven").textContent=money(p.breakeven_trigger_price??plan.breakeven_trigger_price);
+  $("position").textContent=p.signal==="IN_POSITION"?(p.breakeven_active?"LONG · breakeven":"LONG · OCO ativa"):"Sem posição";
   $("bar_time").textContent=p.bar_open_time_ms?"Último candle fechado: "+new Date(p.bar_open_time_ms).toLocaleString():"Aguardando histórico de candles fechados.";
   $("safety").textContent=(d.safety||[]).join(" · ");
  }catch(error){
