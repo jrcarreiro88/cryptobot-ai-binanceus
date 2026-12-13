@@ -35,8 +35,14 @@ from pine_trend_cont_guarded_strategy import STRATEGY_ID as GUARDED_STRATEGY, si
 BASE = "https://api.binance.us"
 INTERVAL = "1m"
 INTERVAL_MS = 60_000
-INTERVALS = {"1m": 60_000, "5m": 300_000, "15m": 900_000}
+INTERVALS = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000}
 ROUND_TRIP_COST_BPS = 14.0
+EXIT_VARIANTS = {
+    "Baseline": {"stop_atr": 0.5, "target_atr": 1.0, "breakeven_atr": 0.5},
+    "Exit A": {"stop_atr": 1.0, "target_atr": 2.0, "breakeven_atr": None},
+    "Exit B": {"stop_atr": 1.2, "target_atr": 2.5, "breakeven_atr": None},
+    "Exit C": {"stop_atr": 1.5, "target_atr": 3.0, "breakeven_atr": None},
+}
 INITIAL_CAPITAL = 20.0
 POSITION_PERCENT = 0.95
 DEFAULT_FEE = 0.0002
@@ -262,6 +268,7 @@ def run_backtest(
     indicators: dict[str, list[Any]] | None = None,
     strategy: str = CONTROL_STRATEGY,
     interval: str = "1m",
+    exit_variant: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Simulate one independent test window using 95% equity and the supplied rules.
 
@@ -309,12 +316,19 @@ def run_backtest(
                     "entry_index": index,
                     "breakeven_active": False,
                     "current_stop": float(pending_plan["stop"]),
+                    "mfe_atr": 0.0,
+                    "exit_variant": pending_plan.get("exit_variant", "legacy"),
                 }
             pending_plan = None
 
         # Exchange-hosted OCO management: stop and target remain active until
         # one side is filled. Same-candle ambiguity resolves conservatively.
         if position is not None:
+            atr_for_mfe = max(float(position.get("atr", 0.0)), 1e-12)
+            position["mfe_atr"] = max(
+                float(position.get("mfe_atr", 0.0)),
+                max(0.0, (high - float(position["entry"])) / atr_for_mfe),
+            )
             stop = float(position["current_stop"])
             target = float(position["target"])
             exit_price: float | None = None
@@ -348,6 +362,15 @@ def run_backtest(
                     "exit_time": datetime.fromtimestamp(candle[0] / 1000, tz=timezone.utc).isoformat(),
                     "exit_price": exit_price,
                     "exit_reason": exit_reason,
+                    "reached_05_then_failed": bool(
+                        float(position.get("mfe_atr", 0.0)) >= 0.5
+                        and exit_reason in {"STOP", "STOP_GAP", "BOTH_TOUCHED_STOP_FIRST", "BREAKEVEN"}
+                    ),
+                    "mfe_atr": float(position.get("mfe_atr", 0.0)),
+                    "mfe_reached_05": float(position.get("mfe_atr", 0.0)) >= 0.5,
+                    "mfe_reached_10": float(position.get("mfe_atr", 0.0)) >= 1.0,
+                    "mfe_reached_20": float(position.get("mfe_atr", 0.0)) >= 2.0,
+                    "mfe_reached_30": float(position.get("mfe_atr", 0.0)) >= 3.0,
                     "gross_pnl": gross_pnl,
                     "exit_fee": exit_fee,
                     "net_pnl": net_pnl,
@@ -364,6 +387,27 @@ def run_backtest(
         # No stacking: the selected strategy opens only while flat.
         if position is None and pending_plan is None and index + 1 < end:
             pending_plan = _signal_at(candles, indicators, index, strategy=strategy)
+            if pending_plan is not None and exit_variant is not None:
+                if strategy != GUARDED_STRATEGY:
+                    raise ValueError("A auditoria de saída só pode usar a entrada GUARDED congelada.")
+                atr_signal = float(pending_plan["atr"])
+                reference_entry = float(pending_plan["reference_entry"])
+                stop_mult = float(exit_variant["stop_atr"])
+                target_mult = float(exit_variant["target_atr"])
+                be_mult = exit_variant.get("breakeven_atr")
+                pending_plan = {
+                    **pending_plan,
+                    "stop": reference_entry - atr_signal * stop_mult,
+                    "target": reference_entry + atr_signal * target_mult,
+                    "breakeven_trigger": (
+                        reference_entry + atr_signal * float(be_mult)
+                        if be_mult is not None else float("inf")
+                    ),
+                    "exit_variant": exit_variant.get("name", "custom"),
+                    "exit_stop_atr": stop_mult,
+                    "exit_target_atr": target_mult,
+                    "exit_breakeven_atr": be_mult,
+                }
 
     # Close any position at the end of the independently tested window.
     if position is not None:
@@ -380,6 +424,12 @@ def run_backtest(
             "exit_time": datetime.fromtimestamp(last[0] / 1000, tz=timezone.utc).isoformat(),
             "exit_price": exit_price,
             "exit_reason": "END_OF_WINDOW",
+            "reached_05_then_failed": False,
+            "mfe_atr": float(position.get("mfe_atr", 0.0)),
+            "mfe_reached_05": float(position.get("mfe_atr", 0.0)) >= 0.5,
+            "mfe_reached_10": float(position.get("mfe_atr", 0.0)) >= 1.0,
+            "mfe_reached_20": float(position.get("mfe_atr", 0.0)) >= 2.0,
+            "mfe_reached_30": float(position.get("mfe_atr", 0.0)) >= 3.0,
             "gross_pnl": gross_pnl,
             "exit_fee": exit_fee,
             "net_pnl": net_pnl,
@@ -396,8 +446,17 @@ def run_backtest(
         "position_percent_of_equity": position_percent * 100.0,
         "commission_per_side": fee_rate,
         "slippage_per_side": slippage,
-        "stop_atr": STOP_ATR_MULTIPLIER,
-        "target_atr": TARGET_ATR_MULTIPLIER,
+        "stop_atr": (
+            float(exit_variant["stop_atr"]) if exit_variant is not None else STOP_ATR_MULTIPLIER
+        ),
+        "target_atr": (
+            float(exit_variant["target_atr"]) if exit_variant is not None else TARGET_ATR_MULTIPLIER
+        ),
+        "breakeven_atr": (
+            exit_variant.get("breakeven_atr") if exit_variant is not None
+            else STOP_ATR_MULTIPLIER * BREAKEVEN_TARGET_FRACTION
+        ),
+        "exit_variant": exit_variant.get("name") if exit_variant is not None else "legacy",
         "breakeven_at_target_fraction": BREAKEVEN_TARGET_FRACTION,
         "use_midline_exit": False,
         "same_candle_stop_target": "stop first",
@@ -410,7 +469,9 @@ def run_backtest(
         and indicators["close"][i] is not None and float(indicators["close"][i]) > 0
     ]
     mean_atr_percent = sum(atr_values) / len(atr_values) if atr_values else 0.0
-    target_mult = TARGET_ATR_MULTIPLIER
+    target_mult = (
+        float(exit_variant["target_atr"]) if exit_variant is not None else TARGET_ATR_MULTIPLIER
+    )
     gross_target_percent = target_mult * mean_atr_percent
     round_trip_cost_percent = (2.0 * fee_rate + 2.0 * slippage) * 100.0
     estimated_net_margin_percent = gross_target_percent - round_trip_cost_percent
@@ -424,8 +485,34 @@ def run_backtest(
         "status": "UNVIABLE_COST_RATIO" if estimated_net_margin_percent <= 0 else "COST_RATIO_PASSES_PRELIMINARY_CHECK",
         "note": "Estimativa teórica do alvo cheio antes de probabilidade de execução; não representa expectativa realizada."
     }
+    result["mfe_telemetry"] = _mfe_telemetry(trades)
     result["trade_log"] = trades
     return result
+
+
+
+def _mfe_telemetry(trades: list[dict[str, Any]]) -> dict[str, Any]:
+    """MFE funnel per completed trade, normalized by the signal ATR."""
+    total = len(trades)
+    def rate(key: str) -> dict[str, Any]:
+        count = sum(1 for trade in trades if bool(trade.get(key, False)))
+        return {"count": count, "percent": count / total * 100.0 if total else 0.0}
+    failed = sum(1 for trade in trades if bool(trade.get("reached_05_then_failed", False)))
+    return {
+        "completed_trades_denominator": total,
+        "reached_05_atr": rate("mfe_reached_05"),
+        "reached_10_atr": rate("mfe_reached_10"),
+        "reached_20_atr": rate("mfe_reached_20"),
+        "reached_30_atr": rate("mfe_reached_30"),
+        "reached_05_then_failed": {
+            "count": failed,
+            "percent": failed / total * 100.0 if total else 0.0,
+        },
+        "mfe_atr_mean": (
+            sum(float(trade.get("mfe_atr", 0.0)) for trade in trades) / total
+            if total else 0.0
+        ),
+    }
 
 
 def _without_trade_log(result: dict[str, Any]) -> dict[str, Any]:
@@ -565,7 +652,65 @@ def walk_forward_report(
             "rejection_reasons": reasons,
             "live_trading_authorized": False,
         }
+    exit_audit: dict[str, Any] = {"variants": {}, "entry_strategy": GUARDED_STRATEGY}
+    for variant_name, raw_config in EXIT_VARIANTS.items():
+        config = {**raw_config, "name": variant_name}
+        variant_windows = []
+        for period in range(periods):
+            window_start = start + period * period_length
+            window_end = development_end if period == periods - 1 else min(
+                development_end, window_start + period_length
+            )
+            tested = run_backtest(
+                candles, fee_rate, slippage,
+                start_index=window_start, end_index=window_end,
+                indicators=indicators, strategy=GUARDED_STRATEGY,
+                interval=interval, exit_variant=config,
+            )
+            variant_windows.append({
+                "period": period + 1,
+                "start": datetime.fromtimestamp(
+                    candles[window_start][0] / 1000, tz=timezone.utc
+                ).isoformat(),
+                "end": datetime.fromtimestamp(
+                    candles[window_end - 1][0] / 1000, tz=timezone.utc
+                ).isoformat(),
+                **_without_trade_log(tested),
+            })
+        tested_holdout = run_backtest(
+            candles, fee_rate, slippage,
+            start_index=development_end, end_index=len(candles),
+            indicators=indicators, strategy=GUARDED_STRATEGY,
+            interval=interval, exit_variant=config,
+        )
+        holdout_summary = _without_trade_log(tested_holdout)
+        positive_periods = sum(1 for row in variant_windows if row["net_pnl_usd"] > 0)
+        factor = holdout_summary.get("profit_factor")
+        factor_pass = factor == "INFINITY" or (
+            isinstance(factor, (float, int)) and factor > 1.25
+        )
+        holdout_positive = float(holdout_summary.get("net_pnl_usd", 0.0)) > 0
+        exit_audit["variants"][variant_name] = {
+            "configuration": config,
+            "development_windows": variant_windows,
+            "development_positive_periods": positive_periods,
+            "development_periods": periods,
+            "final_holdout": holdout_summary,
+            "decision": {
+                "holdout_net_positive": holdout_positive,
+                "holdout_profit_factor_above_1_25": bool(factor_pass),
+                "all_five_walk_forward_periods_positive": positive_periods == periods,
+                "live_trading_authorized": False,
+                "status": (
+                    "PASS_REQUIRES_SEPARATE_RISK_REVIEW"
+                    if holdout_positive and factor_pass and positive_periods == periods
+                    else "REJECTED_FOR_THIS_SAMPLE"
+                ),
+            },
+        }
+
     return {
+        "exit_audit": exit_audit,
         "walk_forward_periods": periods,
         "development_positive_periods": control_positive,
         "development_consistency": control_positive / periods,
@@ -693,6 +838,18 @@ def main() -> None:
             args.position_percent, indicators=indicators, strategy=GUARDED_STRATEGY,
             interval=args.interval,
         )
+        overall_exit_variants: dict[str, Any] = {}
+        for variant_name, raw_config in EXIT_VARIANTS.items():
+            config = {**raw_config, "name": variant_name}
+            tested = run_backtest(
+                candles, fee_rate, slippage, args.initial_capital,
+                args.position_percent, indicators=indicators,
+                strategy=GUARDED_STRATEGY, interval=args.interval,
+                exit_variant=config,
+            )
+            overall_exit_variants[variant_name] = _without_trade_log(tested)
+            filename = "trades-" + variant_name.lower().replace(" ", "-") + ".csv"
+            _write_trade_csv(out_dir / filename, tested["trade_log"])
         walk_forward = walk_forward_report(
             candles, periods=5, holdout_fraction=0.20,
             fee_rate=fee_rate, slippage=slippage, interval=args.interval,
@@ -705,6 +862,7 @@ def main() -> None:
             "overall": _without_trade_log(overall),
             "overall_variant_b": _without_trade_log(overall_variant_b),
             "overall_guarded": _without_trade_log(overall_guarded),
+            "overall_exit_variants": overall_exit_variants,
             "interval": args.interval,
             "walk_forward": walk_forward,
         }
