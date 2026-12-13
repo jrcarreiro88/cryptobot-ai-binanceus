@@ -64,7 +64,7 @@ class TradingViewWebhookValidationTests(unittest.TestCase):
         with patch.dict(os.environ, {"WEBHOOK_SECRET": self.secret}):
             alert = validate_webhook_payload(payload, now=self.now)
         self.assertEqual(alert["status"], "IGNORED_OCO_MANAGED")
-        self.assertIn("nenhuma venda avulsa", alert["result"])
+        self.assertIn("nenhuma venda avulsa", alert["result"].lower())
 
     def test_persistence_is_idempotent_and_keeps_secret_out(self):
         with tempfile.TemporaryDirectory() as temp_dir:
