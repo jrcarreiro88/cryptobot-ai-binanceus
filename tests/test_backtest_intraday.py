@@ -84,6 +84,7 @@ class PineMinuteBacktestTests(unittest.TestCase):
         }
         indicators["ema_fast"][-2:] = [100.5, 100.7]
         indicators["ema_slow"][-2:] = [100.3, 100.4]
+        indicators["close"][-1] = 101.0
         indicators["volume"][-1] = 106.0
 
         original = _signal_at(candles, indicators, 30, strategy=CONTROL_STRATEGY)
