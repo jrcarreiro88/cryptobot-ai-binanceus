@@ -529,7 +529,7 @@ def walk_forward_report(
         comparison_windows.append(row)
 
     holdouts: dict[str, dict[str, Any]] = {}
-    for strategy in (CONTROL_STRATEGY, TREND_CONT_STRATEGY):
+    for strategy in (CONTROL_STRATEGY, TREND_CONT_STRATEGY, GUARDED_STRATEGY):
         holdout_result = run_backtest(
             candles, fee_rate, slippage,
             start_index=development_end, end_index=len(candles),
@@ -652,12 +652,13 @@ def main() -> None:
     else:
         candles = fetch_history(args.days, interval=args.interval)
         if len(candles) < MIN_READY + 2:
-            raise RuntimeError(f"Histórico insuficiente: apenas {len(candles)} candles de 1m fechados.")
+            raise RuntimeError(f"Histórico insuficiente: apenas {len(candles)} candles fechados em {args.interval}.")
 
         indicators = _indicators(candles)
         overall = run_backtest(
             candles, fee_rate, slippage, args.initial_capital,
             args.position_percent, indicators=indicators, strategy=CONTROL_STRATEGY,
+            interval=args.interval,
         )
         overall_variant_b = run_backtest(
             candles, fee_rate, slippage, args.initial_capital,
