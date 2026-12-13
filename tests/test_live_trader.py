@@ -10,9 +10,87 @@ from unittest.mock import Mock, patch
 from live_trader import (
     BinanceAPIError, BinanceUS, autonomous_entry_plan, candle_pattern_summary,
     ceil_to_step, fetch_closed_candles, floor_to_step, maybe_ai_trade, recent_trade_memory,
-    recover_ai_exit, request_ai_exit,
-    validate_account_trading_permission,
+    recover_ai_exit, request_ai_exit, activate_pine_breakeven,
+    manage_pine_position, validate_account_trading_permission,
 )
+
+class PineLivePositionManagementTests(unittest.TestCase):
+    def setUp(self):
+        self.con = sqlite3.connect(":memory:")
+        self.con.execute("CREATE TABLE live_state (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)")
+        self.con.execute("INSERT INTO live_state(id,payload) VALUES(1,'{}')")
+        self.con.execute(
+            "CREATE TABLE live_events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, kind TEXT, payload TEXT)"
+        )
+
+    def tearDown(self):
+        self.con.close()
+
+    def test_breakeven_replaces_exchange_oco_with_stop_at_signal_entry(self):
+        class Api:
+            rules = {}
+            def __init__(self):
+                self.old_status = "EXECUTING"
+                self.new_oco = None
+                self.calls = []
+            def ticker_price(self):
+                return Decimal("105")
+            def get_oco(self, client_id):
+                if client_id == "old-oco":
+                    return {"listOrderStatus": self.old_status, "orders": []}
+                if client_id == "new-breakeven":
+                    if self.new_oco is not None:
+                        return self.new_oco
+                    raise BinanceAPIError(404, {"code": -2013})
+                raise AssertionError(client_id)
+            def cancel_oco(self, client_id):
+                self.calls.append(("cancel", client_id))
+                self.old_status = "ALL_DONE"
+                return {}
+            def get_order_by_id(self, order_id):
+                return {"orderId": order_id, "executedQty": "0", "cummulativeQuoteQty": "0"}
+            def create_oco_sell(self, quantity, target, stop, client_id):
+                self.calls.append(("create", quantity, target, stop, client_id))
+                self.new_oco = {
+                    "orderListId": 22, "listOrderStatus": "EXECUTING",
+                    "orders": [{"orderId": 220}, {"orderId": 221}],
+                }
+                return self.new_oco
+
+        position = {
+            "strategy_id": "BTC_1M_SPOT_BLUE_MIDLINE_15",
+            "entry": 100.0, "breakeven_stop_price": 100.0,
+            "qty": 0.001, "target": 110.0, "stop": 90.0,
+            "oco_list_id": 11, "oco_client_id": "old-oco",
+            "oco_order_ids": [110, 111], "breakeven_active": False,
+        }
+        state = {"position": position, "daily_pnl": 0.0}
+        api = Api()
+        rules = {"tick_size": Decimal("0.01")}
+
+        activate_pine_breakeven(api, self.con, state, rules, 123456)
+
+        self.assertTrue(position["breakeven_active"])
+        self.assertEqual(position["stop"], 100.0)
+        self.assertEqual(position["oco_client_id"], "new-breakeven")
+        self.assertEqual(position["oco_order_ids"], [220, 221])
+        self.assertIsNone(position["pending_breakeven_oco"])
+        self.assertEqual(api.calls[0], ("cancel", "old-oco"))
+        self.assertEqual(api.calls[1][0], "create")
+        self.assertEqual(api.calls[1][3], Decimal("100"))
+
+    def test_midline_exit_requests_position_close(self):
+        position = {
+            "strategy_id": "BTC_1M_SPOT_BLUE_MIDLINE_15",
+            "entry": 100.0, "qty": 0.001, "target": 110.0, "stop": 90.0,
+        }
+        state = {"position": position}
+        with patch("live_trader.request_ai_exit") as exit_request:
+            manage_pine_position(
+                None, self.con, state, {}, {"exit_signal": "SELL", "reason": "crossunder"}, 456
+            )
+        exit_request.assert_called_once_with(None, self.con, state, 456, "crossunder")
+
 
 class DecimalRuleTests(unittest.TestCase):
     def test_floor_quantity_to_exchange_step(self):
