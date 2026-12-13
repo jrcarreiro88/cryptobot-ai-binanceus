@@ -115,7 +115,7 @@ class PineMinuteBacktestTests(unittest.TestCase):
         self.assertEqual(len(report["comparison_windows"]), 5)
         self.assertTrue(report["holdout_is_separate"])
         self.assertEqual(set(report["comparison_final_holdout"]), {
-            CONTROL_STRATEGY, TREND_CONT_STRATEGY,
+            CONTROL_STRATEGY, TREND_CONT_STRATEGY, "PINE_TREND_CONT_GUARDED",
         })
         self.assertEqual(report["variant_b"]["final_holdout"]["trades"], 0)
 
