@@ -27,6 +27,13 @@ h1{font-size:25px;margin:0}h2{font-size:17px;margin:0}.sub,.muted,.small{color:v
 .green{color:var(--green)}.red{color:var(--red)}.amber{color:var(--amber)}
 .metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .note{border-left:3px solid var(--amber);padding:10px 12px;background:#19243a;border-radius:8px}
+.chart-wrap{background:#0a1221;border:1px solid var(--line);border-radius:14px;overflow:hidden;padding:10px}
+.chart-head{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+.chart-canvas{display:block;width:100%;height:410px}
+.chart-meta{font-size:12px;color:var(--muted)}
+.chart-legend{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin-top:8px}
+.legend-dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}
+
 @media(max-width:750px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:460px){main{padding:16px 11px 35px}.grid{gap:8px}.card{padding:12px}.v{font-size:19px}.metrics{gap:8px}}
 </style>
@@ -41,6 +48,22 @@ h1{font-size:25px;margin:0}h2{font-size:17px;margin:0}.sub,.muted,.small{color:v
   <div class="card"><div class="k">Modo</div><div class="v" id="mode">—</div><div class="small" id="mode_note">—</div></div>
   <div class="card"><div class="k">Serviço</div><div class="v" id="runtime">—</div></div>
   <div class="card"><div class="k">Sinal</div><div class="v" id="signal">—</div><div class="small" id="reason">Aguardando candle fechado.</div></div>
+</div>
+<div class="section"><h2>Gráfico ao vivo · BTC/USD</h2><span class="pill" id="chart-status">Conectando à Binance.US…</span></div>
+<div class="chart-wrap">
+  <div class="chart-head">
+    <div><div class="k">BTC/USD · candles de 1 minuto</div><div class="v" id="chart-price">—</div></div>
+    <div class="chart-meta" id="chart-updated">Carregando candles reais da Binance.US…</div>
+  </div>
+  <canvas id="tradeChart" class="chart-canvas" aria-label="Gráfico ao vivo de candles BTC/USD com Linha Azul e níveis de operação"></canvas>
+  <div class="chart-legend">
+    <span><i class="legend-dot" style="background:#3bd69f"></i>Alta</span>
+    <span><i class="legend-dot" style="background:#ff6877"></i>Baixa</span>
+    <span><i class="legend-dot" style="background:#3988ff"></i>Linha Azul 15 candles</span>
+    <span><i class="legend-dot" style="background:#ff6877"></i>Stop Loss</span>
+    <span><i class="legend-dot" style="background:#3bd69f"></i>Take Profit</span>
+  </div>
+  <div class="chart-meta" id="chart-position">Sem posição aberta no robô.</div>
 </div>
 <div class="section"><h2>Estratégia selecionada · 1 minuto</h2><span class="pill">Somente LONG Spot</span></div>
 <div class="card">
@@ -74,6 +97,72 @@ h1{font-size:25px;margin:0}h2{font-size:17px;margin:0}.sub,.muted,.small{color:v
 const $=id=>document.getElementById(id);
 const money=n=>n==null?"—":Number(n).toLocaleString("en-US",{style:"currency",currency:"USD"});
 const val=(id,n,d=2)=>$(id).textContent=n==null?"—":Number(n).toFixed(d);
+let lastChartData=null;
+function drawTradeChart(payload){
+ const canvas=$("tradeChart");
+ if(!canvas)return;
+ const rect=canvas.getBoundingClientRect();
+ const w=Math.max(320,rect.width),h=Math.max(280,rect.height),dpr=window.devicePixelRatio||1;
+ canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);
+ const ctx=canvas.getContext("2d");ctx.setTransform(dpr,0,0,dpr,0,0);
+ ctx.clearRect(0,0,w,h);
+ const bars=(payload.bars||[]).slice(-100);
+ if(!bars.length){ctx.fillStyle="#8fa1bd";ctx.fillText("Aguardando candles da Binance.US…",20,35);return;}
+ const pos=payload.position||null;
+ let low=Math.min(...bars.map(b=>b.low)),high=Math.max(...bars.map(b=>b.high));
+ const levels=[];
+ if(pos){for(const v of [pos.entry,pos.stop,pos.target])if(Number.isFinite(Number(v)))levels.push(Number(v));}
+ if(Number.isFinite(Number(payload.current_price)))levels.push(Number(payload.current_price));
+ low=Math.min(low,...levels);high=Math.max(high,...levels);
+ const pad=(high-low||1)*0.08;low-=pad;high+=pad;
+ const left=74,right=18,top=18,bottom=32,plotW=w-left-right,plotH=h-top-bottom;
+ const y=v=>top+(high-v)/(high-low)*plotH;
+ const x=i=>left+(i+.5)*plotW/bars.length;
+ ctx.font="11px system-ui";ctx.textBaseline="middle";
+ for(let i=0;i<=4;i++){
+  const value=high-(high-low)*i/4,yy=y(value);
+  ctx.strokeStyle="#26334d";ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(left,yy);ctx.lineTo(w-right,yy);ctx.stroke();
+  ctx.fillStyle="#9aabc3";ctx.textAlign="right";ctx.fillText("$"+value.toLocaleString("en-US",{maximumFractionDigits:2}),left-8,yy);
+ }
+ const cw=Math.max(2,Math.min(10,plotW/bars.length*.66));
+ bars.forEach((b,i)=>{
+  const xx=x(i),up=b.close>=b.open,color=up?"#3bd69f":"#ff6877";
+  ctx.strokeStyle=color;ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(xx,y(b.high));ctx.lineTo(xx,y(b.low));ctx.stroke();
+  const yo=y(Math.max(b.open,b.close)),yc=y(Math.min(b.open,b.close));
+  ctx.fillStyle=color;ctx.fillRect(xx-cw/2,yo,cw,Math.max(1,yc-yo));
+ });
+ // Recreate the Pine Blue Line: midpoint of the last 15 one-minute highs/lows.
+ ctx.strokeStyle="#3988ff";ctx.lineWidth=2;ctx.beginPath();let started=false;
+ bars.forEach((b,i)=>{
+  const start=Math.max(0,i-14),hi=Math.max(...bars.slice(start,i+1).map(q=>q.high)),lo=Math.min(...bars.slice(start,i+1).map(q=>q.low));
+  const yy=y((hi+lo)/2),xx=x(i);
+  if(!started){ctx.moveTo(xx,yy);started=true;}else ctx.lineTo(xx,yy);
+ });ctx.stroke();
+ const drawLevel=(value,color,label,dash)=>{
+  if(!Number.isFinite(Number(value)))return;
+  const yy=y(Number(value));ctx.save();ctx.strokeStyle=color;ctx.setLineDash(dash||[5,4]);ctx.beginPath();ctx.moveTo(left,yy);ctx.lineTo(w-right,yy);ctx.stroke();
+  ctx.setLineDash([]);ctx.fillStyle=color;ctx.textAlign="left";ctx.fillText(label+" $"+Number(value).toLocaleString("en-US",{maximumFractionDigits:2}),left+6,Math.max(top+8,Math.min(top+plotH-8,yy-9)));ctx.restore();
+ };
+ if(pos){drawLevel(pos.entry,"#e6edf7","ENTRADA",[3,4]);drawLevel(pos.stop,"#ff6877","STOP",[5,4]);drawLevel(pos.target,"#3bd69f","ALVO",[5,4]);}
+ if(payload.current_price!=null)drawLevel(payload.current_price,"#ffc66d","PREÇO",[2,5]);
+ const labels=[bars[0],bars[Math.floor(bars.length/2)],bars[bars.length-1]];
+ ctx.fillStyle="#9aabc3";ctx.textAlign="center";ctx.textBaseline="top";
+ [left+5,left+plotW/2,w-right-5].forEach((xx,i)=>ctx.fillText(new Date(labels[i].time*1000).toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit"}),xx,h-bottom+9));
+ $("chart-price").textContent=money(payload.current_price);
+ $("chart-status").textContent="AO VIVO · Binance.US";
+ $("chart-updated").textContent="Atualizado "+new Date(payload.updated_at).toLocaleTimeString();
+ $("chart-position").textContent=pos
+  ? "POSIÇÃO LONG ABERTA · Entrada "+money(pos.entry)+" · Stop "+money(pos.stop)+" · Alvo "+money(pos.target)+(pos.breakeven_active?" · Breakeven ativo":"")
+  : "Sem posição aberta no robô. Gráfico real da Binance.US atualizado a cada 5 segundos.";
+}
+async function loadChart(){
+ try{
+  const response=await fetch("/api/chart",{cache:"no-store"});
+  if(!response.ok)throw new Error("HTTP "+response.status);
+  lastChartData=await response.json();drawTradeChart(lastChartData);
+ }catch(error){$("chart-status").textContent="Gráfico indisponível";$("chart-updated").textContent=error.message;}
+}
+window.addEventListener("resize",()=>{if(lastChartData)drawTradeChart(lastChartData);});
 async function load(){
  try{
   const response=await fetch("/api/dashboard",{cache:"no-store"});
@@ -110,7 +199,7 @@ async function load(){
   $("updated").textContent=error.message;
  }
 }
-load();setInterval(load,5000);
+load();loadChart();setInterval(load,5000);setInterval(loadChart,5000);
 </script></body></html>"""
 
 
