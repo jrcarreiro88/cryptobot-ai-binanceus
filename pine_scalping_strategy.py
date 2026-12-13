@@ -76,15 +76,12 @@ def _adx_components(
     period: int = 14,
 ) -> tuple[list[float | None], list[float | None], list[float | None]]:
     """Standard Wilder +DI/-DI/ADX, seeded by 14-period Wilder RMAs."""
-    true_range: list[float] = []
-    plus_dm: list[float] = []
-    minus_dm: list[float] = []
-    for index in range(len(closes)):
-        if index == 0:
-            true_range.append(highs[index] - lows[index])
-            plus_dm.append(0.0)
-            minus_dm.append(0.0)
-            continue
+    # The first candle has no previous close/high/low, so it is not
+    # one of the 14 valid directional-movement observations.
+    true_range: list[float | None] = [None]
+    plus_dm: list[float | None] = [None]
+    minus_dm: list[float | None] = [None]
+    for index in range(1, len(closes)):
         up_move = highs[index] - highs[index - 1]
         down_move = lows[index - 1] - lows[index]
         plus_dm.append(up_move if up_move > down_move and up_move > 0.0 else 0.0)

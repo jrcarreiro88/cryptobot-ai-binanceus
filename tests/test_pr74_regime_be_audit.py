@@ -33,6 +33,10 @@ class PR74IndicatorTests(unittest.TestCase):
         self.assertEqual(len(indicators["adx_14"]), len(candles))
         self.assertIsNotNone(indicators["ema_50"][210])
         self.assertIsNotNone(indicators["ema_200"][210])
+        # 14 valid DX observations begin at index 14; the 14-period
+        # Wilder ADX therefore first becomes available at index 27.
+        self.assertIsNone(indicators["adx_14"][26])
+        self.assertIsNotNone(indicators["adx_14"][27])
         self.assertIsNotNone(indicators["adx_14"][210])
         self.assertGreaterEqual(float(indicators["adx_14"][210]), 0.0)
         self.assertLessEqual(float(indicators["adx_14"][210]), 100.0)
