@@ -67,7 +67,7 @@ class BlueMidlineSpotScalpingTests(unittest.TestCase):
         self.assertTrue(result["mid_cross"])
         self.assertFalse(result["ema_cross"])
 
-    def test_midline_crossunder_requests_sell_and_detects_breakeven_trigger(self):
+    def test_midline_exit_is_disabled_and_breakeven_trigger_is_detected(self):
         rows, fake = self._fixture()
         fake["close"][-2] = 9.2
         fake["close"][-1] = 8.8
@@ -77,10 +77,11 @@ class BlueMidlineSpotScalpingTests(unittest.TestCase):
         position = {"entry": 10.0, "breakeven_trigger_price": 11.0}
         with patch("pine_scalping_strategy._indicators", return_value=fake):
             result = analyze(rows, position=position)
-        self.assertEqual(result["signal"], "SELL")
-        self.assertEqual(result["exit_signal"], "SELL")
+        self.assertEqual(result["signal"], "IN_POSITION")
+        self.assertIsNone(result["exit_signal"])
         self.assertTrue(result["midline_crossunder"])
         self.assertTrue(result["breakeven_triggered"])
+        self.assertFalse(result["parameters"]["use_midline_exit"])
 
     def test_no_new_entry_while_position_is_open(self):
         rows, fake = self._fixture()
