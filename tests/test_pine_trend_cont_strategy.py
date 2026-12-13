@@ -27,6 +27,7 @@ def make_fixture():
     indicators["ema_slow"][-2] = 100.3
     indicators["ema_slow"][-1] = 100.4
     indicators["close"][-1] = 101.0
+    indicators["volume"][-1] = 106.0
     return candles, indicators
 
 
@@ -46,16 +47,26 @@ class PineTrendContinuationTests(unittest.TestCase):
         self.assertTrue(result["diagnostics"]["bullish_confirmation"])
         self.assertTrue(result["diagnostics"]["volume_ok"])
 
-    def test_volume_threshold_is_strictly_greater_than_1_05(self):
+    def test_volume_threshold_is_inclusive_at_one_times_sma20(self):
         candles, indicators = make_fixture()
-        indicators["volume"][-1] = 105.0
+        indicators["volume"][-1] = 100.0
+        self.assertIsNotNone(signal_at(candles, indicators, len(candles) - 1))
+
+        candles, indicators = make_fixture()
+        indicators["volume"][-1] = 99.99
         self.assertIsNone(signal_at(candles, indicators, len(candles) - 1))
 
-    def test_rsi_boundaries_are_excluded(self):
-        for boundary in (52.0, 68.0):
+    def test_rsi_boundaries_50_and_68_are_inclusive(self):
+        for boundary in (50.0, 68.0):
             candles, indicators = make_fixture()
             indicators["rsi"][-1] = boundary
             with self.subTest(boundary=boundary):
+                self.assertIsNotNone(signal_at(candles, indicators, len(candles) - 1))
+
+        for outside in (49.99, 68.01):
+            candles, indicators = make_fixture()
+            indicators["rsi"][-1] = outside
+            with self.subTest(outside=outside):
                 self.assertIsNone(signal_at(candles, indicators, len(candles) - 1))
 
     def test_no_signal_without_ema_alignment_or_rising_fast_ema(self):
