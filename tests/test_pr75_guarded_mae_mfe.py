@@ -130,10 +130,10 @@ class MAEMFETelemetryTests(unittest.TestCase):
         )
         self.assertEqual(result["mae_atr"], 1.0)
         self.assertEqual(result["mfe_atr"], 2.0)
-        self.assertTrue(result["recovered_to_net_profit_within_window"])
-        # Stop and profitable close happen in different candles in the
-        # second fixture so recovery can be credited; test stop-first ties below.
-        self.assertEqual(result["first_net_positive_close_candles"], 2)
+        # The initial stop is touched before the later positive close, so the
+        # diagnostic resolves conservatively as stopped, not recovered.
+        self.assertFalse(result["recovered_to_net_profit_within_window"])
+        self.assertIsNone(result["first_net_positive_close_candles"])
         self.assertEqual(result["first_initial_stop_hit_candles"], 1)
         self.assertEqual(result["first_event"], "INITIAL_STOP")
         self.assertTrue(result["first_candle_close_negative_net"])
