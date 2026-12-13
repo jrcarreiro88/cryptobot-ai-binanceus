@@ -176,9 +176,10 @@ class BinanceRequestCompatibilityTests(unittest.TestCase):
         accepted.json.return_value = {"status": "ok"}
 
         api.session.request = Mock(side_effect=[rejected, server_time, accepted])
+        clock_values = iter([1700000000.0, 1700000001.0, 1700000003.0])
         with patch(
             "live_trader.time.time",
-            side_effect=[1700000000.0, 1700000001.0, 1700000003.0, 1700000004.0],
+            side_effect=lambda: next(clock_values, 1700000004.0),
         ):
             result = api._request(
                 "POST", "/api/v3/order",
