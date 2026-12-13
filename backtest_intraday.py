@@ -387,7 +387,7 @@ def run_backtest(
                     # For the explicit PR73 audit, BE means zero gross P&L at
                     # the actual filled entry. Preserve legacy behavior otherwise.
                     position["current_stop"] = (
-                        float(position["entry"])
+                        float(position["entry"]) / max(1.0 - slippage, 1e-12)
                         if position.get("exit_variant") != "legacy"
                         else float(position["reference_entry"])
                     )
@@ -467,6 +467,7 @@ def run_backtest(
         ),
         "exit_variant": exit_variant.get("name") if exit_variant is not None else "legacy",
         "breakeven_at_target_fraction": BREAKEVEN_TARGET_FRACTION,
+        "audited_breakeven_stop_offsets_exit_slippage_to_target_zero_gross": exit_variant is not None,
         "use_midline_exit": False,
         "same_candle_stop_target": "stop first",
         "midline_length": MIDLINE_LEN,
