@@ -277,6 +277,26 @@ def init_db() -> sqlite3.Connection:
     con.execute("PRAGMA synchronous=FULL")
     con.execute("CREATE TABLE IF NOT EXISTS live_state (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)")
     con.execute("CREATE TABLE IF NOT EXISTS live_events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL)")
+    con.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tradingview_alerts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id TEXT NOT NULL UNIQUE,
+            action TEXT NOT NULL,
+            symbol TEXT NOT NULL,
+            price REAL NOT NULL,
+            bar_time_ms INTEGER NOT NULL,
+            received_at REAL NOT NULL,
+            status TEXT NOT NULL,
+            result TEXT NOT NULL DEFAULT '',
+            payload TEXT NOT NULL
+        )
+        """
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_tradingview_alerts_status "
+        "ON tradingview_alerts(status, id)"
+    )
     initial = {
         "position": None, "pending_entry": None, "daily_pnl": 0.0,
         "day": datetime.now(timezone.utc).date().isoformat(), "halted": False,
@@ -1344,6 +1364,7 @@ def main(*, serve_dashboard: bool = True) -> None:
         while not stop_event.wait(30):
             pass
         if dashboard is not None:
+            if dashboard is not None:
             dashboard.shutdown()
         con.close()
         return
@@ -1351,7 +1372,7 @@ def main(*, serve_dashboard: bool = True) -> None:
         msg = "Credenciais presentes, mas LIVE_TRADING_ENABLED não está true. Nenhuma ordem será enviada."
         set_setup_state(con, msg)
         public_api = BinanceUS("", "")
-        dashboard = start_dashboard(con, public_api)
+        dashboard = start_dashboard(con, public_api) if serve_dashboard else None
         log.warning(msg)
         while not stop_event.wait(30):
             pass
