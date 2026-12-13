@@ -38,7 +38,7 @@ class PineLivePositionManagementTests(unittest.TestCase):
             def get_oco(self, client_id):
                 if client_id == "old-oco":
                     return {"listOrderStatus": self.old_status, "orders": []}
-                if client_id == "new-breakeven":
+                if client_id.startswith("beoco-"):
                     if self.new_oco is not None:
                         return self.new_oco
                     raise BinanceAPIError(404, {"code": -2013})
@@ -72,7 +72,7 @@ class PineLivePositionManagementTests(unittest.TestCase):
 
         self.assertTrue(position["breakeven_active"])
         self.assertEqual(position["stop"], 100.0)
-        self.assertEqual(position["oco_client_id"], "new-breakeven")
+        self.assertEqual(position["oco_client_id"], api.calls[1][4])
         self.assertEqual(position["oco_order_ids"], [220, 221])
         self.assertIsNone(position["pending_breakeven_oco"])
         self.assertEqual(api.calls[0], ("cancel", "old-oco"))
