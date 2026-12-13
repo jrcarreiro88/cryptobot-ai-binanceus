@@ -23,6 +23,8 @@ jobs:
         run: python backtest_intraday.py --interval 1h --days 180 --fee 0.0002 --slippage-bps 5 --out exit-audit-1h-180d
       - name: Exit audit 1h, 365 days
         run: python backtest_intraday.py --interval 1h --days 365 --fee 0.0002 --slippage-bps 5 --out exit-audit-1h-365d
+      - name: PR74 BE isolation and 1h regime audit
+        run: python pr74_regime_be_audit.py --days 180 365 --symbol BTCUSD --fee 0.0002 --slippage-bps 5 --out pr74-audit-artifacts
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -32,3 +34,4 @@ jobs:
             exit-audit-15m-365d/
             exit-audit-1h-180d/
             exit-audit-1h-365d/
+            pr74-audit-artifacts/
