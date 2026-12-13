@@ -559,6 +559,7 @@ def attach_protection(api: BinanceUS, con: sqlite3.Connection,
         "setup_type": pending.get("setup_type", ""),
         "strategy_id": pending.get("strategy_id", ""),
         "breakeven_trigger_price": pending.get("breakeven_trigger_price"),
+        "breakeven_stop_price": pending.get("breakeven_stop_price"),
         "breakeven_active": False,
         "midline_exit_enabled": bool(pending.get("midline_exit_enabled", False)),
         "confluence_score": pending.get("confluence_score"),
@@ -752,6 +753,7 @@ def maybe_enter(api: BinanceUS, con: sqlite3.Connection,
         "setup_type": str(signal_data["setup_type"]),
         "strategy_id": str(signal_data.get("strategy_id", "")),
         "breakeven_trigger_price": signal_data.get("breakeven_trigger_price"),
+        "breakeven_stop_price": signal_data.get("breakeven_stop_price"),
         "midline_exit_enabled": bool(signal_data.get("midline_exit_enabled", False)),
         "allow_multiple_daily": bool(signal_data.get("allow_multiple_daily", False)),
         "daily_bias": str(signal_data.get("daily_bias", "")),
@@ -1044,7 +1046,7 @@ def activate_pine_breakeven(api: BinanceUS, con: sqlite3.Connection,
             or position.get("breakeven_active")
             or position.get("pending_breakeven_oco")):
         return
-    entry = Decimal(str(position["entry"]))
+    entry = Decimal(str(position.get("breakeven_stop_price") or position["entry"]))
     stop = floor_to_step(entry, rules["tick_size"])
     target = ceil_to_step(Decimal(str(position["target"])), rules["tick_size"])
     market = api.ticker_price()
@@ -1361,6 +1363,7 @@ def main() -> None:
                                     "setup_type": "PINE_BLUE_MIDLINE_15",
                                     "strategy_id": "BTC_1M_SPOT_BLUE_MIDLINE_15",
                                     "breakeven_trigger_price": plan["breakeven_trigger_price"],
+                                    "breakeven_stop_price": plan["reference_entry"],
                                     "midline_exit_enabled": True,
                                     "allow_multiple_daily": True,
                                 }
