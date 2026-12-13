@@ -67,7 +67,7 @@ h1{font-size:25px;margin:0}h2{font-size:17px;margin:0}.sub,.muted,.small{color:v
   <div class="small">Capital de referência US$ 20 · posição de 95% · comissão de backtest 0,02%. O robô só avalia candles de 1 minuto fechados; não compra a cada minuto.</div>
 </div>
 <div class="section"><h2>Segurança e execução</h2></div>
-<div class="card"><div id="safety" class="muted">—</div><div class="small" id="last_error"></div></div>
+<div class="card"><div id="safety" class="muted">—</div></div>
 <div class="small" style="text-align:center;margin-top:20px">Atualização automática · 5 segundos · painel somente leitura</div>
 </main>
 <script>
@@ -103,10 +103,9 @@ async function load(){
   $("stop").textContent=money(position.stop??plan.initial_stop);
   $("target").textContent=money(position.target??plan.take_profit);
   $("breakeven").textContent=money(position.breakeven_trigger_price??plan.breakeven_trigger_price);
-  $("position").textContent=position.is_open?(position.breakeven_active?"LONG · breakeven":"LONG · OCO ativa"):"Sem posição";
+  $("position").textContent=p.signal==="IN_POSITION"?"LONG · gerenciamento":"Sem posição";
   $("bar_time").textContent=p.bar_open_time_ms?"Último candle fechado: "+new Date(p.bar_open_time_ms).toLocaleString():"Aguardando histórico de candles fechados.";
   $("safety").textContent=(d.safety||[]).join(" · ");
-  $("last_error").textContent=d.last_error||"";
  }catch(error){
   $("connection").textContent="Sem conexão";
   $("updated").textContent=error.message;
@@ -161,16 +160,7 @@ def dashboard_snapshot(con, exchange=None, live_mode=False):
     position_data = state.get("position") or {}
     position = None
     if position_data:
-        position = {
-            "is_open": True,
-            "stop": position_data.get("stop"),
-            "target": position_data.get("target"),
-            "breakeven_trigger_price": position_data.get("breakeven_trigger_price"),
-            "breakeven_active": bool(position_data.get("breakeven_active")),
-            "protection_status": position_data.get("protection_status"),
-        }
-
-    return {
+        return {
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "mode": "LIVE" if live_mode else "PAPER",
         "live_strategy_enabled": live_strategy_enabled,
@@ -179,8 +169,6 @@ def dashboard_snapshot(con, exchange=None, live_mode=False):
         "last_signal": state.get("last_signal", "HOLD"),
         "strategy_reason": state.get("strategy_reason", ""),
         "pine_scalping_candidate": state.get("pine_scalping_candidate"),
-        "position": position,
-        "last_error": state.get("last_error", ""),
         "price": price,
         "safety": safety,
     }
@@ -233,8 +221,6 @@ def make_handler(database_path, exchange, live_mode):
                     "last_cycle_at": None,
                     "last_signal": "HOLD",
                     "pine_scalping_candidate": None,
-                    "position": None,
-                    "last_error": "Banco de dados não possui caminho de arquivo.",
                     "price": None,
                     "safety": ["Painel somente leitura", "Leitura do banco indisponível"],
                 }
