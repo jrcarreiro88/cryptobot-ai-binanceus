@@ -1,7 +1,6 @@
 import unittest
-from unittest.mock import MagicMock
 from decimal import Decimal
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import main
 
@@ -60,7 +59,7 @@ class LiveChartEndpointTests(unittest.TestCase):
                 return Decimal("100")
 
         with patch.object(main, "BinanceUS", return_value=FakeApi()), patch(
-            "live_trader.init_db", return_value=object()
+            "live_trader.init_db", return_value=MagicMock()
         ), patch(
             "live_trader.load_state",
             return_value={"position": {"strategy_id": "OTHER", "entry": 100}},
