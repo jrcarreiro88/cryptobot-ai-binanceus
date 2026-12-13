@@ -166,7 +166,7 @@ def fetch_verified_vision_archive(
     zip_payload = _request_bytes(zip_url, missing_ok=True)
     if zip_payload is None:
         return None, {
-            "archive": relative + ".zip",
+            "archive": relative,
             "status": "MISSING",
             "checksum_validated": False,
         }
@@ -797,22 +797,28 @@ def _write_csv(path: Path, rows: list[dict[str, Any]]) -> None:
     if not rows:
         path.write_text("no_rows\n", encoding="utf-8")
         return
-    fields = sorted({key for row in rows for key in row})
+
+    # Flatten nested horizon metrics before computing fieldnames; otherwise
+    # DictWriter rejects the generated h1_*, h3_*, h6_* and h12_* columns.
+    flattened_rows: list[dict[str, Any]] = []
+    for row in rows:
+        flattened: dict[str, Any] = {}
+        for key, value in row.items():
+            if isinstance(value, dict):
+                for sub_key, sub_value in value.items():
+                    flattened[f"{key}_{sub_key}"] = (
+                        json.dumps(sub_value, separators=(",", ":"))
+                        if isinstance(sub_value, (list, dict)) else sub_value
+                    )
+            else:
+                flattened[key] = value
+        flattened_rows.append(flattened)
+
+    fields = sorted({key for row in flattened_rows for key in row})
     with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields)
         writer.writeheader()
-        for row in rows:
-            flattened: dict[str, Any] = {}
-            for key, value in row.items():
-                if isinstance(value, dict):
-                    for sub_key, sub_value in value.items():
-                        flattened[f"{key}_{sub_key}"] = (
-                            json.dumps(sub_value, separators=(",", ":"))
-                            if isinstance(sub_value, (list, dict)) else sub_value
-                        )
-                else:
-                    flattened[key] = value
-            writer.writerow(flattened)
+        writer.writerows(flattened_rows)
 
 
 def run_delivery(

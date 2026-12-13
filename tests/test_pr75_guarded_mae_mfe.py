@@ -3,7 +3,9 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import tempfile
 import unittest
+from pathlib import Path
 import zipfile
 from datetime import datetime, timezone
 from unittest.mock import patch
@@ -15,6 +17,7 @@ from pr75_guarded_mae_mfe import (
     _gap_report,
     _trade_window_metrics,
     fetch_verified_vision_archive,
+    _write_csv,
     normalize_spot_timestamp,
 )
 
@@ -190,6 +193,21 @@ class MAEMFETelemetryTests(unittest.TestCase):
         self.assertEqual(result["first_event"], "NET_PROFIT_CLOSE")
         self.assertAlmostEqual(result["mae_before_first_net_recovery_atr"], 1.0)
 
+
+
+class CSVArtifactTests(unittest.TestCase):
+    def test_nested_horizon_metrics_are_flattened_before_fieldnames(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "telemetry.csv"
+            _write_csv(output, [{
+                "dataset_interval": "1h",
+                "h1": {"mae_atr": 0.5, "mfe_atr": 1.2, "flags": ["x", "y"]},
+            }])
+            with output.open(newline="", encoding="utf-8") as handle:
+                row = next(csv.DictReader(handle))
+            self.assertEqual(row["h1_mae_atr"], "0.5")
+            self.assertEqual(row["h1_mfe_atr"], "1.2")
+            self.assertEqual(row["h1_flags"], '["x","y"]')
 
 if __name__ == "__main__":
     unittest.main()
