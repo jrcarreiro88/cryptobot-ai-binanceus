@@ -118,6 +118,15 @@ class AccountPermissionTests(unittest.TestCase):
 
 
 class BinanceRequestCompatibilityTests(unittest.TestCase):
+    def test_open_oco_lists_omits_unsupported_symbol_parameter(self):
+        api = BinanceUS("key", "secret")
+        api._request = Mock(return_value=[])
+
+        self.assertEqual(api.open_oco_lists(), [])
+        api._request.assert_called_once_with(
+            "GET", "/api/v3/openOrderList", {}, signed=True
+        )
+
     def test_signed_post_uses_the_exact_percent_encoded_payload_for_hmac(self):
         api = BinanceUS("test-api-key", "test-secret")
         response = Mock()
