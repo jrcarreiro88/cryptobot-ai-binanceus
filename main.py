@@ -178,14 +178,17 @@ def chart_activity(connection: sqlite3.Connection, limit: int = 240) -> list[dic
         else:
             bar_time = timestamp
 
+        plan = payload.get("plan") if isinstance(payload.get("plan"), dict) else {}
         price = _safe_number(
             payload.get("price", payload.get("close", payload.get("entry", payload.get("reference_entry"))))
         )
-        stop = _safe_number(payload.get("stop", payload.get("initial_stop")))
-        target = _safe_number(payload.get("target", payload.get("take_profit")))
+        stop = _safe_number(payload.get("stop", payload.get("initial_stop", plan.get("initial_stop"))))
+        target = _safe_number(payload.get("target", payload.get("take_profit", plan.get("take_profit"))))
+        breakeven = _safe_number(
+            payload.get("breakeven_trigger_price", plan.get("breakeven_trigger_price"))
+        )
+        entry_price = _safe_number(payload.get("entry_price", payload.get("entry")))
         reason = str(payload.get("reason", payload.get("strategy_reason", "")))[:240]
-        if not reason and kind == "PINE_SCALPING_CANDIDATE":
-            reason = str(payload.get("reason", ""))[:240]
         items.append({
             "timestamp": timestamp,
             "bar_time": bar_time,
@@ -194,8 +197,10 @@ def chart_activity(connection: sqlite3.Connection, limit: int = 240) -> list[dic
             "marker": marker,
             "signal": signal or None,
             "price": price,
+            "entry_price": entry_price,
             "stop": stop,
             "target": target,
+            "breakeven": breakeven,
             "reason": reason,
         })
 
@@ -229,8 +234,10 @@ def chart_activity(connection: sqlite3.Connection, limit: int = 240) -> list[dic
             "marker": marker,
             "signal": str(action).upper(),
             "price": _safe_number(price),
+            "entry_price": None,
             "stop": None,
             "target": None,
+            "breakeven": None,
             "reason": str(result or alert_status)[:240],
         })
 
@@ -272,8 +279,9 @@ def api_dashboard() -> dict[str, Any]:
 
 @app.get("/api/chart")
 def api_chart() -> dict[str, Any]:
-    """Return live public Binance.US BTC/USD candles plus the bot's active Pine levels."""
+    """Return live Binance.US candles, exact Pine indicators, and buy/sell annotations."""
     from live_trader import init_db, load_state
+    from pine_scalping_strategy import analyze as analyze_pine_scalping
 
     public_api = BinanceUS("", "")
     try:
@@ -296,17 +304,22 @@ def api_chart() -> dict[str, Any]:
         }
         for row in raw_bars
     ]
+    # The strategy signal is evaluated only from fully closed 1m candles, exactly like the worker.
+    closed_candles = raw_bars[:-1] if raw_bars and int(raw_bars[-1][0]) + 60_000 > now_ms else raw_bars
 
     connection = init_db()
     try:
         state = load_state(connection)
         position = state.get("position") or {}
+        pine_position = position if position.get("strategy_id") == "BTC_1M_SPOT_BLUE_MIDLINE_15" else None
+        strategy_signal = analyze_pine_scalping(closed_candles, position=pine_position)
         active_position = None
-        if position.get("strategy_id") == "BTC_1M_SPOT_BLUE_MIDLINE_15":
+        if pine_position:
             active_position = {
                 "entry": float(position.get("entry", 0)),
                 "stop": float(position.get("stop", 0)),
                 "target": float(position.get("target", 0)),
+                "breakeven": _safe_number(position.get("breakeven_trigger_price")),
                 "breakeven_active": bool(position.get("breakeven_active")),
                 "opened_at": position.get("opened_at"),
                 "protection": position.get("protection", "UNKNOWN"),
@@ -315,6 +328,7 @@ def api_chart() -> dict[str, Any]:
     finally:
         connection.close()
 
+    plan = strategy_signal.get("plan") if isinstance(strategy_signal.get("plan"), dict) else None
     return {
         "symbol": "BTCUSD",
         "venue": "Binance.US",
@@ -323,6 +337,21 @@ def api_chart() -> dict[str, Any]:
         "current_price": current_price,
         "bars": bars,
         "position": active_position,
+        "strategy_signal": {
+            "signal": strategy_signal.get("signal", "HOLD"),
+            "reason": strategy_signal.get("reason", ""),
+            "bar_open_time_ms": strategy_signal.get("bar_open_time_ms"),
+            "close": strategy_signal.get("close"),
+            "ema_fast": strategy_signal.get("ema_fast"),
+            "ema_slow": strategy_signal.get("ema_slow"),
+            "rsi": strategy_signal.get("rsi"),
+            "volume_ratio": strategy_signal.get("volume_ratio"),
+            "mid_line": strategy_signal.get("mid_line"),
+            "range_high": strategy_signal.get("range_high"),
+            "range_low": strategy_signal.get("range_low"),
+            "atr": strategy_signal.get("atr"),
+            "plan": plan,
+        },
         "last_signal": state.get("last_signal", "HOLD"),
         "activity": activity,
     }
