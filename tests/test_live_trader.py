@@ -134,6 +134,7 @@ class BinanceRequestCompatibilityTests(unittest.TestCase):
         api.last_sync_monotonic = time.monotonic()
         response = Mock()
         response.ok = True
+        response.status_code = 200
         response.json.return_value = {"status": "ok"}
         api.session.request = Mock(return_value=response)
 
