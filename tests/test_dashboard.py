@@ -76,6 +76,7 @@ class DashboardTests(unittest.TestCase):
             "paper_ledger": {
                 "cash_usd": "20.00",
                 "asset_btc": "0",
+                "created_at_ms": 1797200000000,
                 "orders": {},
                 "oco_groups": {},
             },
@@ -87,6 +88,7 @@ class DashboardTests(unittest.TestCase):
         )
         self.assertEqual(d["mode"], "PAPER")
         self.assertIs(d["paper_ledger_initialized"], True)
+        self.assertEqual(d["paper_ledger_created_at_ms"], 1797200000000)
         self.assert_private_fields_absent(d)
         public_text = json.dumps(d)
         self.assertNotIn("cash_usd", public_text)
@@ -103,6 +105,7 @@ class DashboardTests(unittest.TestCase):
             self.con, live_mode=True, execution_mode="PAPER"
         )
         self.assertIs(d["paper_ledger_initialized"], False)
+        self.assertIsNone(d["paper_ledger_created_at_ms"])
         public_text = json.dumps(d)
         self.assertNotIn("cash_usd", public_text)
         self.assertNotIn("asset_btc", public_text)

@@ -112,6 +112,7 @@ class TestPaperBrokerAndSafety(unittest.TestCase):
         )
         self.assertEqual(oco["listOrderStatus"], "EXECUTING")
         before_btc = self.broker.free_balance(self.broker.account(), "BTC")
+        before_ledger_created_at = self.broker._load_ledger()["created_at_ms"]
         self.con.close()
 
         self.con = sqlite3.connect(live_trader.DB_PATH, timeout=30)
@@ -123,6 +124,9 @@ class TestPaperBrokerAndSafety(unittest.TestCase):
         restarted.rules = self.rules
         self.assertEqual(restarted.free_balance(restarted.account(), "BTC"), before_btc)
         self.assertEqual(restarted.free_balance(restarted.account(), "USD"), Decimal("1.00"))
+        self.assertEqual(
+            restarted._load_ledger()["created_at_ms"], before_ledger_created_at
+        )
         self.assertEqual(restarted.get_oco("oco-restart-1")["listOrderStatus"], "EXECUTING")
 
     def test_maybe_enter_compounding_budget(self) -> None:

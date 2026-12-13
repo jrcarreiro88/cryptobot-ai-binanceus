@@ -78,6 +78,7 @@ class PaperSimBroker:
             "next_order_id": 1,
             "next_list_id": 1,
             "next_trade_id": 1,
+            "created_at_ms": int(time.time() * 1000),
             "orders": {},
             "oco_groups": {},
         }

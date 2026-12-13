@@ -393,6 +393,11 @@ def dashboard_snapshot(con, exchange=None, live_mode=False, execution_mode=None)
         "paper_ledger_initialized": (
             mode_name == "PAPER" and isinstance(state.get("paper_ledger"), dict)
         ),
+        "paper_ledger_created_at_ms": (
+            (state.get("paper_ledger") or {}).get("created_at_ms")
+            if mode_name == "PAPER" and isinstance(state.get("paper_ledger"), dict)
+            else None
+        ),
         "runtime": runtime,
         "last_cycle_at": state.get("last_cycle_at"),
         "last_signal": state.get("last_signal", "HOLD"),
