@@ -97,6 +97,147 @@ def _webhook_configured() -> bool:
     return len(os.getenv("WEBHOOK_SECRET", "").strip()) >= 24
 
 
+def _safe_number(value: Any) -> float | None:
+    try:
+        number = float(value)
+        return number if number == number and abs(number) != float("inf") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def chart_activity(connection: sqlite3.Connection, limit: int = 240) -> list[dict[str, Any]]:
+    """Read recent strategy/execution events and expose only chart-safe fields."""
+    labels = {
+        "PINE_SCALPING_CANDIDATE": "Candle analisado pela Linha Azul",
+        "LIVE_BUY_PROTECTED": "COMPRA executada · OCO confirmada",
+        "LIVE_SELL": "VENDA executada",
+        "PINE_BREAKEVEN_REQUESTED": "Breakeven solicitado",
+        "PINE_BREAKEVEN_PROTECTED": "Breakeven protegido pela OCO",
+        "BUY_NOT_FILLED": "Compra não executada",
+        "PROTECTION_FAILED": "Falha ao proteger posição",
+        "EMERGENCY_SELL": "Venda de emergência",
+        "CRITICAL_UNPROTECTED_POSITION": "ALERTA · posição sem proteção",
+        "OCO_REVIEW_REQUIRED": "ALERTA · revisar OCO",
+        "CRITICAL_RESIDUAL_POSITION": "ALERTA · saldo residual",
+        "BUY_CANDIDATE_BACKTEST_ONLY": "Compra bloqueada · estratégia não habilitada",
+        "ENTRY_BLOCKED_OPEN_ORDERS": "Entrada bloqueada · há ordens abertas",
+        "ENTRY_BLOCKED_BALANCE": "Entrada bloqueada · saldo insuficiente",
+        "ORDER_TEST_REJECTED": "Ordem de teste rejeitada",
+        "BUY_REJECTED": "Compra rejeitada pela corretora",
+        "PINE_BREAKEVEN_REVIEW_REQUIRED": "ALERTA · revisar breakeven",
+        "TRADINGVIEW_BUY_VALIDATED": "Alerta TradingView validado pelo robô",
+    }
+    markers = {
+        "PINE_SCALPING_CANDIDATE": None,
+        "LIVE_BUY_PROTECTED": "ENTRY",
+        "LIVE_SELL": "EXIT",
+        "PINE_BREAKEVEN_REQUESTED": "BREAKEVEN",
+        "PINE_BREAKEVEN_PROTECTED": "BREAKEVEN",
+        "BUY_NOT_FILLED": "BLOCKED",
+        "PROTECTION_FAILED": "ALERT",
+        "EMERGENCY_SELL": "ALERT",
+        "CRITICAL_UNPROTECTED_POSITION": "ALERT",
+        "OCO_REVIEW_REQUIRED": "ALERT",
+        "CRITICAL_RESIDUAL_POSITION": "ALERT",
+        "BUY_CANDIDATE_BACKTEST_ONLY": "BLOCKED",
+        "ENTRY_BLOCKED_OPEN_ORDERS": "BLOCKED",
+        "ENTRY_BLOCKED_BALANCE": "BLOCKED",
+        "ORDER_TEST_REJECTED": "BLOCKED",
+        "BUY_REJECTED": "BLOCKED",
+        "PINE_BREAKEVEN_REVIEW_REQUIRED": "ALERT",
+        "TRADINGVIEW_BUY_VALIDATED": "WEBHOOK",
+    }
+
+    items: list[dict[str, Any]] = []
+    try:
+        rows = connection.execute(
+            "SELECT ts, kind, payload FROM live_events ORDER BY id DESC LIMIT ?",
+            (max(1, min(int(limit), 500)),),
+        ).fetchall()
+    except sqlite3.Error:
+        rows = []
+
+    for ts, kind, raw_payload in rows:
+        try:
+            payload = json.loads(raw_payload or "{}")
+            event_dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+            if event_dt.tzinfo is None:
+                event_dt = event_dt.replace(tzinfo=timezone.utc)
+            timestamp = event_dt.timestamp()
+        except (TypeError, ValueError, json.JSONDecodeError):
+            continue
+
+        marker = markers.get(kind)
+        signal = str(payload.get("signal", "")).upper()
+        if kind == "PINE_SCALPING_CANDIDATE":
+            marker = "BUY_SIGNAL" if signal == "BUY" else ("WAIT" if signal == "HOLD" else "MANAGE")
+        bar_value = payload.get("bar_open_time_ms", payload.get("bar_time_ms", payload.get("bar")))
+        bar_time = _safe_number(bar_value)
+        if bar_time is not None:
+            bar_time = bar_time / 1000.0 if bar_time > 100_000_000_000 else bar_time
+        else:
+            bar_time = timestamp
+
+        price = _safe_number(
+            payload.get("price", payload.get("close", payload.get("entry", payload.get("reference_entry"))))
+        )
+        stop = _safe_number(payload.get("stop", payload.get("initial_stop")))
+        target = _safe_number(payload.get("target", payload.get("take_profit")))
+        reason = str(payload.get("reason", payload.get("strategy_reason", "")))[:240]
+        if not reason and kind == "PINE_SCALPING_CANDIDATE":
+            reason = str(payload.get("reason", ""))[:240]
+        items.append({
+            "timestamp": timestamp,
+            "bar_time": bar_time,
+            "kind": str(kind),
+            "label": labels.get(kind, str(kind).replace("_", " ").title()),
+            "marker": marker,
+            "signal": signal or None,
+            "price": price,
+            "stop": stop,
+            "target": target,
+            "reason": reason,
+        })
+
+    # Include TradingView webhook intake/validation outcomes, without exposing the secret,
+    # event payload, account balances, order IDs, or position size on the public dashboard.
+    try:
+        alerts = connection.execute(
+            """
+            SELECT action, price, bar_time_ms, received_at, status, result
+            FROM tradingview_alerts
+            ORDER BY id DESC LIMIT 40
+            """
+        ).fetchall()
+    except sqlite3.Error:
+        alerts = []
+    for action, price, bar_time_ms, received_at, status, result in alerts:
+        received = _safe_number(received_at)
+        if received is None:
+            continue
+        alert_status = str(status)
+        marker = "WEBHOOK" if alert_status in ("PENDING", "ORDER_SUBMITTED") else (
+            "ALERT" if alert_status.startswith("REJECTED") or alert_status in ("EXPIRED", "REJECTED")
+            else "BLOCKED"
+        )
+        bar = _safe_number(bar_time_ms)
+        items.append({
+            "timestamp": received,
+            "bar_time": bar / 1000.0 if bar is not None else received,
+            "kind": "TRADINGVIEW_ALERT",
+            "label": "Webhook TradingView · " + str(action).upper() + " · " + alert_status,
+            "marker": marker,
+            "signal": str(action).upper(),
+            "price": _safe_number(price),
+            "stop": None,
+            "target": None,
+            "reason": str(result or alert_status)[:240],
+        })
+
+    items.sort(key=lambda item: item["timestamp"])
+    return items[-300:]
+
+
 @app.get("/", response_class=HTMLResponse)
 def home() -> str:
     return HTML
@@ -170,6 +311,7 @@ def api_chart() -> dict[str, Any]:
                 "opened_at": position.get("opened_at"),
                 "protection": position.get("protection", "UNKNOWN"),
             }
+        activity = chart_activity(connection)
     finally:
         connection.close()
 
@@ -182,6 +324,7 @@ def api_chart() -> dict[str, Any]:
         "bars": bars,
         "position": active_position,
         "last_signal": state.get("last_signal", "HOLD"),
+        "activity": activity,
     }
 
 
