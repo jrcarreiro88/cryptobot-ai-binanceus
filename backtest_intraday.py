@@ -324,12 +324,15 @@ def run_backtest(
         # Exchange-hosted OCO management: stop and target remain active until
         # one side is filled. Same-candle ambiguity resolves conservatively.
         if position is not None:
-            atr_for_mfe = max(float(position.get("atr", 0.0)), 1e-12)
-            position["mfe_atr"] = max(
-                float(position.get("mfe_atr", 0.0)),
-                max(0.0, (high - float(position["entry"])) / atr_for_mfe),
-            )
             stop = float(position["current_stop"])
+            # Conservative intrabar ordering: if the active stop is touched,
+            # do not credit same-candle highs to MFE because their sequence is unknown.
+            if open_price > stop and low > stop:
+                atr_for_mfe = max(float(position.get("atr", 0.0)), 1e-12)
+                position["mfe_atr"] = max(
+                    float(position.get("mfe_atr", 0.0)),
+                    max(0.0, (high - float(position["entry"])) / atr_for_mfe),
+                )
             target = float(position["target"])
             exit_price: float | None = None
             exit_reason: str | None = None
@@ -653,6 +656,7 @@ def walk_forward_report(
             "live_trading_authorized": False,
         }
     exit_audit: dict[str, Any] = {"variants": {}, "entry_strategy": GUARDED_STRATEGY}
+    exit_holdouts: dict[str, dict[str, Any]] = {}
     for variant_name, raw_config in EXIT_VARIANTS.items():
         config = {**raw_config, "name": variant_name}
         variant_windows = []
@@ -684,6 +688,7 @@ def walk_forward_report(
             interval=interval, exit_variant=config,
         )
         holdout_summary = _without_trade_log(tested_holdout)
+        exit_holdouts[variant_name] = holdout_summary
         positive_periods = sum(1 for row in variant_windows if row["net_pnl_usd"] > 0)
         factor = holdout_summary.get("profit_factor")
         factor_pass = factor == "INFINITY" or (
@@ -708,6 +713,21 @@ def walk_forward_report(
                 ),
             },
         }
+
+    baseline_dd = float(exit_holdouts.get("Baseline", {}).get("max_drawdown_usd", 0.0) or 0.0)
+    for variant_name, variant_report in exit_audit["variants"].items():
+        variant_dd = float(exit_holdouts[variant_name].get("max_drawdown_usd", 0.0) or 0.0)
+        dd_ok = baseline_dd > 0 and variant_dd <= baseline_dd * 1.20
+        variant_report["decision"]["holdout_drawdown_within_20_percent_of_baseline"] = dd_ok
+        checks = variant_report["decision"]
+        checks["live_trading_authorized"] = False
+        passed = (
+            checks["holdout_net_positive"]
+            and checks["holdout_profit_factor_above_1_25"]
+            and checks["all_five_walk_forward_periods_positive"]
+            and dd_ok
+        )
+        checks["status"] = "PASS_REQUIRES_SEPARATE_RISK_REVIEW" if passed else "REJECTED_FOR_THIS_SAMPLE"
 
     return {
         "exit_audit": exit_audit,
