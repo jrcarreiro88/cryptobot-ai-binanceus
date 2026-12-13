@@ -68,6 +68,8 @@ class PineMinuteBacktestTests(unittest.TestCase):
         self.assertAlmostEqual(trade["current_stop"], 100.0)
         self.assertGreater(result["fees_usd"], 0)
         self.assertEqual(result["assumptions"]["use_midline_exit"], False)
+        self.assertAlmostEqual(result["cost_viability"]["round_trip_cost_bps"], 14.0)
+        self.assertIn(result["cost_viability"]["status"], {"UNVIABLE_COST_RATIO", "COST_RATIO_PASSES_PRELIMINARY_CHECK"})
 
     def test_variant_b_dispatch_is_independent_from_original_crossovers(self):
         candles = [
