@@ -24,6 +24,7 @@ import requests
 
 from pine_scalping_strategy import _indicators
 from pine_trend_cont_guarded_strategy import STRATEGY_ID, signal_at as guarded_signal_at
+from pr75_family_ab_audit import run_family_audit
 
 VISION_BASE = "https://data.binance.vision/data"
 BINANCE_US_BASE = "https://api.binance.us"
@@ -867,9 +868,9 @@ def run_delivery(
     out_dir.mkdir(parents=True, exist_ok=True)
     report: dict[str, Any] = {
         "generated_at_utc": now_utc.isoformat(),
-        "delivery": "PR #75 Delivery 1 — independent data ingestion and GUARDED MAE/MFE telemetry",
+        "delivery": "PR #75 Deliveries 1 + 2 — verified market data, GUARDED/A-B signal telemetry, common controls and native exits", 
         "governance": {
-            "scope": "Data integrity and diagnostic telemetry only; strategy families A and B are not implemented in this delivery.",
+            "scope": "Research-only data integrity, MAE/MFE, Family A/B common-geometry controls and native exits; no live execution changes.", 
             "live_trader_modified": False,
             "live_trading_authorized": False,
             "orders_submitted": False,
@@ -900,6 +901,9 @@ def run_delivery(
                 "dataset_status": status,
             }
             _write_csv(out_dir / f"{vision_key}_guarded_mae_mfe.csv", trade_rows)
+            report["datasets"][vision_key]["family_ab_audit"] = run_family_audit(
+                vision_candles, interval, vision_key, out_dir, dataset_status=status
+            )
             if status != "COMPLETED":
                 all_ok = False
         except Exception as exc:
@@ -923,6 +927,10 @@ def run_delivery(
                 "dataset_status": integrity["dataset_status"],
             }
             _write_csv(out_dir / f"{us_key}_guarded_mae_mfe.csv", trade_rows)
+            report["datasets"][us_key]["family_ab_audit"] = run_family_audit(
+                us_candles, interval, us_key, out_dir,
+                dataset_status=integrity["dataset_status"],
+            )
             if integrity["dataset_status"] != "COMPLETED":
                 all_ok = False
         except Exception as exc:
@@ -935,14 +943,14 @@ def run_delivery(
 
     report["archive_manifest_csv"] = "binance_vision_archive_manifest.csv"
     report["overall_status"] = "COMPLETED" if all_ok else "PARTIAL_OR_FAILED_REQUIRES_REVIEW"
-    report_path = out_dir / "pr75-delivery1-summary.json"
+    report_path = out_dir / "pr75-delivery2-summary.json"
     report_path.write_text(json.dumps(report, indent=2, allow_nan=False), encoding="utf-8")
     _write_csv(out_dir / "binance_vision_archive_manifest.csv", archive_manifest)
     return report
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="PR #75 Delivery 1 — Binance Vision integrity and GUARDED MAE/MFE.")
+    parser = argparse.ArgumentParser(description="PR #75 Deliveries 1+2 — integrity, A/B families, MAE/MFE and walk-forward.")
     parser.add_argument("--out", default="pr75-audit-artifacts")
     parser.add_argument("--binance-us-days", type=int, default=BINANCE_US_LOOKBACK_DAYS)
     args = parser.parse_args()
@@ -959,7 +967,7 @@ def main() -> None:
             }
             for name, result in report["datasets"].items()
         },
-        "report": str(Path(args.out) / "pr75-delivery1-summary.json"),
+        "report": str(Path(args.out) / "pr75-delivery2-summary.json"),
     }, indent=2))
     if report["overall_status"] != "COMPLETED":
         raise SystemExit(1)

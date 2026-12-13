@@ -30,7 +30,7 @@ jobs:
       - name: PR74 BE isolation and 1h regime audit
         if: github.ref != 'refs/heads/feat/guarded-mae-mfe-data-pr75'
         run: python pr74_regime_be_audit.py --days 180 365 --symbol BTCUSD --fee 0.0002 --slippage-bps 5 --out pr74-audit-artifacts
-      - name: PR75 Delivery 1 — Binance Vision integrity and GUARDED MAE/MFE
+      - name: PR75 Deliveries 1+2 — verified data, MAE/MFE, Family A/B WF and holdout
         if: github.ref == 'refs/heads/feat/guarded-mae-mfe-data-pr75'
         run: python pr75_guarded_mae_mfe.py --binance-us-days 662 --out pr75-audit-artifacts
       - uses: actions/upload-artifact@v4
