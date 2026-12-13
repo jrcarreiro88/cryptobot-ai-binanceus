@@ -23,10 +23,7 @@ from urllib.parse import urlencode
 import requests
 from ai_trade_gate import OpenAICompatibleTradeGate
 from dashboard import start_dashboard
-from neo_wilder_strategy import analyze
-from btc_brain_strategy import analyze as analyze_btc_brain
 from pine_scalping_strategy import analyze as analyze_pine_scalping
-from fair_pricing_strategy import analyze as analyze_fair_pricing
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper(),
                     format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -42,7 +39,6 @@ MAX_DAILY_LOSS_USD = Decimal(os.getenv("MAX_DAILY_LOSS_USD", "5"))
 MAX_RISK_PER_TRADE_USD = Decimal(os.getenv("MAX_RISK_PER_TRADE_USD", "0.50"))
 # Live execution remains disabled until historical walk-forward validation passes.
 LIVE_STRATEGY_ENABLED = os.getenv("LIVE_STRATEGY_ENABLED", "false").lower() in ("true", "1", "yes", "on")
-AI_TRADE_GATE_ENABLED = os.getenv("AI_TRADE_GATE_ENABLED", "false").lower() in ("true", "1", "yes", "on")
 RECV_WINDOW = 5000
 
 stop_event = Event()
@@ -286,7 +282,6 @@ def init_db() -> sqlite3.Connection:
         "day": datetime.now(timezone.utc).date().isoformat(), "halted": False,
         "halt_reason": "", "setup_required": False, "last_bar": 0,
         "last_signal": "HOLD", "last_error": "",
-        "last_btc_brain_bar": 0, "btc_brain": None,
     }
     con.execute("INSERT OR IGNORE INTO live_state(id,payload) VALUES(1,?)", (json.dumps(initial),))
     con.commit()
@@ -1194,13 +1189,10 @@ def validate_account_trading_permission(account: dict[str, Any]) -> None:
 
 
 def fetch_closed_candles(api: BinanceUS) -> dict[str, list[list[Any]]]:
-    limits = {
-        # Request 800 so dropping the open candle leaves 799 closed 1m bars.
-        # Fair Pricing needs at least 722 closed 1m candles (12h lookback).
-        "1m": 800, "5m": 300, "15m": 120, "1h": 500,
-        "4h": 100, "1d": 100, "1w": 52,
-    }
-    return {interval: api.klines(interval, limit)[:-1] for interval, limit in limits.items()}
+    """Fetch only 1m candles required by the selected Pine strategy."""
+    # 50 requested rows leaves 49 closed candles after excluding the open candle;
+    # enough for EMA21, RSI14, ATR14, SMA20 and the 15-candle Blue Line.
+    return {"1m": api.klines("1m", 50)[:-1]}
 
 
 def main() -> None:
@@ -1239,7 +1231,6 @@ def main() -> None:
         con.close()
         return
 
-    ai_gate = OpenAICompatibleTradeGate.from_env() if AI_TRADE_GATE_ENABLED else None
     api = BinanceUS(api_key, api_secret)
     api.sync_time()
     rules = api.exchange_info()
@@ -1364,100 +1355,10 @@ def main() -> None:
                                     "strategy_id": "BTC_1M_SPOT_BLUE_MIDLINE_15",
                                     "breakeven_trigger_price": plan["breakeven_trigger_price"],
                                     "breakeven_stop_price": plan["reference_entry"],
-                                    "midline_exit_enabled": True,
+                                    "midline_exit_enabled": False,
                                     "allow_multiple_daily": True,
                                 }
                                 maybe_enter(api, con, state, rules, live_signal, scalp_bar)
-                    # Restore the previous Fair Pricing 1m strategy as a separate
-                    # shadow candidate so its entries can be compared with the Pine 1m rules.
-                    # This is analysis-only: it is not connected to maybe_enter or order APIs.
-                    if closed1m:
-                        fair_bar = int(closed1m[-1][0])
-                        if fair_bar > int(state.get("last_fair_pricing_bar", 0)):
-                            fair = analyze_fair_pricing(closed1m, candle_data.get("5m", []))
-                            fair["execution_mode"] = "SHADOW_ONLY"
-                            fair["decision_interval"] = "1m"
-                            fair["short_execution_supported"] = False
-                            state["fair_pricing_candidate"] = fair
-                            state["last_fair_pricing_bar"] = fair_bar
-                            add_event(con, "FAIR_PRICING_CANDIDATE", fair)
-                            save_state(con, state)
-                            log.info(
-                                "FAIR_PRICING_SHADOW | interval=1m | signal=%s | setup=%s | reason=%s",
-                                fair.get("signal"), fair.get("setup_type"), fair.get("reason"),
-                            )
-                    closed1h = candle_data.get("1h", [])
-                    if closed1h:
-                        brain_bar = int(closed1h[-1][0])
-                        if brain_bar > int(state.get("last_btc_brain_bar", 0)):
-                            brain = analyze_btc_brain(closed1h)
-                            state["btc_brain"] = brain
-                            state["last_btc_brain_bar"] = brain_bar
-                            add_event(con, "BTC_BRAIN_ANALYSIS", brain)
-                            save_state(con, state)
-                            log.info(
-                                "BTC_BRAIN_SIGNAL | interval=1h | signal=%s | ready=%s | reason=%s",
-                                brain.get("signal"), brain.get("ready"), brain.get("reason"),
-                            )
-                    closed5, closed15, closed1d = (
-                        candle_data["5m"], candle_data["15m"], candle_data["1d"]
-                    )
-                    if len(closed5) >= 30 and len(closed15) >= 40 and len(closed1d) >= 51:
-                        analysis = analyze(closed5, closed15, closed1d)
-                        add_event(con, "STRATEGY_DIAGNOSTICS", {
-                            "signal": analysis.get("signal"),
-                            "reason": analysis.get("reason"),
-                            "daily_bias": analysis.get("daily_bias"),
-                            "confluence_score": analysis.get("confluence_score"),
-                            "required_confluences": analysis.get("required_confluences"),
-                            "confluences": analysis.get("confluences"),
-                            "diagnostics": analysis.get("diagnostics"),
-                            "reward_risk": analysis.get("reward_risk"),
-                        })
-                        log.info("STRATEGY_DIAGNOSTICS | %s", json.dumps(
-                            analysis.get("diagnostics", {}), separators=(",", ":"), default=str
-                        ))
-                        bar = int(closed5[-1][0])
-                        # Keep the former multi-timeframe diagnostics for comparison only.
-                        # They no longer provide live entries after switching the selected strategy.
-                        state["legacy_signal"] = analysis.get("signal", "HOLD")
-                        state["strategy_diagnostics"] = analysis.get("diagnostics", {})
-                        state["legacy_strategy_reason"] = analysis.get("reason", "")
-                        state["confluence_score"] = analysis.get("confluence_score")
-                        state["required_confluences"] = analysis.get("required_confluences")
-                        if not AI_TRADE_GATE_ENABLED and analysis.get("signal") != "BUY":
-                            state["last_bar"] = max(int(state.get("last_bar", 0)), bar)
-                        add_event(con, "ANALYSIS", {
-                            "signal": analysis.get("signal"), "price": analysis.get("entry_price"),
-                            "reason": analysis.get("reason"), "setup_type": analysis.get("setup_type"),
-                            "opening_range_high": analysis.get("opening_range_high"),
-                            "opening_range_low": analysis.get("opening_range_low"),
-                            "opening_range": analysis.get("opening_range"),
-                            "daily_bias": analysis.get("daily_bias"),
-                            "daily_sma50": analysis.get("daily_sma50"),
-                            "daily_atr14": analysis.get("daily_atr14"),
-                            "trading_date": analysis.get("trading_date"),
-                            "reward_risk": analysis.get("reward_risk"),
-                            "confluence_score": analysis.get("confluence_score"),
-                            "confluences": analysis.get("confluences"),
-                            "poc": analysis.get("poc"),
-                            "vwap": analysis.get("vwap"),
-                            "liquidity_sweep": analysis.get("liquidity_sweep"),
-                            "order_block": analysis.get("order_block"),
-                            "bullish_structure": analysis.get("bullish_structure"),
-                        })
-                        save_state(con, state)
-                        log.info("ANALYSIS_RESULT | signal=%s | price=%s | reason=%s | confluence=%s | trading_date=%s",
-                                 analysis.get("signal"), analysis.get("entry_price", closed5[-1][4]),
-                                 analysis.get("reason"), analysis.get("confluence_score"),
-                                 analysis.get("trading_date"))
-                        # Live order entry is intentionally disconnected while the selected
-                        # Pine long/short scalp strategy is being forward-validated in shadow mode.
-                        # Existing open positions are still reconciled and protected above.
-                        log.info(
-                            "LEGACY_STRATEGY_NO_ENTRY | legacy_signal=%s | reason=selected Pine 1m strategy is shadow-only",
-                            analysis.get("signal"),
-                        )
                 state = load_state(con)
                 state["last_cycle_at"] = utc_now().isoformat()
                 save_state(con, state)
