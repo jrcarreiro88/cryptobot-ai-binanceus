@@ -464,23 +464,21 @@ class AiTradeGateIntegrationTests(unittest.TestCase):
         ]
         self.assertIn("BULLISH_ENGULFING", candle_pattern_summary(engulfing)["patterns"])
 
-    def test_ai_candle_fetch_uses_closed_rows_for_all_configured_timeframes(self):
+    def test_selected_blue_midline_strategy_fetches_only_closed_one_minute_candles(self):
         class Api:
             def __init__(self):
-                self.limits = {}
+                self.calls = []
 
             def klines(self, interval, limit):
-                self.limits[interval] = limit
+                self.calls.append((interval, limit))
                 return [[1, 100, 101, 99, 100, 10], [2, 101, 102, 100, 101, 12]]
 
         api = Api()
         candles = fetch_closed_candles(api)
 
-        self.assertEqual(set(candles), {"1m", "5m", "15m", "1h", "4h", "1d", "1w"})
-        self.assertEqual(set(api.limits), set(candles))
-        self.assertEqual(api.limits["1m"], 800)
-        self.assertGreaterEqual(api.limits["1m"] - 1, 722)
-        self.assertTrue(all(rows == [[1, 100, 101, 99, 100, 10]] for rows in candles.values()))
+        self.assertEqual(set(candles), {"1m"})
+        self.assertEqual(api.calls, [("1m", 50)])
+        self.assertEqual(candles["1m"], [[1, 100, 101, 99, 100, 10]])
 
 
 if __name__ == "__main__":
