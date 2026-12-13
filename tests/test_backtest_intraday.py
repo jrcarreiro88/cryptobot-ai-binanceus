@@ -16,7 +16,7 @@ def make_candles():
         elif index == 23:
             high, low, close = 101.2, 100.5, 101.0
         elif index == 24:
-            high, low, close = 100.7, 99.8, 100.2
+            open_price, high, low, close = 100.5, 100.7, 99.8, 100.2
         rows.append([index * 60_000, open_price, high, low, close, 130.0])
     return rows
 
