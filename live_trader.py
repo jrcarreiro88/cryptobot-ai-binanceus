@@ -189,6 +189,61 @@ class BinanceUS:
             self.time_offset_ms, max(0, local_end_ms - local_start_ms),
         )
 
+    def exchange_info(self) -> dict[str, Any]:
+        data = self._request("GET", "/api/v3/exchangeInfo", {"symbol": SYMBOL})
+        symbols = data.get("symbols", [])
+        if not symbols:
+            raise RuntimeError(f"Par de negociação {SYMBOL} não encontrado na Binance.US.")
+        item = symbols[0]
+        if item.get("status") != "TRADING":
+            raise RuntimeError(f"{SYMBOL} não está disponível para negociação: {item.get('status')}.")
+        if item.get("baseAsset") != "BTC" or item.get("quoteAsset") != "USD":
+            raise RuntimeError(f"Par inesperado para este robô: {item.get('symbol')}. Esperado BTC/USD.")
+        if item.get("isSpotTradingAllowed") is False:
+            raise RuntimeError(f"{SYMBOL} não permite Spot Trading.")
+        if item.get("quoteOrderQtyMarketAllowed") is False:
+            raise RuntimeError(f"{SYMBOL} não permite compra MARKET por valor em USD (quoteOrderQty).")
+        if item.get("quoteOrderQtyMarketAllowed") is not True:
+            raise RuntimeError(f"{SYMBOL} não confirmou suporte a quoteOrderQty em ordens MARKET.")
+        permission_sets = item.get("permissionSets") or []
+        filters = {f["filterType"]: f for f in item.get("filters", []) if f.get("filterType")}
+        price_filter = filters.get("PRICE_FILTER", {})
+        lot_filter = filters.get("LOT_SIZE", {})
+        market_lot = filters.get("MARKET_LOT_SIZE", lot_filter)
+        if not price_filter.get("tickSize") or not lot_filter.get("stepSize"):
+            raise RuntimeError("Filtros PRICE_FILTER/LOT_SIZE não foram retornados pela Binance.US.")
+        market_step = Decimal(str(market_lot.get("stepSize", "0") or "0"))
+        if market_step <= 0:
+            market_step = Decimal(str(lot_filter["stepSize"]))
+        market_min_qty = Decimal(str(market_lot.get("minQty", "0") or "0"))
+        if market_min_qty <= 0:
+            market_min_qty = Decimal(str(lot_filter.get("minQty", "0") or "0"))
+        market_max_qty = Decimal(str(market_lot.get("maxQty", "0") or "0"))
+        market_min_notional = Decimal("0")
+        market_max_notional = None
+        mn = filters.get("MIN_NOTIONAL")
+        if mn and mn.get("applyToMarket") is True and mn.get("minNotional") is not None:
+            market_min_notional = Decimal(str(mn["minNotional"]))
+        nt = filters.get("NOTIONAL")
+        if nt:
+            if nt.get("applyMinToMarket") is True and nt.get("minNotional") is not None:
+                market_min_notional = max(market_min_notional, Decimal(str(nt["minNotional"])))
+            if nt.get("applyMaxToMarket") is True and nt.get("maxNotional") is not None:
+                market_max_notional = Decimal(str(nt["maxNotional"]))
+        return {
+            "symbol": item["symbol"],
+            "tick_size": Decimal(str(price_filter["tickSize"])),
+            "step_size": Decimal(str(lot_filter["stepSize"])),
+            "min_qty": Decimal(str(lot_filter.get("minQty", "0"))),
+            "market_step_size": market_step,
+            "market_min_qty": market_min_qty,
+            "market_max_qty": market_max_qty,
+            "min_notional": market_min_notional,
+            "market_max_notional": market_max_notional,
+            "permission_sets": permission_sets,
+            "max_asset_limits": {},
+        }
+
     def my_filters(self) -> dict[str, Any]:
         """Fetch account-specific symbol/asset filters, including MAX_ASSET."""
         return self._request("GET", "/api/v3/myFilters", {"symbol": SYMBOL}, signed=True)
