@@ -8,6 +8,7 @@ from typing import Any, Dict, List
 def _valid(candles: List[Dict[str, Any]]) -> bool:
     if not isinstance(candles, list) or len(candles) < 12:
         return False
+    previous_ts = None
     for row in candles:
         if not isinstance(row, dict):
             return False
@@ -19,6 +20,21 @@ def _valid(candles: List[Dict[str, Any]]) -> bool:
             return False
         if lo <= 0 or h < max(o, c, lo) or lo > min(o, c) or v < 0:
             return False
+        ts = row.get("timestamp")
+        if ts is not None:
+            if isinstance(ts, bool) or not isinstance(ts, (int, float, str)):
+                return False
+            if isinstance(ts, str) and not ts.strip():
+                return False
+            if previous_ts is not None:
+                if type(ts) is not type(previous_ts):
+                    return False
+                try:
+                    if ts <= previous_ts:
+                        return False
+                except (TypeError, ValueError):
+                    return False
+            previous_ts = ts
     return True
 
 
@@ -47,9 +63,14 @@ def evaluate_sell_intelligence(
         return hold
     if not isfinite(inventory) or inventory <= 0 or not _valid(candles):
         return hold
-    if (not isfinite(fee_rate_per_side) or not isfinite(slippage_rate_per_side)
-            or fee_rate_per_side < 0 or slippage_rate_per_side < 0
-            or not isfinite(volume_multiple) or volume_multiple <= 0
+    numeric_config = (fee_rate_per_side, slippage_rate_per_side, volume_multiple)
+    if (any(isinstance(value, bool) or not isinstance(value, (int, float))
+            or not isfinite(value) for value in numeric_config)
+            or fee_rate_per_side < 0 or fee_rate_per_side >= 1
+            or slippage_rate_per_side < 0 or slippage_rate_per_side >= 1
+            or volume_multiple <= 0
+            or isinstance(min_bearish_confirmations, bool)
+            or not isinstance(min_bearish_confirmations, int)
             or min_bearish_confirmations < 1):
         return {**hold, "reason": "invalid_configuration", "free_btc": inventory}
 
@@ -58,9 +79,6 @@ def evaluate_sell_intelligence(
     o, close = float(cur["open"]), float(cur["close"])
     po, pc = float(prev["open"]), float(prev["close"])
     bearish_engulfing = pc > po and close < o and o >= pc and close <= po
-    if bearish_engulfing:
-        pass
-
     # Confirm a swing low using only closed bars, then detect a close below it.
     swing_lows = []
     for i in range(2, len(rows) - 2):
