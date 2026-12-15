@@ -52,7 +52,10 @@ class PaperBacktestDataTests(unittest.TestCase):
         for item in rows:
             actual = incremental.update(item)
         self.assertEqual(actual, _aggregate(rows, 5))
-        self.assertEqual(actual, [])
+        # The first UTC bucket has a gap and is rejected; the next bucket
+        # contains five consecutive minutes and must remain valid.
+        self.assertEqual(len(actual), 1)
+        self.assertEqual(actual[0]["timestamp"], 300_000)
     def test_does_not_aggregate_incomplete_or_gapped_bars(self):
         incomplete = [row(i * 60_000) for i in range(4)]
         gapped = [row(i * 60_000) for i in (0, 1, 2, 4, 5)]
