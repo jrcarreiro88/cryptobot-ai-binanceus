@@ -96,7 +96,7 @@ class IntelligentBuyEngineTests(unittest.TestCase):
             candle(10.2, 11.0, 10.0, 10.8, volume=100),
             candle(10.8, 11.5, 10.5, 11.2, volume=100),
             candle(11.2, 12.0, 10.8, 11.8, volume=100),
-            candle(11.8, 11.7, 10.9, 11.3, volume=100),
+            candle(11.8, 11.9, 10.9, 11.3, volume=100),
             candle(11.3, 11.6, 10.9, 11.2, volume=100),
             candle(11.2, 12.8, 11.1, 12.5, volume=300),  # breakout
             candle(12.5, 12.6, 11.95, 12.2 if retest_holds else 11.8, volume=100),  # later retest
