@@ -33,8 +33,8 @@ def run_paper_step(
     next_1m_open: float,
     execution_timestamp: int,
     buy_quote_usd: float,
-    fee_rate_per_side: float = 0.0002,
-    slippage_rate_per_side: float = 0.0005,
+    fee_rate_per_side: float | None = None,
+    slippage_rate_per_side: float | None = None,
 ) -> dict[str, Any]:
     """Evaluate closed higher-timeframe bars and simulate at the next 1m open."""
     if not isinstance(paper, PaperEngine):
@@ -48,11 +48,13 @@ def run_paper_step(
             or not isfinite(buy_quote_usd) or buy_quote_usd <= 0):
         return {"status": "REJECTED", "reason": "invalid_buy_budget", "mode": "PAPER"}
 
+    fee_rate_per_side = paper.fee_rate if fee_rate_per_side is None else fee_rate_per_side
+    slippage_rate_per_side = paper.slippage_rate if slippage_rate_per_side is None else slippage_rate_per_side
     for name, value in (("fee_rate_per_side", fee_rate_per_side), ("slippage_rate_per_side", slippage_rate_per_side)):
         if (isinstance(value, bool) or not isinstance(value, (int, float))
                 or not isfinite(value) or value < 0 or value >= 1):
             return {"status": "REJECTED", "reason": "invalid_" + name, "mode": "PAPER"}
-    # Signal engines and simulated fills must use identical transaction costs.
+    # Explicit engine costs must match the PAPER fill model exactly.
     if (abs(float(fee_rate_per_side) - paper.fee_rate) > 1e-12
             or abs(float(slippage_rate_per_side) - paper.slippage_rate) > 1e-12):
         return {"status": "REJECTED", "reason": "paper_cost_model_mismatch", "mode": "PAPER"}
