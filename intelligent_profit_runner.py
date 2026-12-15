@@ -97,7 +97,21 @@ def evaluate_profit_runner(
         "three_lower_closes": three_lower_closes,
     }
     confirmations = sum(bool(value) for value in signals.values())
-    confirmed = (structure_break and confirmations >= 2) or confirmations >= 3
+
+    # Lower-high/lower-low and three consecutive lower closes often describe
+    # the same short pullback. Count them as one structural category rather
+    # than two independent confirmations, so a routine pullback cannot
+    # trigger a SELL merely by duplicating correlated evidence.
+    independent_confirmations = sum((
+        bool(structure_break),
+        bool(bearish_engulfing),
+        bool(lower_high_lower_low or three_lower_closes),
+        bool(bearish_volume_expansion),
+    ))
+    confirmed = (
+        (structure_break and (bearish_engulfing or bearish_volume_expansion))
+        or independent_confirmations >= 3
+    )
 
     return {
         "decision": "SELL" if confirmed else "HOLD",
@@ -109,6 +123,7 @@ def evaluate_profit_runner(
         "ready": True,
         "signals": signals,
         "bearish_confirmations": confirmations,
+        "independent_bearish_confirmations": independent_confirmations,
         "highest_close": highest,
         "latest_close": close,
         "bar_open_time_ms": ts,
