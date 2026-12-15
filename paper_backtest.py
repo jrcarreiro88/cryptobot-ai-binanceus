@@ -113,12 +113,11 @@ def run_historical_paper_backtest(
     """
     if not _valid_1m(candles_1m):
         return {"status": "REJECTED", "reason": "invalid_or_nonchronological_1m_data"}
-    if (trade_start_timestamp is not None
-            and (isinstance(trade_start_timestamp, bool)
-                 or not isinstance(trade_start_timestamp, int)
-                 or trade_start_timestamp < candles_1m[0]["timestamp"]
-                 or trade_start_timestamp > candles_1m[-1]["timestamp"] + MINUTE_MS)):
-        return {"status": "REJECTED", "reason": "invalid_trade_start_timestamp"}
+    if trade_start_timestamp is not None:
+        if (isinstance(trade_start_timestamp, bool)
+                or not isinstance(trade_start_timestamp, int)
+                or trade_start_timestamp not in {row["timestamp"] for row in candles_1m}):
+            return {"status": "REJECTED", "reason": "invalid_trade_start_timestamp"}
     try:
         paper = PaperEngine(
             initial_usd=initial_usd, initial_btc=initial_btc,
@@ -138,10 +137,11 @@ def run_historical_paper_backtest(
         # Mark portfolio equity on every 1m bar, including bars without a
         # new decision. This captures drawdown between signal timestamps.
         mark_open = float(current["open"])
-        equity_curve.append({
-            "timestamp": current["timestamp"],
-            "equity_usd": paper.usd_balance + paper.btc_balance * mark_open,
-        })
+        if trade_start_timestamp is None or current["timestamp"] >= trade_start_timestamp:
+            equity_curve.append({
+                "timestamp": current["timestamp"],
+                "equity_usd": paper.usd_balance + paper.btc_balance * mark_open,
+            })
         # Current bar is used only for its OPEN. All signal data must have
         # closed no later than this timestamp.
         # The immediately preceding 1m candle is now closed. Aggregate it
@@ -182,9 +182,10 @@ def run_historical_paper_backtest(
             continue
         processed += 1
         # Reflect fills and their fees at the same execution-bar mark.
-        equity_curve[-1]["equity_usd"] = (
-            paper.usd_balance + paper.btc_balance * mark_open
-        )
+        if equity_curve and equity_curve[-1]["timestamp"] == current["timestamp"]:
+            equity_curve[-1]["equity_usd"] = (
+                paper.usd_balance + paper.btc_balance * mark_open
+            )
 
     final_price = float(candles_1m[-1]["close"])
     final_equity = paper.usd_balance + paper.btc_balance * final_price
@@ -192,7 +193,15 @@ def run_historical_paper_backtest(
         "timestamp": candles_1m[-1]["timestamp"] + MINUTE_MS,
         "equity_usd": final_equity,
     })
-    initial_equity = float(initial_usd) + float(initial_btc) * float(candles_1m[0]["close"])
+    if trade_start_timestamp is None:
+        initial_mark_price = float(candles_1m[0]["close"])
+    else:
+        trade_start_index = next(
+            i for i, row in enumerate(candles_1m)
+            if row["timestamp"] == trade_start_timestamp
+        )
+        initial_mark_price = float(candles_1m[trade_start_index]["open"])
+    initial_equity = float(initial_usd) + float(initial_btc) * initial_mark_price
     peak = initial_equity
     max_drawdown = 0.0
     for point in equity_curve:
@@ -230,6 +239,7 @@ def run_historical_paper_backtest(
         "ledger": fills,
         "limitations": [
             "Profit Factor and realized sell-portion count are calculated from FIFO-matched sells; open inventory remains marked-to-market separately.",
+            "Warmup candles before trade_start_timestamp build indicator context only and are excluded from OOS equity and drawdown metrics.",
             "This replay does not perform walk-forward or frozen holdout splitting.",
             "Results depend on the completeness and timestamp convention of the supplied 1m data.",
         ],
