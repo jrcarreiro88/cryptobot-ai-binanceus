@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from paper_backtest import _aggregate, _valid_1m, run_historical_paper_backtest
+from paper_backtest import _aggregate, _valid_1m, _IncrementalAggregator, run_historical_paper_backtest
 
 
 def row(ts, price=100.0):
@@ -37,6 +37,22 @@ class PaperBacktestDataTests(unittest.TestCase):
         self.assertEqual(len(result["equity_curve"]), len(rows))
         self.assertGreaterEqual(result["max_drawdown_pct"], 49.0)
         self.assertEqual(result["equity_curve"][451]["equity_usd"], 100.0)
+    def test_incremental_aggregation_matches_batch_aggregation(self):
+        rows = [row(i * 60_000, 100 + i) for i in range(45)]
+        incremental = _IncrementalAggregator(5)
+        actual = []
+        for item in rows:
+            actual = incremental.update(item)
+        self.assertEqual(actual, _aggregate(rows, 5))
+
+    def test_incremental_aggregation_discards_incomplete_gapped_bucket(self):
+        rows = [row(i * 60_000) for i in (0, 1, 2, 4, 5, 6, 7, 8, 9)]
+        incremental = _IncrementalAggregator(5)
+        actual = []
+        for item in rows:
+            actual = incremental.update(item)
+        self.assertEqual(actual, _aggregate(rows, 5))
+        self.assertEqual(actual, [])
     def test_does_not_aggregate_incomplete_or_gapped_bars(self):
         incomplete = [row(i * 60_000) for i in range(4)]
         gapped = [row(i * 60_000) for i in (0, 1, 2, 4, 5)]
