@@ -1,6 +1,7 @@
 import unittest
+from unittest.mock import patch
 
-from paper_backtest import _aggregate, _valid_1m
+from paper_backtest import _aggregate, _valid_1m, run_historical_paper_backtest
 
 
 def row(ts, price=100.0):
@@ -22,6 +23,20 @@ class PaperBacktestDataTests(unittest.TestCase):
         self.assertEqual(bars[0]["close"], 104.5)
         self.assertEqual(bars[0]["volume"], 10.0)
 
+    def test_equity_curve_marks_intraminute_decision_gaps_for_drawdown(self):
+        rows = []
+        for i in range(460):
+            price = 200.0 if i == 450 else 100.0
+            rows.append(row(i * 60_000, price))
+        with patch("paper_backtest.run_paper_step", return_value={"status": "NO_TRADE"}):
+            result = run_historical_paper_backtest(
+                rows, initial_usd=0.0, initial_btc=1.0,
+                fee_rate=0.0002, slippage_rate=0.0005,
+            )
+        self.assertEqual(result["status"], "COMPLETED")
+        self.assertEqual(len(result["equity_curve"]), len(rows))
+        self.assertGreaterEqual(result["max_drawdown_pct"], 49.0)
+        self.assertEqual(result["equity_curve"][451]["equity_usd"], 100.0)
     def test_does_not_aggregate_incomplete_or_gapped_bars(self):
         incomplete = [row(i * 60_000) for i in range(4)]
         gapped = [row(i * 60_000) for i in (0, 1, 2, 4, 5)]
