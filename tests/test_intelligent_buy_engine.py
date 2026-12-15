@@ -52,7 +52,7 @@ class IntelligentBuyEngineTests(unittest.TestCase):
             candle(12.5, 12.8, 11.7, 12.0),
             candle(12.0, 12.4, 11.6, 11.9),
             candle(11.9, 12.3, 11.5, 12.0),
-            candle(12.2, 13.8, 12.8, 13.4, volume=300),
+            candle(12.9, 13.8, 12.8, 13.4, volume=300),
         ]
         result = evaluate_buy_intelligence(rows)
         self.assertEqual(result["action"], "BUY")
@@ -75,7 +75,7 @@ class IntelligentBuyEngineTests(unittest.TestCase):
             candle(12.5, 12.8, 11.7, 12.0),
             candle(12.0, 12.4, 11.6, 11.9),
             candle(11.9, 12.3, 11.5, 12.0),
-            candle(12.2, 13.8, 12.8, 13.4, volume=100),
+            candle(12.9, 13.8, 12.8, 13.4, volume=100),
         ]
         result = evaluate_buy_intelligence(rows)
         self.assertEqual(result["action"], "HOLD")
