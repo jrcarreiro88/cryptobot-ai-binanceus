@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from paper_backtest import run_historical_paper_backtest
+from paper_backtest import _valid_1m, run_historical_paper_backtest
 
 
 def run_walk_forward_paper_validation(
@@ -25,8 +25,8 @@ def run_walk_forward_paper_validation(
     holdout_bars: int = 43_200,
 ) -> dict[str, Any]:
     """Evaluate fixed rules on sequential OOS windows plus a final untouched holdout."""
-    if not isinstance(candles_1m, list):
-        return {"status": "REJECTED", "reason": "invalid_candle_list"}
+    if not _valid_1m(candles_1m):
+        return {"status": "REJECTED", "reason": "invalid_or_nonchronological_1m_data"}
     integer_config = (warmup_bars, out_of_sample_bars, holdout_bars)
     if any(isinstance(x, bool) or not isinstance(x, int) for x in integer_config):
         return {"status": "REJECTED", "reason": "invalid_window_configuration"}
