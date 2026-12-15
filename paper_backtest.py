@@ -159,7 +159,7 @@ def run_historical_paper_backtest(
         "total_fees_usd": total_fees,
         "buy_fills": buys,
         "sell_fills": sells,
-        "round_trips_completed": realized_metrics.get("realized_trade_count"),
+        "realized_sell_portions": realized_metrics.get("realized_trade_count"),
         "realized_net_pnl_usd": realized_metrics.get("realized_net_pnl_usd"),
         "profit_factor": realized_metrics.get("profit_factor"),
         "realized_metrics_status": realized_metrics.get("status"),
@@ -171,7 +171,7 @@ def run_historical_paper_backtest(
         "equity_curve": equity_curve,
         "ledger": fills,
         "limitations": [
-            "Profit Factor is calculated from FIFO-matched realized sell portions; open inventory remains marked-to-market separately.",
+            "Profit Factor and realized sell-portion count are calculated from FIFO-matched sells; open inventory remains marked-to-market separately.",
             "This replay does not perform walk-forward or frozen holdout splitting.",
             "Results depend on the completeness and timestamp convention of the supplied 1m data.",
         ],
