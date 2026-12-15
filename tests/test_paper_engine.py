@@ -19,9 +19,10 @@ class PaperEngineTests(unittest.TestCase):
         self.assertEqual(result["status"], "FILLED")
         self.assertAlmostEqual(result["fill_price"], 10_020.0)
         self.assertAlmostEqual(result["fee_usd"], 0.05)
-        self.assertGreater(result["btc_delta"], 0)
-        self.assertLess(self.paper.usd_balance, 50.0)
+        self.assertAlmostEqual(result["btc_delta"], 49.95 / 10_020.0)
+        self.assertAlmostEqual(self.paper.usd_balance, 50.0)
         self.assertEqual(result["mode"], "PAPER")
+        self.assertEqual(len(self.paper.ledger), 1)
 
     def test_sell_cannot_exceed_free_btc(self):
         result = self.paper.process_decision(
