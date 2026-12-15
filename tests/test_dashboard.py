@@ -19,7 +19,10 @@ class NoBalanceExchange:
 
     def fetch_balance(self):
         self.balance_calls += 1
-        raise AssertionError("The public dashboard must not read private balances.")
+        return {
+            "USD": {"free": 12.34, "locked": 2.0, "total": 14.34},
+            "BTC": {"free": 0.0012, "locked": 0.0003, "total": 0.0015},
+        }
 
 
 class DashboardTests(unittest.TestCase):
@@ -88,13 +91,26 @@ class DashboardTests(unittest.TestCase):
         for private_value in ("51000", "0.0001", "5.1", "50000", "52000", "-0.1"):
             self.assertNotIn(private_value, public_text)
 
-    def test_public_dashboard_reads_market_price_but_never_account_balance(self):
+    def test_live_dashboard_reads_free_and_locked_wallet_balances(self):
         exchange = NoBalanceExchange()
         d = dashboard_snapshot(self.con, exchange=exchange, live_mode=True)
         self.assertEqual(d["price"], 90000.0)
         self.assertEqual(exchange.symbol, "BTC/USD")
-        self.assertEqual(exchange.balance_calls, 0)
+        self.assertEqual(exchange.balance_calls, 1)
+        self.assertEqual(d["wallet_balances"]["status"], "ok")
+        self.assertEqual(d["wallet_balances"]["USD"], {
+            "free": 12.34, "locked": 2.0, "total": 14.34
+        })
+        self.assertEqual(d["wallet_balances"]["BTC"], {
+            "free": 0.0012, "locked": 0.0003, "total": 0.0015
+        })
         self.assert_private_fields_absent(d)
+
+    def test_paper_dashboard_does_not_query_private_wallet_balances(self):
+        exchange = NoBalanceExchange()
+        d = dashboard_snapshot(self.con, exchange=exchange, live_mode=False)
+        self.assertEqual(exchange.balance_calls, 0)
+        self.assertEqual(d["wallet_balances"]["status"], "unavailable")
 
     def test_http_handler_reads_database_from_its_own_thread_connection(self):
         fd, path = tempfile.mkstemp(suffix=".sqlite3")
