@@ -127,6 +127,10 @@ def run_historical_paper_backtest(
             skipped += 1
             continue
         processed += 1
+        # Reflect fills and their fees at the same execution-bar mark.
+        equity_curve[-1]["equity_usd"] = (
+            paper.usd_balance + paper.btc_balance * mark_open
+        )
 
     final_price = float(candles_1m[-1]["close"])
     final_equity = paper.usd_balance + paper.btc_balance * final_price
