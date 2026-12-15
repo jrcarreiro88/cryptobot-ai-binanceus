@@ -54,6 +54,21 @@ class PaperBacktestDataTests(unittest.TestCase):
         self.assertTrue(decision_timestamps)
         self.assertGreaterEqual(min(decision_timestamps), start)
 
+    def test_oos_equity_and_drawdown_exclude_warmup_price_movement(self):
+        rows = [row(i * 60_000, 100.0 if i < 450 else 200.0) for i in range(480)]
+        start = 450 * 60_000
+        with patch("paper_backtest.run_paper_step", return_value={"status": "NO_TRADE"}):
+            result = run_historical_paper_backtest(
+                rows, initial_usd=100.0, initial_btc=1.0,
+                trade_start_timestamp=start,
+            )
+        self.assertEqual(result["status"], "COMPLETED")
+        self.assertEqual(result["initial_equity_usd"], 300.0)
+        self.assertEqual(result["final_equity_usd"], 300.0)
+        self.assertEqual(result["net_pnl_usd"], 0.0)
+        self.assertEqual(result["max_drawdown_pct"], 0.0)
+        self.assertTrue(all(point["timestamp"] >= start for point in result["equity_curve"]))
+
     def test_invalid_trade_start_timestamp_is_rejected(self):
         rows = [row(i * 60_000) for i in range(10)]
         for value in (True, -1, 1.5, "60000", rows[-1]["timestamp"] + 120_000):
