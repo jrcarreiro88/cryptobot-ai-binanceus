@@ -89,6 +89,13 @@ def run_historical_paper_backtest(
 
     for index in range(1, len(candles_1m)):
         current = candles_1m[index]
+        # Mark portfolio equity on every 1m bar, including bars without a
+        # new decision. This captures drawdown between signal timestamps.
+        mark_open = float(current["open"])
+        equity_curve.append({
+            "timestamp": current["timestamp"],
+            "equity_usd": paper.usd_balance + paper.btc_balance * mark_open,
+        })
         # Current bar is used only for its OPEN. All signal data must have
         # closed no later than this timestamp.
         history = [
@@ -120,14 +127,13 @@ def run_historical_paper_backtest(
             skipped += 1
             continue
         processed += 1
-        mark = float(current["open"])
-        equity_curve.append({
-            "timestamp": current["timestamp"],
-            "equity_usd": paper.usd_balance + paper.btc_balance * mark,
-        })
 
     final_price = float(candles_1m[-1]["close"])
     final_equity = paper.usd_balance + paper.btc_balance * final_price
+    equity_curve.append({
+        "timestamp": candles_1m[-1]["timestamp"] + MINUTE_MS,
+        "equity_usd": final_equity,
+    })
     initial_equity = float(initial_usd) + float(initial_btc) * float(candles_1m[0]["close"])
     peak = initial_equity
     max_drawdown = 0.0
