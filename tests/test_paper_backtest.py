@@ -56,6 +56,25 @@ class PaperBacktestDataTests(unittest.TestCase):
         # contains five consecutive minutes and must remain valid.
         self.assertEqual(len(actual), 1)
         self.assertEqual(actual[0]["timestamp"], 300_000)
+    def test_incremental_aggregation_matches_batch_across_random_gaps_and_boundaries(self):
+        import random
+
+        rng = random.Random(8675309)
+        timestamps = []
+        current = 0
+        for _ in range(900):
+            timestamps.append(current * 60_000)
+            current += 1 + (1 if rng.random() < 0.035 else 0)
+
+        rows = [row(ts, 90.0 + index * 0.01) for index, ts in enumerate(timestamps)]
+        for minutes in (5, 15):
+            incremental = _IncrementalAggregator(minutes)
+            prefix = []
+            for item in rows:
+                prefix.append(item)
+                actual = incremental.update(item)
+                self.assertEqual(actual, _aggregate(prefix, minutes))
+
     def test_does_not_aggregate_incomplete_or_gapped_bars(self):
         incomplete = [row(i * 60_000) for i in range(4)]
         gapped = [row(i * 60_000) for i in (0, 1, 2, 4, 5)]
