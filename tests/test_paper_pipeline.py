@@ -41,6 +41,20 @@ class PaperPipelineTests(unittest.TestCase):
         self.assertEqual(self.paper.usd_balance, 100.0)
         self.assertEqual(self.paper.btc_balance, 0.0)
 
+    def test_explicit_cost_mismatch_fails_closed_without_trade(self):
+        result = run_paper_step(
+            paper=self.paper,
+            candles_5m=candles(30),
+            candles_15m=candles(40),
+            next_1m_open=100.0,
+            execution_timestamp=1000,
+            buy_quote_usd=20.0,
+            fee_rate_per_side=0.002,
+            slippage_rate_per_side=0.002,
+        )
+        self.assertEqual(result["status"], "REJECTED")
+        self.assertEqual(result["reason"], "paper_cost_model_mismatch")
+        self.assertEqual(self.paper.ledger, [])
     def test_invalid_next_open_fails_closed_before_engine_processing(self):
         result = run_paper_step(
             paper=self.paper,
