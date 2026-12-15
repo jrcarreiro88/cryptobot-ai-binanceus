@@ -116,6 +116,9 @@ class IntelligentBuyEngineTests(unittest.TestCase):
 
     def test_same_candle_breakout_and_retest_is_not_valid(self):
         rows = self._sequential_setup()
+        # Remove the earlier valid retest: the final candle must not be allowed
+        # to serve as both the retest and the post-retest confirmation.
+        rows[7] = candle(12.5, 12.6, 12.1, 12.2, volume=100)
         rows[-2] = candle(12.3, 12.5, 12.1, 12.35, volume=100)
         rows[-1] = candle(11.8, 12.95, 11.7, 12.8, volume=300)
         result = evaluate_buy_intelligence(rows)
