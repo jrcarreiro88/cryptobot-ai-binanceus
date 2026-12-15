@@ -46,7 +46,7 @@ class IntelligentBuyEngineTests(unittest.TestCase):
         ]
         self.assertEqual(evaluate_buy_intelligence(rows)["action"], "HOLD")
 
-    def test_breakout_retest_requires_volume_and_is_research_only(self):
+    def test_single_candle_breakout_and_retest_is_rejected(self):
         rows = [
             candle(10, 10.8, 9.5, 10.2),
             candle(10.2, 11.0, 9.8, 10.7),
@@ -62,12 +62,8 @@ class IntelligentBuyEngineTests(unittest.TestCase):
             candle(12.9, 13.8, 12.8, 13.4, volume=300),
         ]
         result = evaluate_buy_intelligence(rows)
-        self.assertEqual(result["action"], "BUY")
-        self.assertIn("breakout_retest_hold", result["evidence"])
-        self.assertIn("volume_expansion", result["evidence"])
-        self.assertFalse(result["execution_allowed"])
-        self.assertIsNone(result["probability"])
-        self.assertGreaterEqual(result["net_reward_risk"], 1.5)
+        self.assertEqual(result["action"], "HOLD")
+        self.assertNotIn("breakout_confirmed_before_retest", result["evidence"])
 
     def test_breakout_without_volume_stays_hold(self):
         rows = [
