@@ -48,6 +48,15 @@ def run_paper_step(
             or not isfinite(buy_quote_usd) or buy_quote_usd <= 0):
         return {"status": "REJECTED", "reason": "invalid_buy_budget", "mode": "PAPER"}
 
+    for name, value in (("fee_rate_per_side", fee_rate_per_side), ("slippage_rate_per_side", slippage_rate_per_side)):
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not isfinite(value) or value < 0 or value >= 1):
+            return {"status": "REJECTED", "reason": "invalid_" + name, "mode": "PAPER"}
+    # Signal engines and simulated fills must use identical transaction costs.
+    if (abs(float(fee_rate_per_side) - paper.fee_rate) > 1e-12
+            or abs(float(slippage_rate_per_side) - paper.slippage_rate) > 1e-12):
+        return {"status": "REJECTED", "reason": "paper_cost_model_mismatch", "mode": "PAPER"}
+
     regime = classify_market_regime(candles_15m)
     buy = evaluate_buy_intelligence(
         candles_5m,
@@ -88,6 +97,7 @@ def run_paper_step(
         )
 
     return {
+        "status": trade.get("status", "REJECTED"),
         "mode": "PAPER",
         "decision": decision,
         "regime": regime,
