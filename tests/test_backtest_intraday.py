@@ -1,7 +1,9 @@
 import unittest
 from unittest.mock import patch
 
-from backtest_intraday import run_backtest, _signal_at
+from backtest_intraday import (
+    CONTROL_STRATEGY, TREND_CONT_STRATEGY, _signal_at, run_backtest, walk_forward_report,
+)
 
 
 def make_candles():
@@ -66,6 +68,97 @@ class PineMinuteBacktestTests(unittest.TestCase):
         self.assertAlmostEqual(trade["current_stop"], 100.0)
         self.assertGreater(result["fees_usd"], 0)
         self.assertEqual(result["assumptions"]["use_midline_exit"], False)
+        self.assertAlmostEqual(result["cost_viability"]["round_trip_cost_bps"], 14.0)
+        self.assertIn(result["cost_viability"]["status"], {"UNVIABLE_COST_RATIO", "COST_RATIO_PASSES_PRELIMINARY_CHECK"})
+
+    def test_variant_b_dispatch_is_independent_from_original_crossovers(self):
+        candles = [
+            [index * 60_000, 100.0, 100.8, 99.8, 100.3, 100.0]
+            for index in range(31)
+        ]
+        candles[-2] = [29 * 60_000, 100.0, 100.5, 100.0, 100.3, 100.0]
+        candles[-1] = [30 * 60_000, 100.4, 101.2, 100.3, 101.0, 106.0]
+        indicators = {
+            "ema_fast": [100.0] * 31, "ema_slow": [100.2] * 31,
+            "rsi": [60.0] * 31, "volume": [100.0] * 31,
+            "volume_average": [100.0] * 31, "atr": [2.0] * 31,
+            "mid_line": [100.2] * 31, "close": [100.3] * 31,
+        }
+        indicators["ema_fast"][-2:] = [100.5, 100.7]
+        indicators["ema_slow"][-2:] = [100.3, 100.4]
+        indicators["close"][-1] = 101.0
+        indicators["volume"][-1] = 106.0
+
+        original = _signal_at(candles, indicators, 30, strategy=CONTROL_STRATEGY)
+        variant_b = _signal_at(candles, indicators, 30, strategy=TREND_CONT_STRATEGY)
+
+        self.assertIsNone(original)
+        self.assertIsNotNone(variant_b)
+        self.assertEqual(variant_b["strategy"], TREND_CONT_STRATEGY)
+
+    def test_walk_forward_reports_both_strategies_on_the_same_five_windows_and_holdout(self):
+        candles = [
+            [index * 60_000, 100.0, 100.8, 99.8, 100.3, 100.0]
+            for index in range(80)
+        ]
+        size = len(candles)
+        indicators = {
+            "ema_fast": [100.0] * size, "ema_slow": [100.2] * size,
+            "rsi": [55.0] * size, "volume": [100.0] * size,
+            "volume_average": [100.0] * size, "atr": [1.0] * size,
+            "mid_line": [100.2] * size, "close": [100.3] * size,
+        }
+        with patch("backtest_intraday._indicators", return_value=indicators):
+            report = walk_forward_report(candles, periods=5, holdout_fraction=0.20)
+
+        self.assertEqual(report["walk_forward_periods"], 5)
+        self.assertEqual(len(report["development_windows"]), 5)
+        self.assertEqual(len(report["variant_b"]["development_windows"]), 5)
+        self.assertEqual(len(report["comparison_windows"]), 5)
+        self.assertTrue(report["holdout_is_separate"])
+        self.assertEqual(set(report["comparison_final_holdout"]), {
+            CONTROL_STRATEGY, TREND_CONT_STRATEGY, "PINE_TREND_CONT_GUARDED",
+        })
+        self.assertEqual(report["variant_b"]["final_holdout"]["trades"], 0)
+
+    def test_variant_b_backtest_uses_same_fees_slippage_and_risk_distances(self):
+        candles = make_candles()
+        indicators = make_indicators()
+        # A valid Variant B signal on candle 23, followed by the next-bar entry.
+        candles[22] = [22 * 60_000, 100.4, 100.5, 100.0, 100.3, 100.0]
+        candles[23] = [23 * 60_000, 100.4, 101.2, 100.3, 101.0, 106.0]
+        indicators["ema_fast"] = [100.0] * len(candles)
+        indicators["ema_slow"] = [100.2] * len(candles)
+        indicators["ema_fast"][22] = 100.5
+        indicators["ema_fast"][23] = 100.7
+        indicators["ema_slow"][22] = 100.3
+        indicators["ema_slow"][23] = 100.4
+        indicators["close"][22] = 100.3
+        indicators["close"][23] = 101.0
+        indicators["mid_line"] = [100.2] * len(candles)
+        indicators["rsi"] = [60.0] * len(candles)
+        indicators["volume_average"] = [100.0] * len(candles)
+        indicators["volume"] = [100.0] * len(candles)
+        indicators["volume"][23] = 106.0
+        indicators["atr"] = [2.0] * len(candles)
+        # A following candle triggers the target, ensuring a completed trade.
+        candles[24] = [24 * 60_000, 101.2, 104.5, 101.0, 104.0, 100.0]
+        indicators["high"][24] = 104.5
+        indicators["low"][24] = 101.0
+        with patch("backtest_intraday._indicators", return_value=indicators):
+            result = run_backtest(
+                candles, fee_rate=0.0002, slippage=0.0005,
+                strategy=TREND_CONT_STRATEGY,
+            )
+
+        self.assertEqual(result["assumptions"]["strategy"], TREND_CONT_STRATEGY)
+        self.assertEqual(result["trades"], 1)
+        trade = result["trade_log"][0]
+        self.assertEqual(trade["setup_type"], "PULLBACK_CONTINUATION")
+        self.assertAlmostEqual(trade["stop"], 100.0)
+        self.assertAlmostEqual(trade["target"], 103.0)
+        self.assertGreater(result["fees_usd"], 0)
+        self.assertGreater(result["average_net_pnl_per_trade_usd"], 0)
 
     def test_stop_wins_when_stop_and_target_are_touched_in_same_candle(self):
         candles = make_candles()
