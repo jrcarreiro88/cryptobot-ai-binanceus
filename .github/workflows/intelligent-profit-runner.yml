@@ -21,3 +21,4 @@ jobs:
           python -m unittest discover -s tests -p "test_intelligent_profit_runner.py" -v
           python -m unittest discover -s tests -p "test_whole_balance_exit.py" -v
           python -m unittest discover -s tests -p "test_paper_execution.py" -v
+          python -m unittest discover -s tests -p "test_paper_ledger.py" -v
