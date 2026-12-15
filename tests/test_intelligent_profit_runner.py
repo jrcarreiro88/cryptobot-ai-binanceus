@@ -40,7 +40,7 @@ class ProfitRunnerTests(unittest.TestCase):
         closes = [100 + i * 0.5 for i in range(24)]
         # Three declining bearish candles break the preceding structure.
         closes += [110, 108, 105]
-        rows = candles_from_closes(closes, [100.0] * 26)
+        rows = candles_from_closes(closes, [100.0] * len(closes))
         result = evaluate_profit_runner(rows)
         self.assertEqual(result["decision"], "SELL")
         self.assertTrue(result["signals"]["structure_break"])
