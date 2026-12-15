@@ -10,6 +10,7 @@ from typing import Any
 
 from paper_engine import PaperEngine
 from paper_pipeline import run_paper_step
+from paper_metrics import realized_fifo_metrics
 
 MINUTE_MS = 60_000
 
@@ -139,6 +140,7 @@ def run_historical_paper_backtest(
     buys = sum(1 for x in fills if x["action"] == "BUY")
     sells = sum(1 for x in fills if x["action"] == "SELL")
     total_fees = sum(float(x["fee_usd"]) for x in fills)
+    realized_metrics = realized_fifo_metrics(fills, initial_btc=initial_btc)
     net_pnl = final_equity - initial_equity
     return {
         "status": "COMPLETED",
@@ -151,7 +153,11 @@ def run_historical_paper_backtest(
         "total_fees_usd": total_fees,
         "buy_fills": buys,
         "sell_fills": sells,
-        "round_trips_completed": min(buys, sells),
+        "round_trips_completed": realized_metrics.get("realized_trade_count"),
+        "realized_net_pnl_usd": realized_metrics.get("realized_net_pnl_usd"),
+        "profit_factor": realized_metrics.get("profit_factor"),
+        "realized_metrics_status": realized_metrics.get("status"),
+        "realized_metrics_reason": realized_metrics.get("reason"),
         "processed_decision_steps": processed,
         "skipped_steps": skipped,
         "final_usd_balance": paper.usd_balance,
@@ -159,7 +165,7 @@ def run_historical_paper_backtest(
         "equity_curve": equity_curve,
         "ledger": fills,
         "limitations": [
-            "Profit Factor is not calculated: realized trades are not yet matched into round trips.",
+            "Profit Factor is calculated from FIFO-matched realized sell portions; open inventory remains marked-to-market separately.",
             "This replay does not perform walk-forward or frozen holdout splitting.",
             "Results depend on the completeness and timestamp convention of the supplied 1m data.",
         ],
