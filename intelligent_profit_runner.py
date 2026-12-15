@@ -55,7 +55,7 @@ def evaluate_profit_runner(
     else:
         current = ProfitRunnerState(**state)
 
-    if len(parsed) < max(volume_window + 1, structure_window + 2):
+    if parsed and current.last_bar_open_time_ms is not None and parsed[-1][0] <= current.last_bar_open_time_ms:\n        return {\n            "decision": "HOLD",\n            "reason": "Candle repetido ou atrasado; nenhuma nova decisão será tomada.",\n            "ready": False,\n            "signals": {},\n            "state": asdict(current),\n        }\n\n    if len(parsed) < max(volume_window + 1, structure_window + 2):
         return {
             "decision": "HOLD",
             "reason": "Histórico insuficiente para confirmar reversão; manter acompanhamento.",
