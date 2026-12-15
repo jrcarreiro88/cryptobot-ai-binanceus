@@ -23,8 +23,9 @@ class PaperExecutionTests(unittest.TestCase):
     def test_buy_rejects_over_exposure_and_insufficient_cash(self):
         with self.assertRaisesRegex(ValueError, "exposição"):
             self.portfolio.buy("21", "50000", "paper-buy-2")
+        self.portfolio.cash_usd = Decimal("5")
         with self.assertRaisesRegex(ValueError, "insuficiente"):
-            self.portfolio.buy("25", "50000", "paper-buy-3")
+            self.portfolio.buy("6", "50000", "paper-buy-3")
 
     def test_sell_all_closes_entire_paper_btc_balance(self):
         self.portfolio.btc = Decimal("0.0005")
