@@ -22,6 +22,13 @@ class IntelligentBuyEngineTests(unittest.TestCase):
         self.assertEqual(result["action"], "HOLD")
         self.assertEqual(result["reason"], "insufficient_or_invalid_closed_candles")
 
+    def test_mixed_timestamp_types_fail_closed(self):
+        rows = [candle(10, 11, 9, 10, timestamp=i) for i in range(11)]
+        rows.append(candle(10, 11, 9, 10, timestamp="latest"))
+        result = evaluate_buy_intelligence(rows)
+        self.assertEqual(result["action"], "HOLD")
+        self.assertEqual(result["reason"], "insufficient_or_invalid_closed_candles")
+
     def test_ordinary_pullback_is_not_buy(self):
         rows = [
             candle(10, 11, 9, 10),
