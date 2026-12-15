@@ -21,8 +21,8 @@ def run_walk_forward_paper_validation(
     fee_rate: float = 0.0002,
     slippage_rate: float = 0.0005,
     warmup_bars: int = 450,
-    out_of_sample_bars: int = 500,
-    holdout_bars: int = 500,
+    out_of_sample_bars: int = 43_200,
+    holdout_bars: int = 43_200,
 ) -> dict[str, Any]:
     """Evaluate fixed rules on sequential OOS windows plus a final untouched holdout."""
     if not isinstance(candles_1m, list):
