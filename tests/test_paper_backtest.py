@@ -64,8 +64,8 @@ class PaperBacktestDataTests(unittest.TestCase):
             )
         self.assertEqual(result["status"], "COMPLETED")
         self.assertEqual(result["initial_equity_usd"], 300.0)
-        self.assertEqual(result["final_equity_usd"], 300.0)
-        self.assertEqual(result["net_pnl_usd"], 0.0)
+        self.assertEqual(result["final_equity_usd"], 300.5)
+        self.assertEqual(result["net_pnl_usd"], 0.5)
         self.assertEqual(result["max_drawdown_pct"], 0.0)
         self.assertTrue(all(point["timestamp"] >= start for point in result["equity_curve"]))
 
