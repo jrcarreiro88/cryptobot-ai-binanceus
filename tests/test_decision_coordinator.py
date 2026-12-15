@@ -86,6 +86,31 @@ class DecisionCoordinatorTests(unittest.TestCase):
         out = coordinate_decision(buy(), sell("HOLD", 0), payload, has_position=False, free_btc=0)
         self.assertEqual(out["action"], "HOLD")
 
+    def test_boolean_inventory_is_rejected(self):
+        for amount in (True, False):
+            out = coordinate_decision(buy(), sell("HOLD", 0), regime(), has_position=False, free_btc=amount)
+            self.assertEqual(out["action"], "HOLD")
+            self.assertEqual(out["reason"], "invalid_free_btc")
+
+    def test_boolean_sell_quantity_is_rejected(self):
+        out = coordinate_decision(buy("HOLD"), sell(quantity=True), regime("TREND_DOWN"), has_position=True, free_btc=0.01)
+        self.assertEqual(out["action"], "HOLD")
+        self.assertEqual(out["reason"], "sell_engine_inventory_or_safety_check_failed")
+
+    def test_non_boolean_regime_permission_is_rejected(self):
+        for field in ("allow_buy_research", "allow_sell_research"):
+            payload = regime("TREND_UP" if field == "allow_buy_research" else "TREND_DOWN")
+            payload[field] = "false"
+            out = coordinate_decision(
+                buy() if field == "allow_buy_research" else buy("HOLD"),
+                sell("HOLD", 0) if field == "allow_buy_research" else sell(),
+                payload,
+                has_position=False if field == "allow_buy_research" else True,
+                free_btc=0 if field == "allow_buy_research" else 0.01,
+            )
+            self.assertEqual(out["action"], "HOLD")
+            self.assertIn("regime", out)
+
 
 if __name__ == "__main__":
     unittest.main()
