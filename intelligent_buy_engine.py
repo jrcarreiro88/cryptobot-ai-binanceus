@@ -63,6 +63,49 @@ def _confirmed_swings(candles: List[Dict[str, Any]], left: int = 2,
     return (highs[-1] if highs else None, lows[-1] if lows else None)
 
 
+
+def _sequential_breakout_retest(candles: List[Dict[str, Any]]) -> tuple[Optional[float], bool]:
+    """Require distinct closed bars: confirmed pivot, breakout, later retest, then confirmation."""
+    left = right = 2
+    last_pivot = len(candles) - right - 2  # leave room for breakout, retest and final confirmation
+    candidates: List[tuple[int, float]] = []
+    for i in range(left, last_pivot + 1):
+        window = candles[i-left:i+right+1]
+        high = float(candles[i]["high"])
+        if high == max(float(x["high"]) for x in window):
+            candidates.append((i, high))
+
+    # Most recent resistance that was subsequently broken and retested.
+    for pivot_index, level in reversed(candidates):
+        breakout_index = None
+        for j in range(pivot_index + right + 1, len(candles) - 2):
+            if float(candles[j]["close"]) > level:
+                breakout_index = j
+                break
+        if breakout_index is None:
+            continue
+
+        retest_index = None
+        for k in range(breakout_index + 1, len(candles) - 1):
+            retest_low = float(candles[k]["low"])
+            retest_close = float(candles[k]["close"])
+            if retest_low <= level * 1.003 and retest_close >= level:
+                retest_index = k
+                break
+            # A decisive close below the broken level invalidates this breakout.
+            if retest_close < level:
+                break
+        if retest_index is None:
+            continue
+
+        final = candles[-1]
+        final_open = float(final["open"])
+        final_close = float(final["close"])
+        retest_close = float(candles[retest_index]["close"])
+        if final_close > level and final_close > final_open and final_close > retest_close:
+            return level, True
+    return None, False
+
 def evaluate_buy_intelligence(
     candles: List[Dict[str, Any]],
     *,
@@ -109,11 +152,15 @@ def evaluate_buy_intelligence(
         evidence.append("volume_expansion")
 
     breakout = swing_high is not None and close > swing_high
-    retest = breakout and lo <= swing_high * 1.003 and close > swing_high and bullish_candle
+    sequential_level, sequential_retest = _sequential_breakout_retest(rows)
     if breakout:
         evidence.append("close_above_confirmed_swing_high")
-    if retest:
-        evidence.append("breakout_retest_hold")
+    if sequential_retest:
+        evidence.extend([
+            "breakout_confirmed_before_retest",
+            "retest_held_level",
+            "post_retest_confirmation",
+        ])
 
     reversal_from_swing = (
         swing_low is not None
@@ -126,7 +173,7 @@ def evaluate_buy_intelligence(
 
     # A trade idea requires either a confirmed breakout/retest with volume,
     # or a swing-low engulfing reversal with volume. Otherwise remain HOLD.
-    setup = (retest and volume_confirmed) or (reversal_from_swing and volume_confirmed)
+    setup = (sequential_retest and volume_confirmed) or (reversal_from_swing and volume_confirmed)
     if not setup:
         return {
             **hold,
