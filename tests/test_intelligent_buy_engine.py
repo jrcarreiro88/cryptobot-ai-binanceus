@@ -19,6 +19,17 @@ def valid_candles():
 
 
 class IntelligentBuyConfigurationTests(unittest.TestCase):
+    def test_string_and_negative_timestamps_fail_closed(self):
+        rows = valid_candles()
+        rows[-2]["timestamp"] = 9
+        rows[-1]["timestamp"] = "10"
+        result = evaluate_buy_intelligence(rows)
+        self.assertEqual(result["action"], "HOLD")
+        rows = valid_candles()
+        rows[0]["timestamp"] = -1
+        result = evaluate_buy_intelligence(rows)
+        self.assertEqual(result["action"], "HOLD")
+
     def test_nonfinite_or_boolean_fee_is_rejected(self):
         for value in (float("nan"), float("inf"), True, -0.001, 1.0):
             result = evaluate_buy_intelligence(valid_candles(), fee_rate_per_side=value)
