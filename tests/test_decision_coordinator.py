@@ -16,6 +16,7 @@ def regime(name="TREND_UP"):
         "regime": name,
         "allow_buy_research": name == "TREND_UP",
         "allow_sell_research": name == "TREND_DOWN",
+        "execution_allowed": False,
         "evidence": ["regime_evidence"],
     }
 
