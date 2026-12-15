@@ -104,10 +104,21 @@ def run_historical_paper_backtest(
     buy_quote_usd: float = 20.0,
     fee_rate: float = 0.0002,
     slippage_rate: float = 0.0005,
+    trade_start_timestamp: int | None = None,
 ) -> dict[str, Any]:
-    """Replay a 1m history without exposing future candles to decision engines."""
+    """Replay a 1m history without exposing future candles to decision engines.
+
+    When trade_start_timestamp is supplied, earlier candles are warmup-only:
+    they build closed 5m/15m indicator context but cannot trigger PAPER fills.
+    """
     if not _valid_1m(candles_1m):
         return {"status": "REJECTED", "reason": "invalid_or_nonchronological_1m_data"}
+    if (trade_start_timestamp is not None
+            and (isinstance(trade_start_timestamp, bool)
+                 or not isinstance(trade_start_timestamp, int)
+                 or trade_start_timestamp < candles_1m[0]["timestamp"]
+                 or trade_start_timestamp > candles_1m[-1]["timestamp"] + MINUTE_MS)):
+        return {"status": "REJECTED", "reason": "invalid_trade_start_timestamp"}
     try:
         paper = PaperEngine(
             initial_usd=initial_usd, initial_btc=initial_btc,
@@ -143,6 +154,11 @@ def run_historical_paper_backtest(
             bars_5m = aggregator_5m.completed
             bars_15m = aggregator_15m.completed
         if len(bars_5m) < 12 or len(bars_15m) < 30:
+            skipped += 1
+            continue
+        # Warmup history may populate indicators, but no decision or fill is
+        # allowed until the explicit out-of-sample start timestamp.
+        if trade_start_timestamp is not None and current["timestamp"] < trade_start_timestamp:
             skipped += 1
             continue
         latest_5m = bars_5m[-1]["timestamp"]
