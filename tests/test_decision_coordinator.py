@@ -62,6 +62,29 @@ class DecisionCoordinatorTests(unittest.TestCase):
         out = coordinate_decision(buy(), sell(), {"regime": "SOME_OTHER_STATE"}, has_position=False, free_btc=0)
         self.assertEqual(out["action"], "HOLD")
 
+    def test_nan_and_infinite_inventory_fail_closed(self):
+        for amount in (float("nan"), float("inf"), float("-inf")):
+            out = coordinate_decision(buy(), sell("HOLD", 0), regime(), has_position=False, free_btc=amount)
+            self.assertEqual(out["action"], "HOLD")
+            self.assertEqual(out["reason"], "invalid_free_btc")
+
+    def test_zero_or_nonfinite_sell_quantity_fails_closed(self):
+        for amount in (0, float("nan"), float("inf")):
+            out = coordinate_decision(buy("HOLD"), sell(quantity=amount), regime("TREND_DOWN"), has_position=True, free_btc=0.01)
+            self.assertEqual(out["action"], "HOLD")
+
+    def test_malformed_evidence_fails_closed(self):
+        payload = buy()
+        payload["evidence"] = "not-a-list"
+        out = coordinate_decision(payload, sell("HOLD", 0), regime(), has_position=False, free_btc=0)
+        self.assertEqual(out["action"], "HOLD")
+
+    def test_regime_must_be_research_only(self):
+        payload = regime()
+        payload["execution_allowed"] = True
+        out = coordinate_decision(buy(), sell("HOLD", 0), payload, has_position=False, free_btc=0)
+        self.assertEqual(out["action"], "HOLD")
+
 
 if __name__ == "__main__":
     unittest.main()
