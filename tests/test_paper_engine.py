@@ -18,7 +18,7 @@ class PaperEngineTests(unittest.TestCase):
         )
         self.assertEqual(result["status"], "FILLED")
         self.assertAlmostEqual(result["fill_price"], 10_020.0)
-        self.assertAlmostEqual(result["fee_usd"], 0.005 * 10_000.0 / 10_020.0 * 10_020.0) # replaced below by exact fee assertion
+        self.assertAlmostEqual(result["fee_usd"], 0.05)
         self.assertGreater(result["btc_delta"], 0)
         self.assertLess(self.paper.usd_balance, 50.0)
         self.assertEqual(result["mode"], "PAPER")
