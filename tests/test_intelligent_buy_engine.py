@@ -56,9 +56,9 @@ class IntelligentBuyEngineTests(unittest.TestCase):
             candle(10.9, 11.4, 10.6, 11.1),
             candle(11.1, 11.8, 10.9, 11.5),
             candle(11.5, 13.0, 11.2, 12.5),
-            candle(12.5, 12.8, 11.7, 12.0),
-            candle(12.0, 12.4, 11.6, 11.9),
-            candle(11.9, 12.3, 11.5, 12.0),
+            candle(12.5, 12.8, 12.2, 12.4),
+            candle(12.4, 12.7, 12.15, 12.5),
+            candle(12.5, 12.8, 12.2, 12.6),
             candle(12.9, 13.8, 12.8, 13.4, volume=300),
         ]
         result = evaluate_buy_intelligence(rows)
