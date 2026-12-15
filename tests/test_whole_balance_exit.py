@@ -23,9 +23,11 @@ class WholeFreeBtcExitPlanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "venda parcial"):
             plan_whole_free_btc_exit("0.0012345", "50000", self.rules)
 
-    def test_rejects_balance_below_market_minimum(self):
+    def test_rejects_positive_balance_below_market_minimum(self):
+        rules = dict(self.rules)
+        rules["market_min_qty"] = Decimal("0.000002")
         with self.assertRaisesRegex(ValueError, "minQty"):
-            plan_whole_free_btc_exit("0.000000", "50000", self.rules)
+            plan_whole_free_btc_exit("0.000001", "50000", rules)
 
     def test_rejects_total_below_minimum_notional(self):
         with self.assertRaisesRegex(ValueError, "mínimo negociável"):
