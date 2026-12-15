@@ -4,6 +4,7 @@ This module only combines research outputs. It never places orders.
 """
 from __future__ import annotations
 
+from math import isfinite
 from typing import Any, Dict
 
 
@@ -31,8 +32,17 @@ def coordinate_decision(
         inventory = float(free_btc)
     except (TypeError, ValueError):
         return {**result, "reason": "invalid_free_btc"}
-    if inventory < 0 or inventory != inventory or inventory == float("inf"):
+    if not isfinite(inventory) or inventory < 0:
         return {**result, "reason": "invalid_free_btc"}
+
+    for payload in (buy_result, sell_result, regime_result):
+        evidence = payload.get("evidence", [])
+        if not isinstance(evidence, list) or any(not isinstance(item, str) for item in evidence):
+            return {**result, "reason": "invalid_engine_evidence"}
+    if buy_result.get("action") not in {"BUY", "HOLD"} or sell_result.get("action") not in {"SELL", "HOLD"}:
+        return {**result, "reason": "invalid_engine_action"}
+    if regime_result.get("execution_allowed") is not False:
+        return {**result, "reason": "regime_engine_not_research_only"}
 
     regime = regime_result.get("regime")
     if regime not in {"TREND_UP", "TREND_DOWN", "RANGE", "HIGH_VOLATILITY", "UNKNOWN"}:
@@ -69,7 +79,12 @@ def coordinate_decision(
             return {**result, "reason": "no_sellable_spot_inventory", "regime": regime}
         if regime != "TREND_DOWN" or not regime_result.get("allow_sell_research", False):
             return {**result, "reason": "regime_does_not_confirm_sell", "regime": regime}
-        if not sell_ok or float(sell_result.get("sellable_btc", 0.0)) > inventory:
+        try:
+            requested_sell_btc = float(sell_result.get("sellable_btc", 0.0))
+        except (TypeError, ValueError):
+            return {**result, "reason": "sell_engine_inventory_or_safety_check_failed", "regime": regime}
+        if (not sell_ok or not isfinite(requested_sell_btc)
+                or requested_sell_btc <= 0 or requested_sell_btc > inventory):
             return {**result, "reason": "sell_engine_inventory_or_safety_check_failed", "regime": regime}
         return {
             **result,
@@ -77,7 +92,7 @@ def coordinate_decision(
             "reason": "sell_setup_and_downtrend_research_confirmed",
             "evidence": list(sell_result.get("evidence", [])) + list(regime_result.get("evidence", [])),
             "regime": regime,
-            "sellable_btc": min(inventory, float(sell_result.get("sellable_btc", 0.0))),
+            "sellable_btc": requested_sell_btc,
         }
 
     return {**result, "reason": "no_engine_signal", "regime": regime}
