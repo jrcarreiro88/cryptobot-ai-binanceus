@@ -57,6 +57,14 @@ h1{font-size:25px;margin:0}h2{font-size:17px;margin:0}.sub,.muted,.small{color:v
   <div class="card"><div class="k">Serviço</div><div class="v" id="runtime">—</div></div>
   <div class="card"><div class="k">Sinal</div><div class="v" id="signal">—</div><div class="small" id="reason">Aguardando candle fechado.</div></div>
 </div>
+<div class="section"><h2>Saldo da carteira Binance.US</h2><span class="pill" id="wallet-status">Consultando conta…</span></div>
+<div class="grid">
+  <div class="card"><div class="k">USD livre</div><div class="v" id="wallet-usd-free">—</div></div>
+  <div class="card"><div class="k">USD bloqueado</div><div class="v" id="wallet-usd-locked">—</div></div>
+  <div class="card"><div class="k">BTC livre</div><div class="v" id="wallet-btc-free">—</div></div>
+  <div class="card"><div class="k">BTC bloqueado</div><div class="v" id="wallet-btc-locked">—</div></div>
+</div>
+<div class="small" id="wallet-updated">Os valores são consultados diretamente na conta Spot autenticada. Painel somente leitura.</div>
 <div class="section"><h2>Gráfico ao vivo · BTC/USD</h2><span class="pill" id="chart-status">Conectando à Binance.US…</span></div>
 <div class="chart-wrap">
   <div class="chart-head">
@@ -324,6 +332,18 @@ async function load(){
   $("position").textContent=p.signal==="IN_POSITION"?(p.breakeven_active?"LONG · breakeven":"LONG · OCO ativa"):"Sem posição";
   $("bar_time").textContent=p.bar_open_time_ms?"Último candle fechado: "+new Date(p.bar_open_time_ms).toLocaleString():"Aguardando histórico de candles fechados.";
   $("safety").textContent=(d.safety||[]).join(" · ");
+  const wallet=d.wallet_balances||null;
+  if(wallet&&wallet.status==="ok"){
+    $("wallet-status").textContent="Conta autenticada · leitura atualizada";
+    $("wallet-usd-free").textContent=money(wallet.USD.free);
+    $("wallet-usd-locked").textContent=money(wallet.USD.locked);
+    $("wallet-btc-free").textContent=Number(wallet.BTC.free).toFixed(8)+" BTC";
+    $("wallet-btc-locked").textContent=Number(wallet.BTC.locked).toFixed(8)+" BTC";
+    $("wallet-updated").textContent="Consulta privada Binance.US · "+new Date(wallet.updated_at).toLocaleTimeString();
+  }else{
+    $("wallet-status").textContent=wallet&&wallet.status==="error"?"Saldo indisponível":"Somente disponível no modo LIVE";
+    $("wallet-updated").textContent=(wallet&&wallet.message)||"Aguardando conexão privada autenticada.";
+  }
  }catch(error){
   $("connection").textContent="Sem conexão";
   $("updated").textContent=error.message;
@@ -368,6 +388,30 @@ def dashboard_snapshot(con, exchange=None, live_mode=False):
         "Venda pela Linha Azul desativada conforme o Pine fornecido",
         "Painel somente leitura; não envia ordens",
     ]
+    wallet_balances = {"status": "unavailable", "message": "Consulta de saldo disponível somente no modo LIVE autenticado."}
+    if live_mode and exchange is not None:
+        try:
+            account_balance = exchange.fetch_balance()
+            wallet_balances = {
+                "status": "ok",
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "USD": {
+                    "free": float(account_balance["USD"]["free"]),
+                    "locked": float(account_balance["USD"]["locked"]),
+                    "total": float(account_balance["USD"]["total"]),
+                },
+                "BTC": {
+                    "free": float(account_balance["BTC"]["free"]),
+                    "locked": float(account_balance["BTC"]["locked"]),
+                    "total": float(account_balance["BTC"]["total"]),
+                },
+            }
+        except Exception as exc:
+            wallet_balances = {
+                "status": "error",
+                "message": "Não foi possível consultar o saldo privado da Binance.US (" + type(exc).__name__ + ").",
+            }
+
     live_strategy_enabled = os.getenv("LIVE_STRATEGY_ENABLED", "false").strip().lower() in ("true", "1", "yes", "on")
     if live_mode:
         safety.append("Conectado ao modo REAL da Binance.US")
@@ -385,6 +429,7 @@ def dashboard_snapshot(con, exchange=None, live_mode=False):
         "strategy_reason": state.get("strategy_reason", ""),
         "pine_scalping_candidate": state.get("pine_scalping_candidate"),
         "price": price,
+        "wallet_balances": wallet_balances,
         "safety": safety,
     }
 
