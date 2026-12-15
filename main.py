@@ -265,6 +265,21 @@ def health() -> dict[str, Any]:
     }
 
 
+def _dashboard_exchange() -> BinanceUS:
+    """Create a read-only authenticated client for private wallet display.
+
+    This client is used only by GET /api/dashboard; it never submits orders.
+    """
+    api_key = os.getenv("BINANCEUS_API_KEY", "").strip()
+    api_secret = os.getenv("BINANCEUS_API_SECRET", "").strip()
+    if not api_key or not api_secret:
+        return BinanceUS("", "")
+
+    exchange = BinanceUS(api_key, api_secret)
+    exchange.sync_time()
+    return exchange
+
+
 @app.get("/api/dashboard")
 def api_dashboard() -> dict[str, Any]:
     from live_trader import init_db
@@ -272,8 +287,8 @@ def api_dashboard() -> dict[str, Any]:
     connection = init_db()
     try:
         connection.execute("PRAGMA query_only = ON")
-        public_api = BinanceUS("", "")
-        return dashboard_snapshot(connection, public_api, _live_mode_enabled())
+        dashboard_exchange = _dashboard_exchange()
+        return dashboard_snapshot(connection, dashboard_exchange, _live_mode_enabled())
     finally:
         connection.close()
 
