@@ -63,6 +63,39 @@ def _aggregate(rows: list[dict[str, Any]], minutes: int) -> list[dict[str, Any]]
     return result
 
 
+
+class _IncrementalAggregator:
+    """Build complete UTC-aligned bars as 1m candles close, in O(n) time."""
+
+    def __init__(self, minutes: int):
+        self.minutes = minutes
+        self.width = minutes * MINUTE_MS
+        self.bucket = None
+        self.rows: list[dict[str, Any]] = []
+        self.completed: list[dict[str, Any]] = []
+
+    def update(self, row: dict[str, Any]) -> list[dict[str, Any]]:
+        bucket = (row["timestamp"] // self.width) * self.width
+        if bucket != self.bucket:
+            self.bucket = bucket
+            self.rows = []
+        self.rows.append(row)
+        expected_end = bucket + self.width - MINUTE_MS
+        if row["timestamp"] == expected_end:
+            expected = [bucket + i * MINUTE_MS for i in range(self.minutes)]
+            if (len(self.rows) == self.minutes
+                    and [x["timestamp"] for x in self.rows] == expected):
+                group = self.rows
+                self.completed.append({
+                    "timestamp": bucket,
+                    "open": float(group[0]["open"]),
+                    "high": max(float(x["high"]) for x in group),
+                    "low": min(float(x["low"]) for x in group),
+                    "close": float(group[-1]["close"]),
+                    "volume": sum(float(x["volume"]) for x in group),
+                })
+        return self.completed
+
 def run_historical_paper_backtest(
     candles_1m: list[dict[str, Any]],
     *,
@@ -86,6 +119,8 @@ def run_historical_paper_backtest(
     equity_curve = []
     processed = skipped = 0
     last_signal_5m_timestamp = None
+    aggregator_5m = _IncrementalAggregator(5)
+    aggregator_15m = _IncrementalAggregator(15)
 
     for index in range(1, len(candles_1m)):
         current = candles_1m[index]
@@ -98,12 +133,15 @@ def run_historical_paper_backtest(
         })
         # Current bar is used only for its OPEN. All signal data must have
         # closed no later than this timestamp.
-        history = [
-            x for x in candles_1m[:index]
-            if x["timestamp"] + MINUTE_MS <= current["timestamp"]
-        ]
-        bars_5m = _aggregate(history, 5)
-        bars_15m = _aggregate(history, 15)
+        # The immediately preceding 1m candle is now closed. Aggregate it
+        # once; never rebuild the entire history on every replay iteration.
+        newly_closed = candles_1m[index - 1]
+        if newly_closed["timestamp"] + MINUTE_MS <= current["timestamp"]:
+            bars_5m = aggregator_5m.update(newly_closed)
+            bars_15m = aggregator_15m.update(newly_closed)
+        else:
+            bars_5m = aggregator_5m.completed
+            bars_15m = aggregator_15m.completed
         if len(bars_5m) < 12 or len(bars_15m) < 30:
             skipped += 1
             continue
