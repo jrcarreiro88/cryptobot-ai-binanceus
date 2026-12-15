@@ -28,6 +28,8 @@ def coordinate_decision(
         return {**result, "reason": "invalid_engine_output"}
     if not isinstance(has_position, bool):
         return {**result, "reason": "invalid_position_state"}
+    if isinstance(free_btc, bool):
+        return {**result, "reason": "invalid_free_btc"}
     try:
         inventory = float(free_btc)
     except (TypeError, ValueError):
@@ -50,6 +52,11 @@ def coordinate_decision(
     if regime in {"RANGE", "HIGH_VOLATILITY", "UNKNOWN"}:
         return {**result, "reason": "market_regime_blocks_new_risk", "regime": regime}
 
+    buy_permission = regime_result.get("allow_buy_research")
+    sell_permission = regime_result.get("allow_sell_research")
+    if not isinstance(buy_permission, bool) or not isinstance(sell_permission, bool):
+        return {**result, "reason": "invalid_regime_research_permission", "regime": regime}
+
     buy_signal = buy_result.get("action") == "BUY"
     sell_signal = sell_result.get("action") == "SELL"
     buy_ok = buy_result.get("execution_allowed") is False and buy_result.get("probability") is None
@@ -62,7 +69,7 @@ def coordinate_decision(
             return {**result, "reason": "position_already_open", "regime": regime}
         if inventory > 0:
             return {**result, "reason": "free_btc_inventory_conflicts_with_flat_state", "regime": regime}
-        if regime != "TREND_UP" or not regime_result.get("allow_buy_research", False):
+        if regime != "TREND_UP" or buy_permission is not True:
             return {**result, "reason": "regime_does_not_confirm_buy", "regime": regime}
         if not buy_ok:
             return {**result, "reason": "buy_engine_output_not_research_only", "regime": regime}
@@ -77,10 +84,13 @@ def coordinate_decision(
     if sell_signal:
         if not has_position or inventory <= 0:
             return {**result, "reason": "no_sellable_spot_inventory", "regime": regime}
-        if regime != "TREND_DOWN" or not regime_result.get("allow_sell_research", False):
+        if regime != "TREND_DOWN" or sell_permission is not True:
             return {**result, "reason": "regime_does_not_confirm_sell", "regime": regime}
+        raw_sell_quantity = sell_result.get("sellable_btc", 0.0)
+        if isinstance(raw_sell_quantity, bool):
+            return {**result, "reason": "sell_engine_inventory_or_safety_check_failed", "regime": regime}
         try:
-            requested_sell_btc = float(sell_result.get("sellable_btc", 0.0))
+            requested_sell_btc = float(raw_sell_quantity)
         except (TypeError, ValueError):
             return {**result, "reason": "sell_engine_inventory_or_safety_check_failed", "regime": regime}
         if (not sell_ok or not isfinite(requested_sell_btc)
