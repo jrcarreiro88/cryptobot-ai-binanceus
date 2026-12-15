@@ -38,9 +38,13 @@ class ProfitRunnerTests(unittest.TestCase):
 
     def test_bearish_breakdown_with_confirmation_sells(self):
         closes = [100 + i * 0.5 for i in range(24)]
-        # Three declining bearish candles break the preceding structure.
-        closes += [110, 108, 105]
-        rows = candles_from_closes(closes, [100.0] * len(closes))
+        rows = candles_from_closes(closes)
+        # Three genuinely bearish candles; the final close breaks prior lows.
+        rows += [
+            [24 * 3600000, 112.0, 113.0, 109.0, 110.0, 100.0],
+            [25 * 3600000, 110.0, 111.0, 107.0, 108.0, 110.0],
+            [26 * 3600000, 108.0, 109.0, 102.0, 104.0, 180.0],
+        ]
         result = evaluate_profit_runner(rows)
         self.assertEqual(result["decision"], "SELL")
         self.assertTrue(result["signals"]["structure_break"])
