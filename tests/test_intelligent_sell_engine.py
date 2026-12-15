@@ -18,6 +18,17 @@ def candles():
 
 
 class IntelligentSellEngineValidationTests(unittest.TestCase):
+    def test_string_and_negative_timestamps_fail_closed(self):
+        rows = candles()
+        rows[-2]["timestamp"] = 9
+        rows[-1]["timestamp"] = "10"
+        result = evaluate_sell_intelligence(rows, free_btc=0.01)
+        self.assertEqual(result["action"], "HOLD")
+        rows = candles()
+        rows[0]["timestamp"] = -1
+        result = evaluate_sell_intelligence(rows, free_btc=0.01)
+        self.assertEqual(result["action"], "HOLD")
+
     def test_duplicate_or_reversed_timestamps_fail_closed(self):
         rows = candles()
         rows[-1]["timestamp"] = rows[-2]["timestamp"]
