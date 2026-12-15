@@ -131,6 +131,14 @@ def evaluate_buy_intelligence(
     if not _valid_candles(candles):
         return hold
 
+    config = (fee_rate_per_side, slippage_rate_per_side, volume_multiple, min_net_reward_risk)
+    if (any(isinstance(value, bool) or not isinstance(value, (int, float))
+            or not isfinite(value) for value in config)
+            or fee_rate_per_side < 0 or fee_rate_per_side >= 1
+            or slippage_rate_per_side < 0 or slippage_rate_per_side >= 1
+            or volume_multiple <= 0 or min_net_reward_risk <= 0):
+        return {**hold, "reason": "invalid_configuration"}
+
     rows = candles
     current, previous = rows[-1], rows[-2]
     o, h, lo, close = (float(current[k]) for k in ("open", "high", "low", "close"))
