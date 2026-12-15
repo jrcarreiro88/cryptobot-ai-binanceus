@@ -22,18 +22,12 @@ def _valid(candles: List[Dict[str, Any]]) -> bool:
             return False
         ts = row.get("timestamp")
         if ts is not None:
-            if isinstance(ts, bool) or not isinstance(ts, (int, float, str)):
+            # Exchange candle timestamps are Unix milliseconds (integer).
+            # Reject strings: lexicographic ordering can misorder numeric times.
+            if isinstance(ts, bool) or not isinstance(ts, int) or ts < 0:
                 return False
-            if isinstance(ts, str) and not ts.strip():
+            if previous_ts is not None and ts <= previous_ts:
                 return False
-            if previous_ts is not None:
-                if type(ts) is not type(previous_ts):
-                    return False
-                try:
-                    if ts <= previous_ts:
-                        return False
-                except (TypeError, ValueError):
-                    return False
             previous_ts = ts
     return True
 
