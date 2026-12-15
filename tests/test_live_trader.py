@@ -3,12 +3,14 @@ import hmac
 import json
 import requests
 import sqlite3
+import time
 import unittest
 from decimal import Decimal
 from unittest.mock import Mock, patch
 
 from live_trader import (
-    BinanceAPIError, BinanceUS, autonomous_entry_plan, candle_pattern_summary,
+    BinanceAPIError, BinanceExecutionUnknown, BinanceUS, TIME_SYNC_INTERVAL_SECONDS,
+    autonomous_entry_plan, candle_pattern_summary,
     ceil_to_step, fetch_closed_candles, floor_to_step, maybe_ai_trade, recent_trade_memory,
     recover_ai_exit, request_ai_exit, activate_pine_breakeven,
     manage_pine_position, validate_account_trading_permission,
@@ -129,8 +131,10 @@ class BinanceRequestCompatibilityTests(unittest.TestCase):
 
     def test_signed_post_uses_the_exact_percent_encoded_payload_for_hmac(self):
         api = BinanceUS("test-api-key", "test-secret")
+        api.last_sync_monotonic = time.monotonic()
         response = Mock()
         response.ok = True
+        response.status_code = 200
         response.json.return_value = {"status": "ok"}
         api.session.request = Mock(return_value=response)
 
@@ -151,6 +155,120 @@ class BinanceRequestCompatibilityTests(unittest.TestCase):
         self.assertIn("symbol=BTC+USD", payload)
         self.assertIn("newClientOrderId=bot%2Btest", payload)
         self.assertEqual(kwargs["headers"]["Content-Type"], "application/x-www-form-urlencoded")
+
+    def test_signed_request_resyncs_after_1021_and_retries_same_client_id_once(self):
+        api = BinanceUS("test-api-key", "test-secret")
+        api.last_sync_monotonic = time.monotonic()
+
+        rejected = Mock()
+        rejected.ok = False
+        rejected.status_code = 400
+        rejected.json.return_value = {"code": -1021, "msg": "Invalid timestamp"}
+
+        server_time = Mock()
+        server_time.ok = True
+        server_time.status_code = 200
+        server_time.json.return_value = {"serverTime": 1700000002500}
+
+        accepted = Mock()
+        accepted.ok = True
+        accepted.status_code = 200
+        accepted.json.return_value = {"status": "ok"}
+
+        api.session.request = Mock(side_effect=[rejected, server_time, accepted])
+        clock_values = iter([1700000000.0, 1700000001.0, 1700000003.0])
+        with patch(
+            "live_trader.time.time",
+            side_effect=lambda: next(clock_values, 1700000004.0),
+        ):
+            result = api._request(
+                "POST", "/api/v3/order",
+                {"symbol": "BTCUSD", "newClientOrderId": "cbuy-same-signal"},
+                signed=True,
+            )
+
+        self.assertEqual(result, {"status": "ok"})
+        self.assertEqual(api.session.request.call_count, 3)
+        post_calls = [
+            call for call in api.session.request.call_args_list
+            if call.args[0] == "POST"
+        ]
+        self.assertEqual(len(post_calls), 2)
+        first_payload = post_calls[0].kwargs["data"].split("&signature=")[0]
+        second_payload = post_calls[1].kwargs["data"].split("&signature=")[0]
+        self.assertIn("newClientOrderId=cbuy-same-signal", first_payload)
+        self.assertIn("newClientOrderId=cbuy-same-signal", second_payload)
+        self.assertIn("timestamp=1700000000000", first_payload)
+        self.assertIn("timestamp=1700000004500", second_payload)
+        self.assertEqual(api.time_offset_ms, 500)
+
+    def test_signed_order_timeout_is_never_retried_automatically(self):
+        api = BinanceUS("test-api-key", "test-secret")
+        api.last_sync_monotonic = time.monotonic()
+        api.session.request = Mock(side_effect=requests.Timeout("response timed out"))
+
+        with self.assertRaises(requests.Timeout):
+            api._request(
+                "POST", "/api/v3/order",
+                {"symbol": "BTCUSD", "newClientOrderId": "cbuy-persisted-id"},
+                signed=True,
+            )
+
+        api.session.request.assert_called_once()
+
+    def test_unknown_execution_responses_are_not_treated_as_definitive_rejections(self):
+        for status_code, payload in (
+            (502, {"message": "Bad gateway"}),
+            (504, {"code": -1007, "msg": "Execution status unknown"}),
+            (400, {"code": -1006, "msg": "Execution status unknown"}),
+        ):
+            with self.subTest(status_code=status_code, payload=payload):
+                api = BinanceUS("test-api-key", "test-secret")
+                api.last_sync_monotonic = time.monotonic()
+                response = Mock()
+                response.ok = False
+                response.status_code = status_code
+                response.json.return_value = payload
+                api.session.request = Mock(return_value=response)
+
+                with self.assertRaises(BinanceExecutionUnknown):
+                    api._request(
+                        "POST", "/api/v3/order",
+                        {"symbol": "BTCUSD", "newClientOrderId": "cbuy-persisted-id"},
+                        signed=True,
+                    )
+
+                api.session.request.assert_called_once()
+
+    def test_clock_is_refreshed_after_fifteen_minutes_before_signed_request(self):
+        api = BinanceUS("test-api-key", "test-secret")
+        stale_sync = time.monotonic() - TIME_SYNC_INTERVAL_SECONDS - 1
+        api.last_sync_monotonic = stale_sync
+        api.last_sync_attempt_monotonic = stale_sync
+
+        response = Mock()
+        response.ok = True
+        response.status_code = 200
+        response.json.return_value = {"account": "ok"}
+        api.session.request = Mock(return_value=response)
+
+        with patch.object(api, "sync_time") as sync_time:
+            self.assertEqual(api._request("GET", "/api/v3/account", signed=True), {"account": "ok"})
+
+        sync_time.assert_called_once()
+        api.session.request.assert_called_once()
+
+    def test_signed_request_is_blocked_after_recent_failed_clock_sync(self):
+        api = BinanceUS("test-api-key", "test-secret")
+        now = time.monotonic()
+        api.last_sync_monotonic = now - TIME_SYNC_INTERVAL_SECONDS - 120
+        api.last_sync_attempt_monotonic = now - 1
+        api.session.request = Mock()
+
+        with self.assertRaisesRegex(RuntimeError, "sincronização do relógio"):
+            api._request("POST", "/api/v3/order", {"symbol": "BTCUSD"}, signed=True)
+
+        api.session.request.assert_not_called()
 
     def test_exchange_info_reads_current_permission_sets_and_market_buy_flags(self):
         api = BinanceUS("key", "secret")
