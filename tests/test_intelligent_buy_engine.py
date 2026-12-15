@@ -94,5 +94,43 @@ class IntelligentBuyEngineTests(unittest.TestCase):
         self.assertFalse(result["execution_allowed"])
 
 
+    def _sequential_setup(self, retest_holds=True):
+        rows = [
+            candle(10.0, 10.5, 9.8, 10.2, volume=100),
+            candle(10.2, 11.0, 10.0, 10.8, volume=100),
+            candle(10.8, 11.5, 10.5, 11.2, volume=100),
+            candle(11.2, 12.0, 10.8, 11.8, volume=100),
+            candle(11.8, 11.7, 10.9, 11.3, volume=100),
+            candle(11.3, 11.6, 10.9, 11.2, volume=100),
+            candle(11.2, 12.8, 11.1, 12.5, volume=300),  # breakout
+            candle(12.5, 12.6, 11.95, 12.2 if retest_holds else 11.8, volume=100),  # later retest
+            candle(12.2, 12.45, 12.05, 12.3, volume=100),
+            candle(12.3, 12.5, 12.1, 12.35, volume=100),
+            candle(12.35, 12.55, 12.15, 12.4, volume=100),
+            candle(12.4, 12.95, 12.25, 12.8, volume=300),  # confirmation
+        ]
+        return rows
+
+    def test_breakout_retest_must_be_sequential(self):
+        result = evaluate_buy_intelligence(self._sequential_setup())
+        self.assertEqual(result["action"], "BUY")
+        self.assertIn("breakout_confirmed_before_retest", result["evidence"])
+        self.assertIn("retest_held_level", result["evidence"])
+        self.assertIn("post_retest_confirmation", result["evidence"])
+
+    def test_same_candle_breakout_and_retest_is_not_valid(self):
+        rows = self._sequential_setup()
+        rows[-2] = candle(12.3, 12.5, 12.1, 12.35, volume=100)
+        rows[-1] = candle(11.8, 12.95, 11.7, 12.8, volume=300)
+        result = evaluate_buy_intelligence(rows)
+        self.assertEqual(result["action"], "HOLD")
+        self.assertNotIn("breakout_retest_hold", result["evidence"])
+
+    def test_failed_retest_close_below_level_is_not_buy(self):
+        result = evaluate_buy_intelligence(self._sequential_setup(retest_holds=False))
+        self.assertEqual(result["action"], "HOLD")
+        self.assertNotIn("retest_held_level", result["evidence"])
+
+
 if __name__ == "__main__":
     unittest.main()
