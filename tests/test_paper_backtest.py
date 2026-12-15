@@ -37,6 +37,32 @@ class PaperBacktestDataTests(unittest.TestCase):
         self.assertEqual(len(result["equity_curve"]), len(rows))
         self.assertGreaterEqual(result["max_drawdown_pct"], 49.0)
         self.assertEqual(result["equity_curve"][451]["equity_usd"], 100.0)
+    def test_warmup_period_builds_context_without_allowing_early_decisions(self):
+        rows = [row(i * 60_000) for i in range(520)]
+        decision_timestamps = []
+
+        def record_step(**kwargs):
+            decision_timestamps.append(kwargs["execution_timestamp"])
+            return {"status": "NO_TRADE"}
+
+        start = 450 * 60_000
+        with patch("paper_backtest.run_paper_step", side_effect=record_step):
+            result = run_historical_paper_backtest(
+                rows, trade_start_timestamp=start,
+            )
+        self.assertEqual(result["status"], "COMPLETED")
+        self.assertTrue(decision_timestamps)
+        self.assertGreaterEqual(min(decision_timestamps), start)
+
+    def test_invalid_trade_start_timestamp_is_rejected(self):
+        rows = [row(i * 60_000) for i in range(10)]
+        for value in (True, -1, 1.5, "60000", rows[-1]["timestamp"] + 120_000):
+            result = run_historical_paper_backtest(
+                rows, trade_start_timestamp=value,
+            )
+            self.assertEqual(result["status"], "REJECTED")
+            self.assertEqual(result["reason"], "invalid_trade_start_timestamp")
+
     def test_incremental_aggregation_matches_batch_aggregation(self):
         rows = [row(i * 60_000, 100 + i) for i in range(45)]
         incremental = _IncrementalAggregator(5)
