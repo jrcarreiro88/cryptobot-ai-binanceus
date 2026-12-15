@@ -1,0 +1,110 @@
+"""Research-only orchestration of the four BTC Spot engines into PAPER.
+
+Signals are calculated from the latest CLOSED 5m/15m candles. The caller must
+supply the subsequent 1m candle OPEN as execution_price to avoid same-candle
+look-ahead. This module has no exchange, network, credentials, or live-order code.
+"""
+from __future__ import annotations
+
+from math import isfinite
+from typing import Any
+
+from decision_coordinator import coordinate_decision
+from intelligent_buy_engine import evaluate_buy_intelligence
+from intelligent_sell_engine import evaluate_sell_intelligence
+from market_regime_intelligence import classify_market_regime
+from paper_engine import PaperEngine
+
+
+def _valid_execution_price(value: Any) -> bool:
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and isfinite(value)
+        and value > 0
+    )
+
+
+def run_paper_step(
+    *,
+    paper: PaperEngine,
+    candles_5m: list[dict[str, Any]],
+    candles_15m: list[dict[str, Any]],
+    next_1m_open: float,
+    execution_timestamp: int,
+    buy_quote_usd: float,
+    fee_rate_per_side: float | None = None,
+    slippage_rate_per_side: float | None = None,
+) -> dict[str, Any]:
+    """Evaluate closed higher-timeframe bars and simulate at the next 1m open."""
+    if not isinstance(paper, PaperEngine):
+        return {"status": "REJECTED", "reason": "invalid_paper_engine", "mode": "PAPER"}
+    if not _valid_execution_price(next_1m_open):
+        return {"status": "REJECTED", "reason": "invalid_next_1m_open", "mode": "PAPER"}
+    if (isinstance(execution_timestamp, bool) or not isinstance(execution_timestamp, int)
+            or execution_timestamp < 0):
+        return {"status": "REJECTED", "reason": "invalid_execution_timestamp", "mode": "PAPER"}
+    if (isinstance(buy_quote_usd, bool) or not isinstance(buy_quote_usd, (int, float))
+            or not isfinite(buy_quote_usd) or buy_quote_usd <= 0):
+        return {"status": "REJECTED", "reason": "invalid_buy_budget", "mode": "PAPER"}
+
+    fee_rate_per_side = paper.fee_rate if fee_rate_per_side is None else fee_rate_per_side
+    slippage_rate_per_side = paper.slippage_rate if slippage_rate_per_side is None else slippage_rate_per_side
+    for name, value in (("fee_rate_per_side", fee_rate_per_side), ("slippage_rate_per_side", slippage_rate_per_side)):
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not isfinite(value) or value < 0 or value >= 1):
+            return {"status": "REJECTED", "reason": "invalid_" + name, "mode": "PAPER"}
+    # Explicit engine costs must match the PAPER fill model exactly.
+    if (abs(float(fee_rate_per_side) - paper.fee_rate) > 1e-12
+            or abs(float(slippage_rate_per_side) - paper.slippage_rate) > 1e-12):
+        return {"status": "REJECTED", "reason": "paper_cost_model_mismatch", "mode": "PAPER"}
+
+    regime = classify_market_regime(candles_15m)
+    buy = evaluate_buy_intelligence(
+        candles_5m,
+        fee_rate_per_side=fee_rate_per_side,
+        slippage_rate_per_side=slippage_rate_per_side,
+    )
+    sell = evaluate_sell_intelligence(
+        candles_5m,
+        free_btc=paper.btc_balance,
+        fee_rate_per_side=fee_rate_per_side,
+        slippage_rate_per_side=slippage_rate_per_side,
+    )
+    has_position = paper.btc_balance > 0
+    decision = coordinate_decision(
+        buy, sell, regime,
+        has_position=has_position,
+        free_btc=paper.btc_balance,
+    )
+
+    if decision["action"] == "BUY":
+        trade = paper.process_decision(
+            action="BUY", price=float(next_1m_open),
+            timestamp=execution_timestamp,
+            quote_amount=min(float(buy_quote_usd), paper.usd_balance),
+        ) if paper.usd_balance > 0 else {
+            "status": "NO_TRADE", "reason": "no_paper_usd", "mode": "PAPER"
+        }
+    elif decision["action"] == "SELL":
+        quantity = min(float(decision["sellable_btc"]), paper.btc_balance)
+        trade = paper.process_decision(
+            action="SELL", price=float(next_1m_open),
+            timestamp=execution_timestamp, sell_btc=quantity,
+        )
+    else:
+        trade = paper.process_decision(
+            action="HOLD", price=float(next_1m_open),
+            timestamp=execution_timestamp,
+        )
+
+    return {
+        "status": trade.get("status", "REJECTED"),
+        "mode": "PAPER",
+        "decision": decision,
+        "regime": regime,
+        "buy": buy,
+        "sell": sell,
+        "trade": trade,
+        "portfolio": paper.snapshot(float(next_1m_open)),
+    }

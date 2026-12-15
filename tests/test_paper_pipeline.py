@@ -1,0 +1,148 @@
+import unittest
+from unittest.mock import patch
+
+from paper_engine import PaperEngine
+from paper_pipeline import run_paper_step
+
+
+def candles(count, start=100.0, step=0.0):
+    rows = []
+    for i in range(count):
+        close = start + i * step
+        rows.append({
+            "timestamp": i + 1,
+            "open": close - 0.1,
+            "high": close + 0.5,
+            "low": close - 0.5,
+            "close": close,
+            "volume": 100.0,
+        })
+    return rows
+
+
+class PaperPipelineTests(unittest.TestCase):
+    def setUp(self):
+        self.paper = PaperEngine(
+            initial_usd=100.0, fee_rate=0.001, slippage_rate=0.002
+        )
+
+    def test_range_regime_stays_hold_and_does_not_trade(self):
+        result = run_paper_step(
+            paper=self.paper,
+            candles_5m=candles(30),
+            candles_15m=candles(40),
+            next_1m_open=100.0,
+            execution_timestamp=1000,
+            buy_quote_usd=20.0,
+        )
+        self.assertEqual(result["mode"], "PAPER")
+        self.assertEqual(result["decision"]["action"], "HOLD")
+        self.assertEqual(result["trade"]["status"], "NO_TRADE")
+        self.assertEqual(self.paper.usd_balance, 100.0)
+        self.assertEqual(self.paper.btc_balance, 0.0)
+
+    def test_explicit_cost_mismatch_fails_closed_without_trade(self):
+        result = run_paper_step(
+            paper=self.paper,
+            candles_5m=candles(30),
+            candles_15m=candles(40),
+            next_1m_open=100.0,
+            execution_timestamp=1000,
+            buy_quote_usd=20.0,
+            fee_rate_per_side=0.002,
+            slippage_rate_per_side=0.002,
+        )
+        self.assertEqual(result["status"], "REJECTED")
+        self.assertEqual(result["reason"], "paper_cost_model_mismatch")
+        self.assertEqual(self.paper.ledger, [])
+    def test_invalid_next_open_fails_closed_before_engine_processing(self):
+        result = run_paper_step(
+            paper=self.paper,
+            candles_5m=candles(30),
+            candles_15m=candles(40),
+            next_1m_open=float("nan"),
+            execution_timestamp=1000,
+            buy_quote_usd=20.0,
+        )
+        self.assertEqual(result["status"], "REJECTED")
+        self.assertEqual(self.paper.usd_balance, 100.0)
+        self.assertEqual(self.paper.ledger, [])
+
+    def test_invalid_budget_fails_closed(self):
+        result = run_paper_step(
+            paper=self.paper,
+            candles_5m=candles(30),
+            candles_15m=candles(40),
+            next_1m_open=100.0,
+            execution_timestamp=1000,
+            buy_quote_usd=True,
+        )
+        self.assertEqual(result["reason"], "invalid_buy_budget")
+        self.assertEqual(self.paper.ledger, [])
+
+    def test_buy_signal_uses_next_1m_open_not_signal_close(self):
+        buy = {
+            "action": "BUY", "execution_allowed": False, "probability": None,
+            "evidence": ["test_buy"],
+        }
+        sell = {
+            "action": "HOLD", "execution_allowed": False,
+            "short_allowed": False, "sellable_btc": 0.0, "evidence": [],
+        }
+        regime = {
+            "regime": "TREND_UP", "execution_allowed": False,
+            "allow_buy_research": True, "allow_sell_research": False,
+            "evidence": ["test_uptrend"],
+        }
+        with patch("paper_pipeline.evaluate_buy_intelligence", return_value=buy), \
+             patch("paper_pipeline.evaluate_sell_intelligence", return_value=sell), \
+             patch("paper_pipeline.classify_market_regime", return_value=regime):
+            result = run_paper_step(
+                paper=self.paper,
+                candles_5m=candles(30),
+                candles_15m=candles(40),
+                next_1m_open=123.45,
+                execution_timestamp=1000,
+                buy_quote_usd=20.0,
+            )
+        self.assertEqual(result["decision"]["action"], "BUY")
+        self.assertEqual(result["trade"]["status"], "FILLED")
+        self.assertEqual(result["trade"]["reference_price"], 123.45)
+        self.assertEqual(result["trade"]["fill_price"], 123.45 * 1.002)
+        self.assertAlmostEqual(self.paper.usd_balance, 80.0)
+        self.assertGreater(self.paper.btc_balance, 0.0)
+
+    def test_sell_signal_is_capped_to_existing_paper_inventory(self):
+        self.paper.btc_balance = 0.01
+        sell = {
+            "action": "SELL", "execution_allowed": False,
+            "short_allowed": False, "sellable_btc": 0.5,
+            "evidence": ["test_sell"],
+        }
+        buy = {
+            "action": "HOLD", "execution_allowed": False,
+            "probability": None, "evidence": [],
+        }
+        regime = {
+            "regime": "TREND_DOWN", "execution_allowed": False,
+            "allow_buy_research": False, "allow_sell_research": True,
+            "evidence": ["test_downtrend"],
+        }
+        with patch("paper_pipeline.evaluate_buy_intelligence", return_value=buy), \
+             patch("paper_pipeline.evaluate_sell_intelligence", return_value=sell), \
+             patch("paper_pipeline.classify_market_regime", return_value=regime):
+            result = run_paper_step(
+                paper=self.paper,
+                candles_5m=candles(30),
+                candles_15m=candles(40),
+                next_1m_open=100.0,
+                execution_timestamp=1000,
+                buy_quote_usd=20.0,
+            )
+        self.assertEqual(result["decision"]["action"], "HOLD")
+        self.assertEqual(result["trade"]["status"], "NO_TRADE")
+        self.assertAlmostEqual(self.paper.btc_balance, 0.01)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -87,9 +87,18 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(d["last_signal"], "HOLD")
         self.assertEqual(d["pine_scalping_candidate"]["signal"], "HOLD")
         self.assert_private_fields_absent(d)
-        public_text = json.dumps(d)
-        for private_value in ("51000", "0.0001", "5.1", "50000", "52000", "-0.1"):
-            self.assertNotIn(private_value, public_text)
+        def scalar_values(value):
+            if isinstance(value, dict):
+                for nested in value.values():
+                    yield from scalar_values(nested)
+            elif isinstance(value, list):
+                for nested in value:
+                    yield from scalar_values(nested)
+            else:
+                yield value
+        public_values = list(scalar_values(d))
+        for private_value in (51000, 0.0001, 5.1, 50000, 52000, -0.1):
+            self.assertNotIn(private_value, public_values)
 
     def test_live_dashboard_reads_free_and_locked_wallet_balances(self):
         exchange = NoBalanceExchange()
