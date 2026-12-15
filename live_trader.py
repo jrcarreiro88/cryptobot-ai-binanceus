@@ -252,11 +252,22 @@ class BinanceUS:
         return {"last": float(self.ticker_price())}
 
     def fetch_balance(self) -> dict[str, Any]:
+        """Fetch authenticated free and locked spot balances for the dashboard."""
         account = self.account()
-        return {
-            "USD": {"free": float(self.free_balance(account, "USD"))},
-            "BTC": {"free": float(self.free_balance(account, "BTC"))},
-        }
+        balances = {}
+        for asset in ("USD", "BTC"):
+            row = next(
+                (item for item in account.get("balances", []) if item.get("asset") == asset),
+                {},
+            )
+            free = Decimal(str(row.get("free", "0") or "0"))
+            locked = Decimal(str(row.get("locked", "0") or "0"))
+            balances[asset] = {
+                "free": float(free),
+                "locked": float(locked),
+                "total": float(free + locked),
+            }
+        return balances
 
 
 def floor_to_step(value: Decimal, step: Decimal) -> Decimal:
