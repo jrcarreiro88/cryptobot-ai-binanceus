@@ -92,14 +92,19 @@ def coordinate_decision(
         if not high_volatility_exit and (regime != "TREND_DOWN" or sell_permission is not True):
             return {**result, "reason": "regime_does_not_confirm_sell", "regime": regime}
         raw_sell_quantity = sell_result.get("sellable_btc", 0.0)
-        if isinstance(raw_sell_quantity, bool):
+        raw_engine_inventory = sell_result.get("free_btc")
+        if isinstance(raw_sell_quantity, bool) or isinstance(raw_engine_inventory, bool):
             return {**result, "reason": "sell_engine_inventory_or_safety_check_failed", "regime": regime}
         try:
             requested_sell_btc = float(raw_sell_quantity)
+            engine_inventory = float(raw_engine_inventory)
         except (TypeError, ValueError):
             return {**result, "reason": "sell_engine_inventory_or_safety_check_failed", "regime": regime}
+        sell_evidence = sell_result.get("evidence", [])
         if (not sell_ok or not isfinite(requested_sell_btc)
-                or requested_sell_btc <= 0 or requested_sell_btc > inventory):
+                or not isfinite(engine_inventory) or engine_inventory <= 0
+                or requested_sell_btc <= 0 or requested_sell_btc > inventory
+                or requested_sell_btc > engine_inventory or not sell_evidence):
             return {**result, "reason": "sell_engine_inventory_or_safety_check_failed", "regime": regime}
         return {
             **result,
