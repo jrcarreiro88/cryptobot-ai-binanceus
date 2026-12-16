@@ -7,6 +7,12 @@ on:
   pull_request:
     # Validate stacked PRs too, including PRs targeting another PR branch.
     branches: ["**"]
+# Keep only the newest validation for this PR branch; superseded queued
+# runs should not consume runner capacity.
+concurrency:
+  group: python-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
