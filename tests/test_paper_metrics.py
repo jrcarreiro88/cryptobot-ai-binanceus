@@ -55,6 +55,13 @@ class PaperMetricsTests(unittest.TestCase):
         self.assertEqual(result["closed_entry_lot_count"], 0)
         self.assertAlmostEqual(result["open_btc_lots"], 1.0)
 
+    def test_malformed_ledger_container_fails_closed(self):
+        for ledger in (None, {}, "not-a-ledger", 123):
+            with self.subTest(ledger=ledger):
+                result = realized_fifo_metrics(ledger)
+                self.assertEqual(result["status"], "REJECTED")
+                self.assertEqual(result["reason"], "invalid_ledger")
+
     def test_requires_cost_basis_for_preexisting_btc(self):
         result = realized_fifo_metrics([], initial_btc=0.01)
         self.assertEqual(result["status"], "UNAVAILABLE")
