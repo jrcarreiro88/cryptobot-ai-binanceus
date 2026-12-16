@@ -10,7 +10,17 @@ MINUTE_MS = 60_000
 DAY_MS = 24 * 60 * MINUTE_MS
 
 def _attach_closed_lot_metrics(result: dict[str, Any], initial_btc: float) -> None:
-    metrics = realized_fifo_metrics(result.get("ledger", []), initial_btc=initial_btc)
+    ledger = result.get("ledger")
+    if not isinstance(ledger, list):
+        result["realized_metrics_status"] = "UNAVAILABLE"
+        result["realized_metrics_reason"] = "paper_ledger_missing"
+        result["closed_entry_lot_count"] = None
+        result["closed_entry_lot_net_pnl_usd"] = None
+        result["closed_entry_lot_profit_factor"] = None
+        result["closed_entry_lot_winning_count"] = None
+        result["closed_entry_lot_losing_count"] = None
+        return
+    metrics = realized_fifo_metrics(ledger, initial_btc=initial_btc)
     result["closed_entry_lot_count"] = metrics.get("closed_entry_lot_count")
     result["closed_entry_lot_net_pnl_usd"] = metrics.get("closed_entry_lot_net_pnl_usd")
     result["closed_entry_lot_profit_factor"] = metrics.get("closed_entry_lot_profit_factor")
