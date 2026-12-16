@@ -212,6 +212,7 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(data["current_price"], 90000.0)
             self.assertEqual(exchange.balance_calls, 0)
             self.assertEqual(data["events"], [])
+            self.assertEqual(data["activity"], [])
         finally:
             server.shutdown()
             server.server_close()
