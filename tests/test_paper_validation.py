@@ -44,6 +44,13 @@ class PaperValidationTests(unittest.TestCase):
         self.assertEqual(result["realized_metrics_reason"], "initial_btc_cost_basis_required")
         self.assertIsNone(result["closed_entry_lot_count"])
 
+    def test_missing_paper_ledger_fails_closed(self):
+        result = {}
+        _attach_closed_lot_metrics(result, initial_btc=0.0)
+        self.assertEqual(result["realized_metrics_status"], "UNAVAILABLE")
+        self.assertEqual(result["realized_metrics_reason"], "paper_ledger_missing")
+        self.assertIsNone(result["closed_entry_lot_count"])
+
     def test_windows_use_calendar_duration_even_when_minutes_are_missing(self):
         rows = make_rows(100, gaps=((40, 50), (70, 80)))
         calls = []
