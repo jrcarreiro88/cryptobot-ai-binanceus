@@ -107,10 +107,10 @@ class PaperPipelineTests(unittest.TestCase):
     def test_explicit_cost_mismatch_fails_closed_without_trade(self):
         result = run_paper_step(
             paper=self.paper,
-            candles_5m=candles(30),
-            candles_15m=candles(40),
+            candles_5m=candles(30, interval_ms=FIVE_MINUTES_MS),
+            candles_15m=candles(40, interval_ms=FIFTEEN_MINUTES_MS),
             next_1m_open=100.0,
-            execution_timestamp=1000,
+            execution_timestamp=self.execution_timestamp,
             buy_quote_usd=20.0,
             fee_rate_per_side=0.002,
             slippage_rate_per_side=0.002,
@@ -121,10 +121,10 @@ class PaperPipelineTests(unittest.TestCase):
     def test_invalid_next_open_fails_closed_before_engine_processing(self):
         result = run_paper_step(
             paper=self.paper,
-            candles_5m=candles(30),
-            candles_15m=candles(40),
+            candles_5m=candles(30, interval_ms=FIVE_MINUTES_MS),
+            candles_15m=candles(40, interval_ms=FIFTEEN_MINUTES_MS),
             next_1m_open=float("nan"),
-            execution_timestamp=1000,
+            execution_timestamp=self.execution_timestamp,
             buy_quote_usd=20.0,
         )
         self.assertEqual(result["status"], "REJECTED")
@@ -134,10 +134,10 @@ class PaperPipelineTests(unittest.TestCase):
     def test_invalid_budget_fails_closed(self):
         result = run_paper_step(
             paper=self.paper,
-            candles_5m=candles(30),
-            candles_15m=candles(40),
+            candles_5m=candles(30, interval_ms=FIVE_MINUTES_MS),
+            candles_15m=candles(40, interval_ms=FIFTEEN_MINUTES_MS),
             next_1m_open=100.0,
-            execution_timestamp=1000,
+            execution_timestamp=self.execution_timestamp,
             buy_quote_usd=True,
         )
         self.assertEqual(result["reason"], "invalid_buy_budget")
@@ -162,10 +162,10 @@ class PaperPipelineTests(unittest.TestCase):
              patch("paper_pipeline.classify_market_regime", return_value=regime):
             result = run_paper_step(
                 paper=self.paper,
-                candles_5m=candles(30),
-                candles_15m=candles(40),
+                candles_5m=candles(30, interval_ms=FIVE_MINUTES_MS),
+                candles_15m=candles(40, interval_ms=FIFTEEN_MINUTES_MS),
                 next_1m_open=123.45,
-                execution_timestamp=1000,
+                execution_timestamp=self.execution_timestamp,
                 buy_quote_usd=20.0,
             )
         self.assertEqual(result["decision"]["action"], "BUY")
@@ -205,10 +205,10 @@ class PaperPipelineTests(unittest.TestCase):
              patch("paper_pipeline.classify_market_regime", return_value=regime):
             result = run_paper_step(
                 paper=self.paper,
-                candles_5m=candles(30),
-                candles_15m=candles(40),
+                candles_5m=candles(30, interval_ms=FIVE_MINUTES_MS),
+                candles_15m=candles(40, interval_ms=FIFTEEN_MINUTES_MS),
                 next_1m_open=100.0,
-                execution_timestamp=1000,
+                execution_timestamp=self.execution_timestamp,
                 buy_quote_usd=20.0,
             )
         event = result["decision_event"]
@@ -245,10 +245,10 @@ class PaperPipelineTests(unittest.TestCase):
              patch("paper_pipeline.classify_market_regime", return_value=regime):
             result = run_paper_step(
                 paper=self.paper,
-                candles_5m=candles(30),
-                candles_15m=candles(40),
+                candles_5m=candles(30, interval_ms=FIVE_MINUTES_MS),
+                candles_15m=candles(40, interval_ms=FIFTEEN_MINUTES_MS),
                 next_1m_open=100.0,
-                execution_timestamp=1000,
+                execution_timestamp=self.execution_timestamp,
                 buy_quote_usd=20.0,
             )
         self.assertEqual(result["decision"]["action"], "HOLD")
@@ -257,10 +257,10 @@ class PaperPipelineTests(unittest.TestCase):
 
     def test_non_list_or_non_mapping_candles_are_rejected_without_mutation(self):
         invalid_inputs = (
-            (None, candles(40)),
-            (candles(30), None),
-            ([None] + candles(29), candles(40)),
-            (candles(30), candles(39, interval_ms=FIFTEEN_MINUTES_MS) + [None]),
+            (None, candles(40, interval_ms=FIFTEEN_MINUTES_MS)),
+            (candles(30, interval_ms=FIVE_MINUTES_MS), None),
+            ([None] + candles(29, interval_ms=FIVE_MINUTES_MS), candles(40, interval_ms=FIFTEEN_MINUTES_MS)),
+            (candles(30, interval_ms=FIVE_MINUTES_MS), candles(39, interval_ms=FIFTEEN_MINUTES_MS) + [None]),
         )
         for five_minute, fifteen_minute in invalid_inputs:
             with self.subTest(five_minute_type=type(five_minute).__name__,
@@ -270,7 +270,7 @@ class PaperPipelineTests(unittest.TestCase):
                     candles_5m=five_minute,
                     candles_15m=fifteen_minute,
                     next_1m_open=100.0,
-                    execution_timestamp=1000,
+                    execution_timestamp=self.execution_timestamp,
                     buy_quote_usd=20.0,
                 )
                 self.assertEqual(result["status"], "REJECTED")
