@@ -107,7 +107,21 @@ def run_paper_step(
         ]
 
     event = {
+        "decision_schema_version": 1,
+        "strategy_components": [
+            "market_regime_intelligence",
+            "intelligent_buy_engine",
+            "intelligent_sell_engine",
+            "decision_coordinator",
+        ],
         "timestamp": execution_timestamp,
+        "fee_rate_per_side": float(fee_rate_per_side),
+        "slippage_rate_per_side": float(slippage_rate_per_side),
+        "buy_quote_budget_usd": float(buy_quote_usd),
+        "usd_balance_before": float(paper.usd_balance) - (
+            float(trade.get("quote_spent_usd", 0.0)) if trade.get("action") == "BUY" else 0.0
+        ) + (float(trade.get("net_usd", 0.0)) if trade.get("action") == "SELL" else 0.0),
+        "usd_balance_after": float(paper.usd_balance),
         "closed_5m_context": closed_context(candles_5m),
         "closed_15m_context": closed_context(candles_15m),
         "signal_5m_timestamp": candles_5m[-1].get("timestamp") if candles_5m else None,
