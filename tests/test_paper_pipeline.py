@@ -5,12 +5,17 @@ from paper_engine import PaperEngine
 from paper_pipeline import run_paper_step
 
 
-def candles(count, start=100.0, step=0.0):
+BASE_TIMESTAMP = 1_700_000_000_000
+FIVE_MINUTES_MS = 5 * 60_000
+FIFTEEN_MINUTES_MS = 15 * 60_000
+
+
+def candles(count, start=100.0, step=0.0, interval_ms=60_000):
     rows = []
     for i in range(count):
         close = start + i * step
         rows.append({
-            "timestamp": i + 1,
+            "timestamp": BASE_TIMESTAMP + i * interval_ms,
             "open": close - 0.1,
             "high": close + 0.5,
             "low": close - 0.5,
@@ -25,14 +30,15 @@ class PaperPipelineTests(unittest.TestCase):
         self.paper = PaperEngine(
             initial_usd=100.0, fee_rate=0.001, slippage_rate=0.002
         )
+        self.execution_timestamp = BASE_TIMESTAMP + 40 * FIFTEEN_MINUTES_MS
 
     def test_range_regime_stays_hold_and_does_not_trade(self):
         result = run_paper_step(
             paper=self.paper,
-            candles_5m=candles(30),
-            candles_15m=candles(40),
+            candles_5m=candles(30, interval_ms=FIVE_MINUTES_MS),
+            candles_15m=candles(40, interval_ms=FIFTEEN_MINUTES_MS),
             next_1m_open=100.0,
-            execution_timestamp=1000,
+            execution_timestamp=self.execution_timestamp,
             buy_quote_usd=20.0,
         )
         self.assertEqual(result["mode"], "PAPER")
@@ -63,6 +69,36 @@ class PaperPipelineTests(unittest.TestCase):
                 self.assertEqual(result["reason"], "execution_not_after_closed_15m_data")
                 self.assertEqual(self.paper.ledger, [])
                 self.assertEqual(self.paper.decision_history, [])
+
+    def test_execution_during_latest_5m_candle_is_rejected(self):
+        execution_timestamp = BASE_TIMESTAMP + 30 * FIVE_MINUTES_MS - 1
+        result = run_paper_step(
+            paper=self.paper,
+            candles_5m=candles(30, interval_ms=FIVE_MINUTES_MS),
+            candles_15m=candles(40, interval_ms=FIFTEEN_MINUTES_MS),
+            next_1m_open=100.0,
+            execution_timestamp=execution_timestamp,
+            buy_quote_usd=20.0,
+        )
+        self.assertEqual(result["status"], "REJECTED")
+        self.assertEqual(result["reason"], "execution_before_5m_close")
+        self.assertEqual(self.paper.ledger, [])
+        self.assertEqual(self.paper.decision_history, [])
+
+    def test_execution_during_latest_15m_candle_is_rejected(self):
+        execution_timestamp = BASE_TIMESTAMP + 40 * FIFTEEN_MINUTES_MS - 1
+        result = run_paper_step(
+            paper=self.paper,
+            candles_5m=candles(30, interval_ms=FIVE_MINUTES_MS),
+            candles_15m=candles(40, interval_ms=FIFTEEN_MINUTES_MS),
+            next_1m_open=100.0,
+            execution_timestamp=execution_timestamp,
+            buy_quote_usd=20.0,
+        )
+        self.assertEqual(result["status"], "REJECTED")
+        self.assertEqual(result["reason"], "execution_before_15m_close")
+        self.assertEqual(self.paper.ledger, [])
+        self.assertEqual(self.paper.decision_history, [])
 
     def test_explicit_cost_mismatch_fails_closed_without_trade(self):
         result = run_paper_step(
@@ -136,7 +172,7 @@ class PaperPipelineTests(unittest.TestCase):
         self.assertEqual(result["decision_event"]["trade_status"], "FILLED")
         self.assertEqual(len(result["decision_event"]["closed_5m_context"]), 3)
         self.assertEqual(len(result["decision_event"]["closed_15m_context"]), 3)
-        self.assertEqual(result["decision_event"]["closed_5m_context"][-1]["timestamp"], 30)
+        self.assertEqual(result["decision_event"]["closed_5m_context"][-1]["timestamp"], BASE_TIMESTAMP + 29 * FIVE_MINUTES_MS)
         self.assertAlmostEqual(result["decision_event"]["position_btc_before"], 0.0)
         self.assertAlmostEqual(result["decision_event"]["position_btc_after"], self.paper.btc_balance)
         self.assertEqual(len(self.paper.decision_history), 1)
@@ -220,7 +256,7 @@ class PaperPipelineTests(unittest.TestCase):
             (None, candles(40)),
             (candles(30), None),
             ([None] + candles(29), candles(40)),
-            (candles(30), candles(39) + [None]),
+            (candles(30), candles(39, interval_ms=FIFTEEN_MINUTES_MS) + [None]),
         )
         for five_minute, fifteen_minute in invalid_inputs:
             with self.subTest(five_minute_type=type(five_minute).__name__,
