@@ -24,7 +24,12 @@ def _valid_1m(rows: list[dict[str, Any]]) -> bool:
             return False
         try:
             ts = row["timestamp"]
-            o, h, lo, c, v = (float(row[k]) for k in ("open", "high", "low", "close", "volume"))
+            raw_ohlcv = [row[k] for k in ("open", "high", "low", "close", "volume")]
+            # bool is an int in Python; reject it before float conversion so
+            # True/False cannot silently become synthetic market prices/volume.
+            if any(isinstance(value, bool) for value in raw_ohlcv):
+                return False
+            o, h, lo, c, v = (float(value) for value in raw_ohlcv)
         except (KeyError, TypeError, ValueError):
             return False
         if isinstance(ts, bool) or not isinstance(ts, int) or ts < 0:
