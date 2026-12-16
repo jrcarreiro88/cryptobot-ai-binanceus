@@ -98,6 +98,29 @@ def run_paper_step(
             timestamp=execution_timestamp,
         )
 
+    event = {
+        "timestamp": execution_timestamp,
+        "signal_5m_timestamp": candles_5m[-1].get("timestamp") if candles_5m else None,
+        "signal_15m_timestamp": candles_15m[-1].get("timestamp") if candles_15m else None,
+        "reference_execution_price": float(next_1m_open),
+        "market_regime": regime.get("regime"),
+        "buy_action": buy.get("action"),
+        "buy_reason": buy.get("reason"),
+        "buy_evidence": list(buy.get("evidence", [])),
+        "sell_action": sell.get("action"),
+        "sell_reason": sell.get("reason"),
+        "sell_evidence": list(sell.get("evidence", [])),
+        "decision_action": decision.get("action"),
+        "decision_reason": decision.get("reason"),
+        "decision_evidence": list(decision.get("evidence", [])),
+        "trade_status": trade.get("status"),
+        "trade_action": trade.get("action"),
+        "position_btc_before": float(paper.btc_balance) - float(trade.get("btc_delta", 0.0)),
+        "position_btc_after": float(paper.btc_balance),
+        "mode": "PAPER",
+    }
+    paper.decision_history.append(event)
+
     return {
         "status": trade.get("status", "REJECTED"),
         "mode": "PAPER",
@@ -106,5 +129,6 @@ def run_paper_step(
         "buy": buy,
         "sell": sell,
         "trade": trade,
+        "decision_event": event,
         "portfolio": paper.snapshot(float(next_1m_open)),
     }
