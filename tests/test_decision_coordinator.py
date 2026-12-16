@@ -7,8 +7,15 @@ def buy(action="BUY", execution_allowed=False, probability=None):
     return {"action": action, "execution_allowed": execution_allowed, "probability": probability, "evidence": ["buy_evidence"]}
 
 
-def sell(action="SELL", quantity=0.01, execution_allowed=False, short_allowed=False):
-    return {"action": action, "sellable_btc": quantity, "execution_allowed": execution_allowed, "short_allowed": short_allowed, "evidence": ["sell_evidence"]}
+def sell(action="SELL", quantity=0.01, execution_allowed=False, short_allowed=False, free_btc=0.01, evidence=None):
+    return {
+        "action": action,
+        "sellable_btc": quantity,
+        "free_btc": free_btc,
+        "execution_allowed": execution_allowed,
+        "short_allowed": short_allowed,
+        "evidence": ["sell_evidence"] if evidence is None else evidence,
+    }
 
 
 def regime(name="TREND_UP"):
@@ -77,6 +84,28 @@ class DecisionCoordinatorTests(unittest.TestCase):
     def test_sell_cannot_exceed_free_inventory(self):
         out = coordinate_decision(buy("HOLD"), sell(quantity=0.02), regime("TREND_DOWN"), has_position=True, free_btc=0.01)
         self.assertEqual(out["action"], "HOLD")
+
+    def test_sell_quantity_cannot_exceed_engine_reported_free_btc(self):
+        out = coordinate_decision(
+            buy("HOLD"),
+            sell(quantity=0.01, free_btc=0.005),
+            regime("HIGH_VOLATILITY"),
+            has_position=True,
+            free_btc=0.01,
+        )
+        self.assertEqual(out["action"], "HOLD")
+        self.assertEqual(out["reason"], "sell_engine_inventory_or_safety_check_failed")
+
+    def test_sell_requires_bearish_evidence(self):
+        out = coordinate_decision(
+            buy("HOLD"),
+            sell(evidence=[]),
+            regime("TREND_DOWN"),
+            has_position=True,
+            free_btc=0.01,
+        )
+        self.assertEqual(out["action"], "HOLD")
+        self.assertEqual(out["reason"], "sell_engine_inventory_or_safety_check_failed")
 
     def test_live_enabled_engine_output_is_rejected(self):
         out = coordinate_decision(buy(execution_allowed=True), sell("HOLD", 0), regime(), has_position=False, free_btc=0)
