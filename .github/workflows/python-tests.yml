@@ -30,3 +30,5 @@ jobs:
           path: |
             backtest-results-180d/
             backtest-results-365d/\n            paper-results-180d.json\n            paper-results-365d.json
+            paper-results-180d.json
+            paper-results-365d.json
