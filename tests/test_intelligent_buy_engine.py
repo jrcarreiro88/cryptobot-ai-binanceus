@@ -1,6 +1,6 @@
 import unittest
 
-from intelligent_buy_engine import evaluate_buy_intelligence
+from intelligent_buy_engine import _sequential_breakout_retest, evaluate_buy_intelligence
 
 
 def valid_candles():
@@ -19,6 +19,33 @@ def valid_candles():
 
 
 class IntelligentBuyConfigurationTests(unittest.TestCase):
+    def test_later_breakout_can_succeed_after_earlier_breakout_fails(self):
+        rows = []
+        for index in range(12):
+            rows.append({
+                "timestamp": index * 300_000,
+                "open": 100.0,
+                "high": 102.0,
+                "low": 98.0,
+                "close": 100.0,
+                "volume": 10.0,
+            })
+        # Confirm resistance at 110 using two bars on each side.
+        rows[2].update({"open": 105.0, "high": 110.0, "low": 104.0, "close": 108.0})
+        # First breakout fails: the next candle closes back below resistance.
+        rows[5].update({"open": 110.0, "high": 112.0, "low": 109.0, "close": 111.0})
+        rows[6].update({"open": 110.0, "high": 111.0, "low": 108.0, "close": 109.0})
+        # A second breakout retests and holds the same resistance.
+        rows[7].update({"open": 111.0, "high": 114.0, "low": 110.5, "close": 112.0})
+        rows[8].update({"open": 110.2, "high": 112.0, "low": 109.8, "close": 110.5})
+        rows[9].update({"open": 110.5, "high": 112.0, "low": 110.2, "close": 111.0})
+        rows[10].update({"open": 111.0, "high": 113.0, "low": 110.8, "close": 112.0})
+        rows[11].update({"open": 112.0, "high": 114.0, "low": 111.0, "close": 113.0})
+
+        level, confirmed = _sequential_breakout_retest(rows)
+        self.assertTrue(confirmed)
+        self.assertEqual(level, 110.0)
+
     def test_string_and_negative_timestamps_fail_closed(self):
         rows = valid_candles()
         rows[-2]["timestamp"] = 9
