@@ -196,6 +196,25 @@ class DashboardTests(unittest.TestCase):
         self.assert_private_fields_absent(d)
         con.close()
 
+    def test_chart_snapshot_filters_non_finite_public_signal_values(self):
+        from dashboard import dashboard_chart_snapshot
+        con = sqlite3.connect(":memory:")
+        con.execute("CREATE TABLE bot_state (id INTEGER PRIMARY KEY, payload TEXT)")
+        con.execute(
+            "INSERT INTO bot_state (id, payload) VALUES (1, ?)",
+            (json.dumps({"pine_scalping_candidate": {
+                "signal": "HOLD", "rsi": float("nan"),
+                "atr": float("inf"), "volume_ratio": 1.25,
+                "private_key": "must_not_be_exposed"
+            }}),),
+        )
+        data = dashboard_chart_snapshot(NoBalanceExchange(), con, False)
+        self.assertEqual(data["strategy_signal"], {
+            "signal": "HOLD", "volume_ratio": 1.25
+        })
+        self.assertNotIn("private_key", data["strategy_signal"])
+        con.close()
+
     def test_chart_api_returns_ohlcv_and_does_not_query_private_balances(self):
         from dashboard import make_handler
         from http.server import ThreadingHTTPServer
