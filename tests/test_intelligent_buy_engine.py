@@ -81,6 +81,14 @@ class IntelligentBuyConfigurationTests(unittest.TestCase):
         result = evaluate_buy_intelligence(rows)
         self.assertEqual(result["action"], "HOLD")
 
+    def test_boolean_ohlcv_values_fail_closed(self):
+        for field in ("open", "high", "low", "close", "volume"):
+            rows = valid_candles()
+            rows[-1][field] = True
+            result = evaluate_buy_intelligence(rows)
+            self.assertEqual(result["action"], "HOLD")
+            self.assertEqual(result["reason"], "insufficient_or_invalid_closed_candles")
+
     def test_missing_timestamp_fails_closed(self):
         rows = valid_candles()
         del rows[-1]["timestamp"]
