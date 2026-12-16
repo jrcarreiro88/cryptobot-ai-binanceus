@@ -49,7 +49,9 @@ def coordinate_decision(
     regime = regime_result.get("regime")
     if regime not in {"TREND_UP", "TREND_DOWN", "RANGE", "HIGH_VOLATILITY", "UNKNOWN"}:
         return {**result, "reason": "unknown_market_regime"}
-    if regime in {"RANGE", "HIGH_VOLATILITY", "UNKNOWN"}:
+    # RANGE/UNKNOWN block new decisions. HIGH_VOLATILITY blocks BUY, but
+    # must not automatically veto a confirmed, inventory-backed risk-reducing SELL.
+    if regime in {"RANGE", "UNKNOWN"}:
         return {**result, "reason": "market_regime_blocks_new_risk", "regime": regime}
 
     buy_permission = regime_result.get("allow_buy_research")
@@ -84,7 +86,10 @@ def coordinate_decision(
     if sell_signal:
         if not has_position or inventory <= 0:
             return {**result, "reason": "no_sellable_spot_inventory", "regime": regime}
-        if regime != "TREND_DOWN" or sell_permission is not True:
+        # In high volatility, allow only a validated SELL against existing
+        # free spot inventory; never permit a new BUY from that regime.
+        high_volatility_exit = regime == "HIGH_VOLATILITY"
+        if not high_volatility_exit and (regime != "TREND_DOWN" or sell_permission is not True):
             return {**result, "reason": "regime_does_not_confirm_sell", "regime": regime}
         raw_sell_quantity = sell_result.get("sellable_btc", 0.0)
         if isinstance(raw_sell_quantity, bool):
@@ -99,7 +104,11 @@ def coordinate_decision(
         return {
             **result,
             "action": "SELL",
-            "reason": "sell_setup_and_downtrend_research_confirmed",
+            "reason": (
+                "high_volatility_risk_reduction_sell"
+                if high_volatility_exit
+                else "sell_setup_and_downtrend_research_confirmed"
+            ),
             "evidence": list(sell_result.get("evidence", [])) + list(regime_result.get("evidence", [])),
             "regime": regime,
             "sellable_btc": requested_sell_btc,
