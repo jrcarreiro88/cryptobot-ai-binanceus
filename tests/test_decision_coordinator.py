@@ -59,7 +59,7 @@ class DecisionCoordinatorTests(unittest.TestCase):
             free_btc=0,
         )
         self.assertEqual(out["action"], "HOLD")
-        self.assertEqual(out["reason"], "no_engine_signal")
+        self.assertEqual(out["reason"], "regime_does_not_confirm_buy")
 
     def test_conflicting_engines_hold(self):
         out = coordinate_decision(buy(), sell(), regime("TREND_UP"), has_position=False, free_btc=0)
