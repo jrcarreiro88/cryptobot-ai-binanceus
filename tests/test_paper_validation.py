@@ -38,10 +38,10 @@ class PaperValidationTests(unittest.TestCase):
 
         self.assertEqual(result["status"], "COMPLETED")
         self.assertEqual(result["walk_forward_window_count"], 2)
-        first, second, holdout = result["walk_forward_windows"]
+        first, second = result["walk_forward_windows"]
         self.assertEqual(first["oos_end_timestamp"] - first["oos_start_timestamp"], 30 * DAY - MINUTE)
         self.assertEqual(second["oos_end_timestamp"] - second["oos_start_timestamp"], 30 * DAY - MINUTE)
-        self.assertEqual(holdout[1]["trade_start_timestamp"], result["frozen_holdout"]["start_timestamp"])
+        self.assertEqual(calls[2][1]["trade_start_timestamp"], result["frozen_holdout"]["start_timestamp"])
         self.assertEqual(len(calls), 3)
         self.assertEqual(calls[0][1]["trade_start_timestamp"], first["oos_start_timestamp"])
         self.assertEqual(calls[1][1]["trade_start_timestamp"], second["oos_start_timestamp"])
