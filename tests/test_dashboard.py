@@ -213,6 +213,9 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(exchange.balance_calls, 0)
             self.assertEqual(data["events"], [])
             self.assertEqual(data["activity"], [])
+            self.assertIsNone(data["position"])
+            self.assertNotIn("balances", data)
+            self.assertNotIn("wallet_balances", data)
         finally:
             server.shutdown()
             server.server_close()
