@@ -139,8 +139,8 @@ class PaperPipelineTests(unittest.TestCase):
             "allow_buy_research": False, "allow_sell_research": True,
             "evidence": ["15m_downtrend"],
         }
-        with patch("paper_pipeline.evaluate_buy_intelligence", return_value=buy), \\
-             patch("paper_pipeline.evaluate_sell_intelligence", return_value=sell), \\
+        with patch("paper_pipeline.evaluate_buy_intelligence", return_value=buy), \
+             patch("paper_pipeline.evaluate_sell_intelligence", return_value=sell), \
              patch("paper_pipeline.classify_market_regime", return_value=regime):
             result = run_paper_step(
                 paper=self.paper,
