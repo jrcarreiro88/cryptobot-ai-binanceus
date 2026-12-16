@@ -43,6 +43,13 @@ class IntelligentSellEngineValidationTests(unittest.TestCase):
         self.assertEqual(result["action"], "HOLD")
         self.assertEqual(result["reason"], "invalid_market_data_or_inventory")
 
+    def test_missing_timestamp_fails_closed(self):
+        rows = candles()
+        del rows[-1]["timestamp"]
+        result = evaluate_sell_intelligence(rows, free_btc=0.01)
+        self.assertEqual(result["action"], "HOLD")
+        self.assertEqual(result["reason"], "invalid_market_data_or_inventory")
+
     def test_boolean_or_non_integer_confirmation_count_is_rejected(self):
         for value in (True, 1.5, 0):
             result = evaluate_sell_intelligence(
