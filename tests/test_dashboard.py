@@ -20,8 +20,11 @@ class NoBalanceExchange:
     def fetch_ohlcv(self, symbol, timeframe="1m", limit=120):
         self.ohlcv_request = (symbol, timeframe, limit)
         return [
-            [1797000000000, 89900.0, 90100.0, 89800.0, 90000.0, 12.5],
             [1797000060000, 90000.0, 90200.0, 89950.0, 90150.0, 10.0],
+            [1797000000000, 89900.0, 90100.0, 89800.0, 90000.0, 12.5],
+            [1797000120000, 90000.0, 89900.0, 90100.0, 90200.0, 1.0],
+            [True, 1, 2, 1, 2, 3],
+            [1797000180000, 90000.0, float("nan"), 89900.0, 90100.0, 1.0],
         ]
 
     def fetch_balance(self):
@@ -208,7 +211,10 @@ class DashboardTests(unittest.TestCase):
                 data = json.loads(response.read().decode("utf-8"))
             self.assertEqual(exchange.ohlcv_request, ("BTC/USD", "1m", 120))
             self.assertEqual(len(data["bars"]), 2)
-            self.assertEqual(data["bars"][0]["close"], 90000.0)
+            self.assertEqual([bar["time"] for bar in data["bars"]],
+                             [1797000000, 1797000060])
+            self.assertEqual([bar["close"] for bar in data["bars"]],
+                             [90000.0, 90150.0])
             self.assertEqual(data["current_price"], 90000.0)
             self.assertEqual(exchange.balance_calls, 0)
             self.assertEqual(data["events"], [])
