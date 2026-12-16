@@ -30,6 +30,8 @@ class PaperEngine:
         self.fee_rate = float(fee_rate)
         self.slippage_rate = float(slippage_rate)
         self.ledger: list[dict[str, Any]] = []
+        # One immutable research event per evaluated decision, including HOLD.
+        self.decision_history: list[dict[str, Any]] = []
         self._last_timestamp: int | None = None
 
     def process_decision(
