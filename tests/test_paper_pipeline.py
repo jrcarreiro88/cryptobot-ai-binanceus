@@ -40,6 +40,9 @@ class PaperPipelineTests(unittest.TestCase):
         self.assertEqual(result["trade"]["status"], "NO_TRADE")
         self.assertEqual(self.paper.usd_balance, 100.0)
         self.assertEqual(self.paper.btc_balance, 0.0)
+        self.assertEqual(len(self.paper.decision_history), 1)
+        self.assertEqual(self.paper.decision_history[0]["decision_action"], "HOLD")
+        self.assertEqual(self.paper.decision_history[0]["trade_status"], "NO_TRADE")
 
     def test_explicit_cost_mismatch_fails_closed_without_trade(self):
         result = run_paper_step(
@@ -109,6 +112,11 @@ class PaperPipelineTests(unittest.TestCase):
         self.assertEqual(result["trade"]["status"], "FILLED")
         self.assertEqual(result["trade"]["reference_price"], 123.45)
         self.assertEqual(result["trade"]["fill_price"], 123.45 * 1.002)
+        self.assertEqual(result["decision_event"]["decision_action"], "BUY")
+        self.assertEqual(result["decision_event"]["trade_status"], "FILLED")
+        self.assertAlmostEqual(result["decision_event"]["position_btc_before"], 0.0)
+        self.assertAlmostEqual(result["decision_event"]["position_btc_after"], self.paper.btc_balance)
+        self.assertEqual(len(self.paper.decision_history), 1)
         self.assertAlmostEqual(self.paper.usd_balance, 80.0)
         self.assertGreater(self.paper.btc_balance, 0.0)
 
