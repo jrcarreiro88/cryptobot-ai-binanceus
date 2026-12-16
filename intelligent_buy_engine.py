@@ -17,6 +17,8 @@ def _valid_candles(candles: List[Dict[str, Any]]) -> bool:
     for row in candles:
         if not isinstance(row, dict):
             return False
+        if any(isinstance(row.get(key), bool) for key in required):
+            return False
         try:
             values = [float(row[key]) for key in required]
         except (KeyError, TypeError, ValueError):
