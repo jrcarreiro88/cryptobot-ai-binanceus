@@ -51,9 +51,11 @@ def evaluate_sell_intelligence(
         "execution_allowed": False,
         "short_allowed": False,
     }
+    if isinstance(free_btc, bool) or not isinstance(free_btc, (int, float)):
+        return hold
     try:
         inventory = float(free_btc)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return hold
     if not isfinite(inventory) or inventory <= 0 or not _valid(candles):
         return hold
