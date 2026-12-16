@@ -52,8 +52,12 @@ class PaperPipelineTests(unittest.TestCase):
 
     def test_execution_must_follow_latest_closed_signal_candles(self):
         cases = (
-            (candles(30), candles(40), 40),
-            (candles(30), candles(40), 39),
+            (candles(30, interval_ms=FIVE_MINUTES_MS),
+             candles(40, interval_ms=FIFTEEN_MINUTES_MS),
+             BASE_TIMESTAMP + 40 * FIFTEEN_MINUTES_MS - 1),
+            (candles(30, interval_ms=FIVE_MINUTES_MS),
+             candles(40, interval_ms=FIFTEEN_MINUTES_MS),
+             BASE_TIMESTAMP + 39 * FIFTEEN_MINUTES_MS),
         )
         for five_minute, fifteen_minute, execution_timestamp in cases:
             with self.subTest(execution_timestamp=execution_timestamp):
@@ -75,7 +79,7 @@ class PaperPipelineTests(unittest.TestCase):
         result = run_paper_step(
             paper=self.paper,
             candles_5m=candles(30, interval_ms=FIVE_MINUTES_MS),
-            candles_15m=candles(40, interval_ms=FIFTEEN_MINUTES_MS),
+            candles_15m=candles(9, interval_ms=FIFTEEN_MINUTES_MS),
             next_1m_open=100.0,
             execution_timestamp=execution_timestamp,
             buy_quote_usd=20.0,
