@@ -19,10 +19,14 @@ jobs:
         run: python backtest_intraday.py --days 180 --fee 0.0002 --slippage-bps 5 --out backtest-results-180d
       - name: Historical backtest (365 days) with fees and slippage
         run: python backtest_intraday.py --days 365 --fee 0.0002 --slippage-bps 5 --out backtest-results-365d
+      - name: SUPER BRAIN PAPER validation (180 days)
+        run: python run_paper_validation.py --days 180 --output paper-results-180d.json
+      - name: SUPER BRAIN PAPER validation (365 days)
+        run: python run_paper_validation.py --days 365 --output paper-results-365d.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: intraday-backtest-results
           path: |
             backtest-results-180d/
-            backtest-results-365d/
+            backtest-results-365d/\n            paper-results-180d.json\n            paper-results-365d.json
