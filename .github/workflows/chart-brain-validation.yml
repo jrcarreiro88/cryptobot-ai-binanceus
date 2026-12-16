@@ -1,9 +1,9 @@
 name: BTC chart brain validation
 
+# Expensive ML/tournament research is manual-only. PR correctness and
+# historical/PAPER checks are centralized in python-tests.yml.
 on:
   workflow_dispatch:
-  pull_request:
-    branches: ["feature/trained-ml-strategy-lab"]
 
 permissions:
   contents: read
