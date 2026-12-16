@@ -20,15 +20,14 @@ def _valid(candles: List[Dict[str, Any]]) -> bool:
             return False
         if lo <= 0 or h < max(o, c, lo) or lo > min(o, c) or v < 0:
             return False
+        # Every bar must carry a strictly increasing Unix-ms timestamp.
+        # Missing timestamps can hide gaps or permit unordered candles.
         ts = row.get("timestamp")
-        if ts is not None:
-            # Exchange candle timestamps are Unix milliseconds (integer).
-            # Reject strings: lexicographic ordering can misorder numeric times.
-            if isinstance(ts, bool) or not isinstance(ts, int) or ts < 0:
-                return False
-            if previous_ts is not None and ts <= previous_ts:
-                return False
-            previous_ts = ts
+        if isinstance(ts, bool) or not isinstance(ts, int) or ts < 0:
+            return False
+        if previous_ts is not None and ts <= previous_ts:
+            return False
+        previous_ts = ts
     return True
 
 
