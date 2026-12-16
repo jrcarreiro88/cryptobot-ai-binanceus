@@ -46,7 +46,9 @@ class PaperEngine:
         def reject(reason: str) -> dict[str, Any]:
             return {"status": "REJECTED", "reason": reason, "mode": "PAPER"}
 
-        if action not in {"BUY", "SELL", "HOLD"}:
+        # Guard the membership test: lists/dicts and other unhashable values
+        # must be rejected as malformed input, not raise TypeError.
+        if not isinstance(action, str) or action not in {"BUY", "SELL", "HOLD"}:
             return reject("invalid_action")
         if isinstance(price, bool) or not isinstance(price, (int, float)) or not isfinite(price) or price <= 0:
             return reject("invalid_price")
