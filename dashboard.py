@@ -448,14 +448,32 @@ def dashboard_chart_snapshot(exchange, con=None, live_mode=False):
             if not isinstance(row, (list, tuple)) or len(row) < 6:
                 continue
             timestamp, open_, high, low, close, volume = row[:6]
-            values = [float(open_), float(high), float(low), float(close), float(volume)]
+            if isinstance(timestamp, bool) or not isinstance(timestamp, (int, float)):
+                continue
+            if not math.isfinite(float(timestamp)) or timestamp <= 0:
+                continue
+            if any(isinstance(value, bool) for value in (open_, high, low, close, volume)):
+                continue
+            try:
+                values = [float(open_), float(high), float(low), float(close), float(volume)]
+            except (TypeError, ValueError, OverflowError):
+                continue
             if not all(math.isfinite(value) for value in values):
                 continue
-            if min(values[:4]) <= 0 or values[4] < 0:
+            open_value, high_value, low_value, close_value, volume_value = values
+            if min(values[:4]) <= 0 or volume_value < 0:
                 continue
-            bars.append({"time": int(timestamp // 1000), "open": values[0],
-                         "high": values[1], "low": values[2],
-                         "close": values[3], "volume": values[4]})
+            if high_value < max(open_value, close_value) or low_value > min(open_value, close_value):
+                continue
+            if high_value < low_value:
+                continue
+            bars.append({"time": int(timestamp // 1000), "open": open_value,
+                         "high": high_value, "low": low_value,
+                         "close": close_value, "volume": volume_value})
+        # Normalize exchange responses before charting: chronological order,
+        # one candle per timestamp, with the last valid row winning duplicates.
+        bars_by_time = {bar["time"]: bar for bar in bars}
+        bars = [bars_by_time[key] for key in sorted(bars_by_time)]
         price = None
         try:
             ticker = exchange.fetch_ticker("BTC/USD")
