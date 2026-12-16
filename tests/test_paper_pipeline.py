@@ -128,6 +128,7 @@ class PaperPipelineTests(unittest.TestCase):
         sell = {
             "action": "SELL", "execution_allowed": False,
             "short_allowed": False, "sellable_btc": 0.01,
+            "free_btc": 0.01,
             "evidence": ["confirmed_lower_low"],
         }
         buy = {
@@ -167,6 +168,7 @@ class PaperPipelineTests(unittest.TestCase):
         sell = {
             "action": "SELL", "execution_allowed": False,
             "short_allowed": False, "sellable_btc": 0.5,
+            "free_btc": 0.01,
             "evidence": ["test_sell"],
         }
         buy = {
