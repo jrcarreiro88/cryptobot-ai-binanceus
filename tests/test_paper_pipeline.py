@@ -195,6 +195,29 @@ class PaperPipelineTests(unittest.TestCase):
         self.assertEqual(result["trade"]["status"], "NO_TRADE")
         self.assertAlmostEqual(self.paper.btc_balance, 0.01)
 
+    def test_non_list_or_non_mapping_candles_are_rejected_without_mutation(self):
+        invalid_inputs = (
+            (None, candles(40)),
+            (candles(30), None),
+            ([None] + candles(29), candles(40)),
+            (candles(30), candles(39) + [None]),
+        )
+        for five_minute, fifteen_minute in invalid_inputs:
+            with self.subTest(five_minute_type=type(five_minute).__name__,
+                              fifteen_minute_type=type(fifteen_minute).__name__):
+                result = run_paper_step(
+                    paper=self.paper,
+                    candles_5m=five_minute,
+                    candles_15m=fifteen_minute,
+                    next_1m_open=100.0,
+                    execution_timestamp=1000,
+                    buy_quote_usd=20.0,
+                )
+                self.assertEqual(result["status"], "REJECTED")
+                self.assertEqual(result["reason"], "invalid_candle_input")
+                self.assertEqual(self.paper.ledger, [])
+                self.assertEqual(self.paper.decision_history, [])
+
 
 if __name__ == "__main__":
     unittest.main()
