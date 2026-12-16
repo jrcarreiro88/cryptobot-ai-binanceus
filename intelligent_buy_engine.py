@@ -67,34 +67,34 @@ def _sequential_breakout_retest(candles: List[Dict[str, Any]]) -> tuple[Optional
             candidates.append((i, high))
 
     # Most recent resistance that was subsequently broken and retested.
+    # A failed breakout must not hide a later, separate breakout of the same
+    # level. Evaluate each breakout chronologically until one completes the
+    # full breakout -> retest -> confirmation sequence.
     for pivot_index, level in reversed(candidates):
-        breakout_index = None
-        for j in range(pivot_index + right + 1, len(candles) - 2):
-            if float(candles[j]["close"]) > level:
-                breakout_index = j
-                break
-        if breakout_index is None:
-            continue
+        for breakout_index in range(pivot_index + right + 1, len(candles) - 2):
+            if float(candles[breakout_index]["close"]) <= level:
+                continue
 
-        retest_index = None
-        for k in range(breakout_index + 1, len(candles) - 1):
-            retest_low = float(candles[k]["low"])
-            retest_close = float(candles[k]["close"])
-            if retest_low <= level * 1.003 and retest_close >= level:
-                retest_index = k
-                break
-            # A decisive close below the broken level invalidates this breakout.
-            if retest_close < level:
-                break
-        if retest_index is None:
-            continue
+            retest_index = None
+            for k in range(breakout_index + 1, len(candles) - 1):
+                retest_low = float(candles[k]["low"])
+                retest_close = float(candles[k]["close"])
+                if retest_low <= level * 1.003 and retest_close >= level:
+                    retest_index = k
+                    break
+                # A decisive close below the broken level invalidates only
+                # this breakout attempt; a later breakout may still be valid.
+                if retest_close < level:
+                    break
+            if retest_index is None:
+                continue
 
-        final = candles[-1]
-        final_open = float(final["open"])
-        final_close = float(final["close"])
-        retest_close = float(candles[retest_index]["close"])
-        if final_close > level and final_close > final_open and final_close > retest_close:
-            return level, True
+            final = candles[-1]
+            final_open = float(final["open"])
+            final_close = float(final["close"])
+            retest_close = float(candles[retest_index]["close"])
+            if final_close > level and final_close > final_open and final_close > retest_close:
+                return level, True
     return None, False
 
 def evaluate_buy_intelligence(
