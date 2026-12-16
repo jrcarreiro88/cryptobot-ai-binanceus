@@ -39,6 +39,12 @@ def run_paper_step(
     """Evaluate closed higher-timeframe bars and simulate at the next 1m open."""
     if not isinstance(paper, PaperEngine):
         return {"status": "REJECTED", "reason": "invalid_paper_engine", "mode": "PAPER"}
+    # Validate containers before passing them to engines or journaling. Without
+    # this guard, None/non-mapping rows can raise after partial processing.
+    if (not isinstance(candles_5m, list) or not isinstance(candles_15m, list)
+            or any(not isinstance(row, dict) for row in candles_5m)
+            or any(not isinstance(row, dict) for row in candles_15m)):
+        return {"status": "REJECTED", "reason": "invalid_candle_input", "mode": "PAPER"}
     if not _valid_execution_price(next_1m_open):
         return {"status": "REJECTED", "reason": "invalid_next_1m_open", "mode": "PAPER"}
     if (isinstance(execution_timestamp, bool) or not isinstance(execution_timestamp, int)
