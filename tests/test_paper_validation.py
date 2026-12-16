@@ -24,7 +24,7 @@ def make_rows(days, gaps=()):
 
 class PaperValidationTests(unittest.TestCase):
     def test_windows_use_calendar_duration_even_when_minutes_are_missing(self):
-        rows = make_rows(100, gaps=((40, 50),))
+        rows = make_rows(100, gaps=((40, 50), (70, 80)))
         calls = []
 
         def fake_backtest(segment, **kwargs):
@@ -41,7 +41,8 @@ class PaperValidationTests(unittest.TestCase):
         first, second = result["walk_forward_windows"]
         self.assertEqual(first["oos_end_timestamp"] - first["oos_start_timestamp"], 30 * DAY - MINUTE)
         self.assertEqual(second["oos_end_timestamp"] - second["oos_start_timestamp"], 30 * DAY - MINUTE)
-        self.assertEqual(calls[2][1]["trade_start_timestamp"], result["frozen_holdout"]["start_timestamp"])
+        self.assertEqual(calls[2][1]["trade_start_timestamp"], result["frozen_holdout"]["first_observed_timestamp"])
+        self.assertGreater(result["frozen_holdout"]["first_observed_timestamp"], result["frozen_holdout"]["start_timestamp"])
         self.assertEqual(len(calls), 3)
         self.assertEqual(calls[0][1]["trade_start_timestamp"], first["oos_start_timestamp"])
         self.assertEqual(calls[1][1]["trade_start_timestamp"], second["oos_start_timestamp"])

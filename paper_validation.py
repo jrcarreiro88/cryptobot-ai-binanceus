@@ -71,7 +71,7 @@ def run_walk_forward_paper_validation(
             buy_quote_usd=buy_quote_usd,
             fee_rate=fee_rate,
             slippage_rate=slippage_rate,
-            trade_start_timestamp=cursor_timestamp,
+            trade_start_timestamp=timestamps[start_index],
         )
         if result.get("status") != "COMPLETED":
             return {
@@ -84,6 +84,7 @@ def run_walk_forward_paper_validation(
             "window": len(windows) + 1,
             "warmup_start_timestamp": segment[0]["timestamp"],
             "oos_start_timestamp": cursor_timestamp,
+            "first_observed_oos_timestamp": timestamps[start_index],
             "oos_end_timestamp": timestamps[end_index - 1],
             "calendar_days": out_of_sample_days,
             "observed_oos_bars": end_index - start_index,
@@ -112,7 +113,7 @@ def run_walk_forward_paper_validation(
         buy_quote_usd=buy_quote_usd,
         fee_rate=fee_rate,
         slippage_rate=slippage_rate,
-        trade_start_timestamp=holdout_start_timestamp,
+        trade_start_timestamp=timestamps[holdout_start_index],
     )
     if holdout.get("status") != "COMPLETED":
         return {"status": "REJECTED", "reason": "frozen_holdout_failed", "detail": holdout}
