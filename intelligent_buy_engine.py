@@ -182,6 +182,37 @@ def evaluate_buy_intelligence(
             "swing_low": swing_low,
         }
 
+    # Do not chase a breakout after price has already moved materially
+    # away from the reclaimed level. Use recent true range (ATR) so the
+    # extension limit scales with the instrument's current volatility.
+    if sequential_retest and sequential_level is not None:
+        recent = rows[-15:]
+        true_ranges = []
+        previous_close = float(recent[0]["close"])
+        for candle in recent[1:]:
+            candle_high = float(candle["high"])
+            candle_low = float(candle["low"])
+            true_ranges.append(max(
+                candle_high - candle_low,
+                abs(candle_high - previous_close),
+                abs(candle_low - previous_close),
+            ))
+            previous_close = float(candle["close"])
+        atr = sum(true_ranges) / len(true_ranges) if true_ranges else 0.0
+        max_extension = max(1.5 * atr, sequential_level * 0.003)
+        if close - sequential_level > max_extension:
+            return {
+                **hold,
+                "reason": "entry_too_extended_from_breakout",
+                "evidence": evidence + ["breakout_entry_exceeds_atr_extension_limit"],
+                "entry": close,
+                "swing_high": swing_high,
+                "swing_low": swing_low,
+                "breakout_level": sequential_level,
+                "breakout_extension": close - sequential_level,
+                "max_allowed_extension": max_extension,
+            }
+
     entry = close
     recent_lows = [float(x["low"]) for x in rows[-6:-1]]
     stop = min(recent_lows) if recent_lows else lo
