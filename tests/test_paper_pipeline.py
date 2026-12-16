@@ -70,7 +70,7 @@ class PaperPipelineTests(unittest.TestCase):
                     buy_quote_usd=20.0,
                 )
                 self.assertEqual(result["status"], "REJECTED")
-                self.assertEqual(result["reason"], "execution_not_after_closed_15m_data")
+                self.assertEqual(result["reason"], "execution_before_15m_close")
                 self.assertEqual(self.paper.ledger, [])
                 self.assertEqual(self.paper.decision_history, [])
 
