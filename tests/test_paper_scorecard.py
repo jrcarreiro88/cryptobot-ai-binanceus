@@ -30,6 +30,15 @@ class PaperScorecardTests(unittest.TestCase):
         result = self.score(wf=[block(), block(count=19)], holdout=block())
         self.assertEqual(result["status"], "INSUFFICIENT_SAMPLE")
 
+    def test_rejection_takes_precedence_over_insufficient_sample(self):
+        result = self.score(
+            wf=[block(count=19), block(pf=0.9)],
+            holdout=block(),
+        )
+        self.assertEqual(result["status"], "REJECTED")
+        self.assertEqual(result["blocks"][0]["status"], "INSUFFICIENT_SAMPLE")
+        self.assertEqual(result["blocks"][1]["status"], "REJECTED")
+
     def test_holdout_failure_rejects_even_when_walk_forward_passes(self):
         result = self.score(wf=[block(), block()], holdout=block(pf=0.99))
         self.assertEqual(result["status"], "REJECTED")
