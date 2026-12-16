@@ -54,7 +54,9 @@ def evaluate_paper_scorecard(walk_forward_windows: list[dict[str, Any]],
     blocks.append(_score_block("FROZEN_HOLDOUT", frozen_holdout["result"],
         min_trades=min_realized_trades, min_profit_factor=min_profit_factor, max_drawdown_pct=max_drawdown_pct))
     statuses = [x["status"] for x in blocks]
-    overall = "INSUFFICIENT_SAMPLE" if "INSUFFICIENT_SAMPLE" in statuses else ("APPROVED_FOR_PAPER_FORWARD" if all(x == "PASS" for x in statuses) else "REJECTED")
+    overall = ("REJECTED" if "REJECTED" in statuses else
+               "INSUFFICIENT_SAMPLE" if "INSUFFICIENT_SAMPLE" in statuses else
+               "APPROVED_FOR_PAPER_FORWARD")
     return {"status": overall, "blocks": blocks,
         "thresholds": {"min_closed_entry_lots": min_realized_trades,
         "profit_factor_strictly_greater_than": min_profit_factor,
