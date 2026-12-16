@@ -16,6 +16,13 @@ from market_regime_intelligence import classify_market_regime
 from paper_engine import PaperEngine
 
 
+MINUTE_MS = 60_000
+TIMEFRAME_DURATION_MS = {
+    "5m": 5 * MINUTE_MS,
+    "15m": 15 * MINUTE_MS,
+}
+
+
 def _valid_execution_price(value: Any) -> bool:
     return (
         not isinstance(value, bool)
@@ -60,17 +67,27 @@ def run_paper_step(
         if (isinstance(value, bool) or not isinstance(value, (int, float))
                 or not isfinite(value) or value < 0 or value >= 1):
             return {"status": "REJECTED", "reason": "invalid_" + name, "mode": "PAPER"}
-    # Signal candles must be strictly earlier than the execution event.
-    # Otherwise a caller could accidentally execute at a timestamp already
-    # represented by the signal candle (or earlier), introducing look-ahead.
+    # Candle timestamps are Unix milliseconds at BAR OPEN, not bar close.
+    # Require the full higher-timeframe interval to have elapsed before the
+    # next 1m open can be used as the simulated execution event.
     for timeframe, rows in (("5m", candles_5m), ("15m", candles_15m)):
         if rows:
             signal_timestamp = rows[-1].get("timestamp")
             if (isinstance(signal_timestamp, bool)
                     or not isinstance(signal_timestamp, int)
-                    or signal_timestamp < 0
-                    or signal_timestamp >= execution_timestamp):
-                return {"status": "REJECTED", "reason": "execution_not_after_closed_" + timeframe + "_data", "mode": "PAPER"}
+                    or signal_timestamp < 0):
+                return {
+                    "status": "REJECTED",
+                    "reason": "invalid_" + timeframe + "_signal_timestamp",
+                    "mode": "PAPER",
+                }
+            candle_close_timestamp = signal_timestamp + TIMEFRAME_DURATION_MS[timeframe]
+            if execution_timestamp < candle_close_timestamp:
+                return {
+                    "status": "REJECTED",
+                    "reason": "execution_before_" + timeframe + "_close",
+                    "mode": "PAPER",
+                }
 
     # Explicit engine costs must match the PAPER fill model exactly.
     if (abs(float(fee_rate_per_side) - paper.fee_rate) > 1e-12
