@@ -43,6 +43,14 @@ class IntelligentSellEngineValidationTests(unittest.TestCase):
         self.assertEqual(result["action"], "HOLD")
         self.assertEqual(result["reason"], "invalid_market_data_or_inventory")
 
+    def test_boolean_ohlcv_values_fail_closed(self):
+        for field in ("open", "high", "low", "close", "volume"):
+            rows = candles()
+            rows[-1][field] = True
+            result = evaluate_sell_intelligence(rows, free_btc=0.01)
+            self.assertEqual(result["action"], "HOLD")
+            self.assertEqual(result["reason"], "invalid_market_data_or_inventory")
+
     def test_missing_timestamp_fails_closed(self):
         rows = candles()
         del rows[-1]["timestamp"]
