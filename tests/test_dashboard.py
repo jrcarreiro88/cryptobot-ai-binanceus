@@ -63,9 +63,20 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(d["pine_scalping_candidate"]["signal"], "HOLD")
         self.assertEqual(d["strategy_reason"], "Aguardando confirmação")
         self.assert_private_fields_absent(d)
-        public_text = json.dumps(d)
-        for private_value in ("50000", "0.00019", "9.5", "12.5", "0.42"):
-            self.assertNotIn(private_value, public_text)
+        def scalar_values(value):
+            if isinstance(value, dict):
+                for nested in value.values():
+                    yield from scalar_values(nested)
+            elif isinstance(value, list):
+                for nested in value:
+                    yield from scalar_values(nested)
+            else:
+                yield value
+        public_values = list(scalar_values(d))
+        # Compare typed numeric values, not substrings in timestamps (e.g.
+        # "9.5" can accidentally occur inside an ISO timestamp).
+        for private_value in (50000.0, 0.00019, 9.5, 12.5, 0.42):
+            self.assertNotIn(private_value, public_values)
         self.assertIn("Modo PAPER", " ".join(d["safety"]))
 
     def test_public_live_snapshot_does_not_expose_position_or_trades(self):
