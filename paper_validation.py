@@ -10,6 +10,7 @@ from bisect import bisect_left
 from typing import Any
 
 from paper_backtest import _valid_1m, run_historical_paper_backtest
+from paper_scorecard import evaluate_paper_scorecard
 
 MINUTE_MS = 60_000
 DAY_MS = 24 * 60 * MINUTE_MS
@@ -118,25 +119,30 @@ def run_walk_forward_paper_validation(
     if holdout.get("status") != "COMPLETED":
         return {"status": "REJECTED", "reason": "frozen_holdout_failed", "detail": holdout}
 
+    frozen_holdout = {
+        "start_timestamp": holdout_start_timestamp,
+        "first_observed_timestamp": timestamps[holdout_start_index],
+        "end_timestamp": timestamps[-1],
+        "calendar_days": holdout_days,
+        "observed_bars": len(candles_1m) - holdout_start_index,
+        "result": holdout,
+    }
+    scorecard = evaluate_paper_scorecard(windows, frozen_holdout)
     return {
         "status": "COMPLETED",
         "mode": "PAPER_WALK_FORWARD_AND_FROZEN_HOLDOUT",
         "parameter_fitting_performed": False,
         "walk_forward_window_count": len(windows),
         "walk_forward_windows": windows,
-        "frozen_holdout": {
-            "start_timestamp": holdout_start_timestamp,
-            "first_observed_timestamp": timestamps[holdout_start_index],
-            "end_timestamp": timestamps[-1],
-            "calendar_days": holdout_days,
-            "observed_bars": len(candles_1m) - holdout_start_index,
-            "result": holdout,
-        },
+        "frozen_holdout": frozen_holdout,
+        "scorecard": scorecard,
+        "live_trading_authorized": False,
         "limitations": [
             "The rule engines are fixed; this is evaluation, not model training or parameter optimization.",
             "OOS and holdout boundaries use elapsed UTC calendar time; missing minutes are not synthesized.",
             "Each out-of-sample window and the final holdout starts with a fresh PAPER portfolio.",
             "The holdout is evaluated once by this function; do not tune rules after inspecting it.",
+            "Scorecard approval only permits a separate prospective PAPER-forward phase; it never authorizes LIVE trading.",
             "Historical performance does not guarantee future results.",
         ],
     }
