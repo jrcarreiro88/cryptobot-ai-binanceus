@@ -8,6 +8,8 @@ def realized_fifo_metrics(ledger: list[dict[str, Any]], *, initial_btc: float = 
                           initial_btc_cost_basis_usd: float | None = None) -> dict[str, Any]:
     if isinstance(initial_btc, bool) or not isinstance(initial_btc, (int, float)) or not isfinite(initial_btc) or initial_btc < 0:
         return {"status": "REJECTED", "reason": "invalid_initial_btc"}
+    if not isinstance(ledger, list):
+        return {"status": "REJECTED", "reason": "invalid_ledger"}
     lots: deque[list[float]] = deque()
     if initial_btc > 0:
         if isinstance(initial_btc_cost_basis_usd, bool) or not isinstance(initial_btc_cost_basis_usd, (int, float)) or not isfinite(initial_btc_cost_basis_usd) or initial_btc_cost_basis_usd < 0:
