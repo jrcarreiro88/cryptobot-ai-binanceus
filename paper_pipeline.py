@@ -60,6 +60,18 @@ def run_paper_step(
         if (isinstance(value, bool) or not isinstance(value, (int, float))
                 or not isfinite(value) or value < 0 or value >= 1):
             return {"status": "REJECTED", "reason": "invalid_" + name, "mode": "PAPER"}
+    # Signal candles must be strictly earlier than the execution event.
+    # Otherwise a caller could accidentally execute at a timestamp already
+    # represented by the signal candle (or earlier), introducing look-ahead.
+    for timeframe, rows in (("5m", candles_5m), ("15m", candles_15m)):
+        if rows:
+            signal_timestamp = rows[-1].get("timestamp")
+            if (isinstance(signal_timestamp, bool)
+                    or not isinstance(signal_timestamp, int)
+                    or signal_timestamp < 0
+                    or signal_timestamp >= execution_timestamp):
+                return {"status": "REJECTED", "reason": "execution_not_after_closed_" + timeframe + "_data", "mode": "PAPER"}
+
     # Explicit engine costs must match the PAPER fill model exactly.
     if (abs(float(fee_rate_per_side) - paper.fee_rate) > 1e-12
             or abs(float(slippage_rate_per_side) - paper.slippage_rate) > 1e-12):
