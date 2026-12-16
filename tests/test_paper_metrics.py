@@ -15,9 +15,35 @@ class PaperMetricsTests(unittest.TestCase):
         self.assertAlmostEqual(result["realized_net_pnl_usd"], 20.0)
         self.assertAlmostEqual(result["profit_factor"], float("inf"))
         self.assertEqual(result["realized_trade_count"], 2)
+        self.assertEqual(result["closed_entry_lot_count"], 1)
+        self.assertAlmostEqual(result["closed_entry_lot_net_pnl_usd"], 20.0)
         self.assertAlmostEqual(result["open_btc_lots"], 0.0)
 
-    def test_fifo_partial_sell_keeps_remaining_cost_basis(self):
+    def test_partial_sells_aggregate_into_one_closed_entry_lot(self):
+        ledger = [
+            {"action": "BUY", "btc_delta": 1.0, "quote_spent_usd": 100.0},
+            {"action": "SELL", "btc_sold": 0.25, "net_usd": 20.0},
+            {"action": "SELL", "btc_sold": 0.75, "net_usd": 90.0},
+        ]
+        result = realized_fifo_metrics(ledger)
+        self.assertEqual(result["realized_trade_count"], 2)
+        self.assertEqual(result["closed_entry_lot_count"], 1)
+        self.assertAlmostEqual(result["closed_entry_lot_net_pnl_usd"], 10.0)
+        self.assertEqual(result["closed_entry_lot_winning_count"], 1)
+        self.assertEqual(result["closed_entry_lot_losing_count"], 0)
+
+    def test_two_buy_lots_remain_two_distinct_closed_entry_lots(self):
+        ledger = [
+            {"action": "BUY", "btc_delta": 1.0, "quote_spent_usd": 100.0},
+            {"action": "BUY", "btc_delta": 1.0, "quote_spent_usd": 100.0},
+            {"action": "SELL", "btc_sold": 2.0, "net_usd": 220.0},
+        ]
+        result = realized_fifo_metrics(ledger)
+        self.assertEqual(result["closed_entry_lot_count"], 2)
+        self.assertAlmostEqual(result["closed_entry_lot_net_pnl_usd"], 20.0)
+        self.assertEqual(result["closed_entry_lot_profit_factor"], float("inf"))
+
+    def test_partial_sell_keeps_remaining_cost_basis_and_is_not_closed(self):
         ledger = [
             {"action": "BUY", "btc_delta": 2.0, "quote_spent_usd": 200.0},
             {"action": "SELL", "btc_sold": 1.0, "net_usd": 80.0},
@@ -26,6 +52,7 @@ class PaperMetricsTests(unittest.TestCase):
         self.assertAlmostEqual(result["realized_net_pnl_usd"], -20.0)
         self.assertAlmostEqual(result["gross_loss_usd"], 20.0)
         self.assertEqual(result["profit_factor"], 0.0)
+        self.assertEqual(result["closed_entry_lot_count"], 0)
         self.assertAlmostEqual(result["open_btc_lots"], 1.0)
 
     def test_requires_cost_basis_for_preexisting_btc(self):
