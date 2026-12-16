@@ -53,6 +53,14 @@ class MarketRegimeValidationTests(unittest.TestCase):
                 self.assertFalse(result["allow_sell_research"])
                 self.assertFalse(result["execution_allowed"])
 
+    def test_missing_timestamp_fails_closed(self):
+        rows = candles()
+        del rows[-1]["timestamp"]
+        result = classify_market_regime(rows)
+        self.assertEqual(result["regime"], "UNKNOWN")
+        self.assertFalse(result["allow_buy_research"])
+        self.assertFalse(result["allow_sell_research"])
+
     def test_invalid_configuration_types_fail_closed(self):
         invalid = (
             {"volatility_window": True},
