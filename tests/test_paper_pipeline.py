@@ -44,6 +44,26 @@ class PaperPipelineTests(unittest.TestCase):
         self.assertEqual(self.paper.decision_history[0]["decision_action"], "HOLD")
         self.assertEqual(self.paper.decision_history[0]["trade_status"], "NO_TRADE")
 
+    def test_execution_must_follow_latest_closed_signal_candles(self):
+        cases = (
+            (candles(30), candles(40), 40),
+            (candles(30), candles(40), 39),
+        )
+        for five_minute, fifteen_minute, execution_timestamp in cases:
+            with self.subTest(execution_timestamp=execution_timestamp):
+                result = run_paper_step(
+                    paper=self.paper,
+                    candles_5m=five_minute,
+                    candles_15m=fifteen_minute,
+                    next_1m_open=100.0,
+                    execution_timestamp=execution_timestamp,
+                    buy_quote_usd=20.0,
+                )
+                self.assertEqual(result["status"], "REJECTED")
+                self.assertEqual(result["reason"], "execution_not_after_closed_15m_data")
+                self.assertEqual(self.paper.ledger, [])
+                self.assertEqual(self.paper.decision_history, [])
+
     def test_explicit_cost_mismatch_fails_closed_without_trade(self):
         result = run_paper_step(
             paper=self.paper,
