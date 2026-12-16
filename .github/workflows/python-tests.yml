@@ -1,7 +1,9 @@
 name: Python tests
 on:
+  # Run push validation on the protected default branch. Feature branches
+  # are validated by their pull_request event, avoiding duplicate expensive jobs.
   push:
-    branches: ["**"]
+    branches: ["main"]
   pull_request:
     # Validate stacked PRs too, including PRs targeting another PR branch.
     branches: ["**"]
