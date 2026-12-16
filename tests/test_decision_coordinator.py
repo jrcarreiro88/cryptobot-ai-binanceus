@@ -38,6 +38,29 @@ class DecisionCoordinatorTests(unittest.TestCase):
             out = coordinate_decision(buy(), sell(), regime(state), has_position=False, free_btc=0)
             self.assertEqual(out["action"], "HOLD")
 
+    def test_high_volatility_allows_confirmed_sell_only_for_existing_inventory(self):
+        out = coordinate_decision(
+            buy("HOLD"),
+            sell(quantity=0.01),
+            regime("HIGH_VOLATILITY"),
+            has_position=True,
+            free_btc=0.01,
+        )
+        self.assertEqual(out["action"], "SELL")
+        self.assertEqual(out["reason"], "high_volatility_risk_reduction_sell")
+        self.assertFalse(out["execution_allowed"])
+
+    def test_high_volatility_never_allows_buy(self):
+        out = coordinate_decision(
+            buy(),
+            sell("HOLD", 0),
+            regime("HIGH_VOLATILITY"),
+            has_position=False,
+            free_btc=0,
+        )
+        self.assertEqual(out["action"], "HOLD")
+        self.assertEqual(out["reason"], "no_engine_signal")
+
     def test_conflicting_engines_hold(self):
         out = coordinate_decision(buy(), sell(), regime("TREND_UP"), has_position=False, free_btc=0)
         self.assertEqual(out["action"], "HOLD")
