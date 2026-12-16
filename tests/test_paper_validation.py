@@ -4,16 +4,27 @@ from unittest.mock import patch
 from paper_validation import run_walk_forward_paper_validation
 
 
-def make_rows(count):
-    return [
-        {"timestamp": i * 60_000, "open": 100.0, "high": 101.0,
-         "low": 99.0, "close": 100.5, "volume": 10.0}
-        for i in range(count)
-    ]
+MINUTE = 60_000
+DAY = 24 * 60 * MINUTE
+
+
+def make_rows(days, gaps=()):
+    gap_ranges = [(start * DAY, end * DAY) for start, end in gaps]
+    rows = []
+    for minute in range(days * 24 * 60):
+        timestamp = minute * MINUTE
+        if any(start <= timestamp < end for start, end in gap_ranges):
+            continue
+        rows.append({
+            "timestamp": timestamp, "open": 100.0, "high": 101.0,
+            "low": 99.0, "close": 100.5, "volume": 10.0,
+        })
+    return rows
 
 
 class PaperValidationTests(unittest.TestCase):
-    def test_creates_sequential_oos_windows_and_separate_final_holdout(self):
+    def test_windows_use_calendar_duration_even_when_minutes_are_missing(self):
+        rows = make_rows(100, gaps=((40, 50), (70, 80)))
         calls = []
 
         def fake_backtest(segment, **kwargs):
@@ -22,38 +33,34 @@ class PaperValidationTests(unittest.TestCase):
 
         with patch("paper_validation.run_historical_paper_backtest", side_effect=fake_backtest):
             result = run_walk_forward_paper_validation(
-                make_rows(1950), warmup_bars=450,
-                out_of_sample_bars=500, holdout_bars=500,
+                rows, warmup_bars=450, out_of_sample_days=30, holdout_days=30,
             )
 
         self.assertEqual(result["status"], "COMPLETED")
         self.assertEqual(result["walk_forward_window_count"], 2)
+        first, second = result["walk_forward_windows"]
+        self.assertEqual(first["oos_end_timestamp"] - first["oos_start_timestamp"], 30 * DAY - MINUTE)
+        self.assertEqual(second["oos_end_timestamp"] - second["oos_start_timestamp"], 30 * DAY - MINUTE)
+        self.assertEqual(calls[2][1]["trade_start_timestamp"], result["frozen_holdout"]["first_observed_timestamp"])
+        self.assertGreater(result["frozen_holdout"]["first_observed_timestamp"], result["frozen_holdout"]["start_timestamp"])
         self.assertEqual(len(calls), 3)
-        self.assertEqual(calls[0][1]["trade_start_timestamp"], 450 * 60_000)
-        self.assertEqual(calls[1][1]["trade_start_timestamp"], 950 * 60_000)
-        self.assertEqual(calls[2][1]["trade_start_timestamp"], 1450 * 60_000)
-        self.assertEqual(calls[0][0][0]["timestamp"], 0)
-        self.assertEqual(result["frozen_holdout"]["start_timestamp"], 1450 * 60_000)
+        self.assertEqual(calls[0][1]["trade_start_timestamp"], first["oos_start_timestamp"])
+        self.assertEqual(calls[1][1]["trade_start_timestamp"], second["oos_start_timestamp"])
         self.assertFalse(result["parameter_fitting_performed"])
 
-    def test_rejects_insufficient_history_and_bad_window_sizes(self):
-        result = run_walk_forward_paper_validation(make_rows(1000))
-        self.assertEqual(result["status"], "REJECTED")
-        self.assertEqual(result["reason"], "insufficient_history_for_warmup_oos_and_holdout")
-
-        result = run_walk_forward_paper_validation(
-            make_rows(1500), warmup_bars=449,
-        )
-        self.assertEqual(result["status"], "REJECTED")
-        self.assertEqual(result["reason"], "invalid_window_configuration")
-
-    def test_rejects_boolean_or_noninteger_window_configuration(self):
-        for value in (True, 450.5, "450"):
-            result = run_walk_forward_paper_validation(
-                make_rows(1500), warmup_bars=value,
-            )
+    def test_rejects_invalid_calendar_window_configuration(self):
+        rows = make_rows(100)
+        for value in (True, 0, -1, 1.5, "30"):
+            result = run_walk_forward_paper_validation(rows, out_of_sample_days=value)
             self.assertEqual(result["status"], "REJECTED")
             self.assertEqual(result["reason"], "invalid_window_configuration")
+
+    def test_rejects_insufficient_calendar_history(self):
+        result = run_walk_forward_paper_validation(
+            make_rows(60), out_of_sample_days=30, holdout_days=30,
+        )
+        self.assertEqual(result["status"], "REJECTED")
+        self.assertEqual(result["reason"], "insufficient_history_for_warmup_oos_and_holdout")
 
 
 if __name__ == "__main__":
