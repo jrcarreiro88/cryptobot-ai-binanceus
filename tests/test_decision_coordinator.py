@@ -164,5 +164,37 @@ class DecisionCoordinatorTests(unittest.TestCase):
             self.assertIn("regime", out)
 
 
+    def test_unhashable_engine_actions_fail_closed_without_exception(self):
+        for malformed in ([], {}, ["BUY"], {"action": "BUY"}):
+            with self.subTest(malformed=malformed):
+                out = coordinate_decision(
+                    buy(malformed), sell("HOLD", 0), regime(),
+                    has_position=False, free_btc=0,
+                )
+                self.assertEqual(out["action"], "HOLD")
+                self.assertEqual(out["reason"], "invalid_engine_action")
+
+        for malformed in ([], {}, ["SELL"], {"action": "SELL"}):
+            with self.subTest(malformed=malformed):
+                out = coordinate_decision(
+                    buy("HOLD"), sell(malformed, 0), regime("TREND_DOWN"),
+                    has_position=True, free_btc=0.01,
+                )
+                self.assertEqual(out["action"], "HOLD")
+                self.assertEqual(out["reason"], "invalid_engine_action")
+
+    def test_unhashable_market_regimes_fail_closed_without_exception(self):
+        for malformed in ([], {}, ["TREND_UP"], {"regime": "TREND_UP"}, None, 1):
+            with self.subTest(malformed=malformed):
+                payload = regime()
+                payload["regime"] = malformed
+                out = coordinate_decision(
+                    buy(), sell("HOLD", 0), payload,
+                    has_position=False, free_btc=0,
+                )
+                self.assertEqual(out["action"], "HOLD")
+                self.assertEqual(out["reason"], "unknown_market_regime")
+
+
 if __name__ == "__main__":
     unittest.main()
