@@ -19,6 +19,30 @@ def valid_candles():
 
 
 class IntelligentBuyConfigurationTests(unittest.TestCase):
+    def test_breakout_entry_too_far_above_retest_stays_hold(self):
+        rows = []
+        for index in range(25):
+            rows.append({
+                "timestamp": index * 300_000,
+                "open": 100.0,
+                "high": 105.0,
+                "low": 98.0,
+                "close": 100.0,
+                "volume": 10.0,
+            })
+        rows[2].update({"open": 105.0, "high": 110.0, "low": 104.0, "close": 108.0})
+        rows[5].update({"open": 110.0, "high": 112.0, "low": 109.0, "close": 111.0})
+        rows[6].update({"open": 110.0, "high": 111.0, "low": 108.0, "close": 109.0})
+        rows[7].update({"open": 111.0, "high": 114.0, "low": 110.5, "close": 112.0})
+        rows[8].update({"open": 110.2, "high": 112.0, "low": 109.8, "close": 110.5})
+        rows[9].update({"open": 110.5, "high": 112.0, "low": 110.2, "close": 111.0})
+        rows[10].update({"open": 111.0, "high": 113.0, "low": 110.8, "close": 112.0})
+        rows[-1].update({"open": 129.0, "high": 131.0, "low": 128.5, "close": 130.0, "volume": 100.0})
+
+        result = evaluate_buy_intelligence(rows)
+        self.assertEqual(result["action"], "HOLD")
+        self.assertEqual(result["reason"], "entry_too_extended_from_breakout")
+
     def test_later_breakout_can_succeed_after_earlier_breakout_fails(self):
         rows = []
         for index in range(12):
