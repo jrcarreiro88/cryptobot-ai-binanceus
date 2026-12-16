@@ -237,6 +237,8 @@ def run_historical_paper_backtest(
         "final_btc_balance": paper.btc_balance,
         "equity_curve": equity_curve,
         "ledger": fills,
+        "decision_history": paper.decision_history,
+        "decision_event_count": len(paper.decision_history),
         "limitations": [
             "Profit Factor and realized sell-portion count are calculated from FIFO-matched sells; open inventory remains marked-to-market separately.",
             "Warmup candles before trade_start_timestamp build indicator context only and are excluded from OOS equity and drawdown metrics.",
