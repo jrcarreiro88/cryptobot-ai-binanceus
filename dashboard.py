@@ -491,8 +491,12 @@ def dashboard_chart_snapshot(exchange, con=None, live_mode=False):
             for key in ("signal", "reason", "rsi", "ema_fast", "ema_slow",
                         "volume_ratio", "atr", "mid_line", "range_high", "range_low"):
                 value = signal.get(key)
-                if value is None or isinstance(value, (str, int, float)):
+                if value is None or isinstance(value, str):
                     public_signal[key] = value
+                elif isinstance(value, (int, float)) and not isinstance(value, bool):
+                    numeric_value = float(value)
+                    if math.isfinite(numeric_value):
+                        public_signal[key] = numeric_value
         return {"updated_at": datetime.now(timezone.utc).isoformat(),
                 "current_price": price, "bars": bars, "position": None,
                 "strategy_signal": public_signal, "events": [], "activity": []}
