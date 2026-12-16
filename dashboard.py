@@ -440,7 +440,7 @@ def dashboard_chart_snapshot(exchange, con=None, live_mode=False):
     if exchange is None:
         return {"updated_at": datetime.now(timezone.utc).isoformat(),
                 "current_price": None, "bars": [], "position": None,
-                "strategy_signal": {}, "events": []}
+                "strategy_signal": {}, "events": [], "activity": []}
     try:
         raw_bars = exchange.fetch_ohlcv("BTC/USD", timeframe="1m", limit=120)
         bars = []
@@ -470,11 +470,11 @@ def dashboard_chart_snapshot(exchange, con=None, live_mode=False):
         return {"updated_at": datetime.now(timezone.utc).isoformat(),
                 "current_price": price, "bars": bars, "position": position,
                 "strategy_signal": signal if isinstance(signal, dict) else {},
-                "events": []}
+                "events": [], "activity": []}
     except Exception as exc:
         return {"updated_at": datetime.now(timezone.utc).isoformat(),
                 "current_price": None, "bars": [], "position": None,
-                "strategy_signal": {}, "events": [],
+                "strategy_signal": {}, "events": [], "activity": [],
                 "error": type(exc).__name__}
 
 
