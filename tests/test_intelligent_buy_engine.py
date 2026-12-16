@@ -30,6 +30,13 @@ class IntelligentBuyConfigurationTests(unittest.TestCase):
         result = evaluate_buy_intelligence(rows)
         self.assertEqual(result["action"], "HOLD")
 
+    def test_missing_timestamp_fails_closed(self):
+        rows = valid_candles()
+        del rows[-1]["timestamp"]
+        result = evaluate_buy_intelligence(rows)
+        self.assertEqual(result["action"], "HOLD")
+        self.assertEqual(result["reason"], "insufficient_or_invalid_closed_candles")
+
     def test_nonfinite_or_boolean_fee_is_rejected(self):
         for value in (float("nan"), float("inf"), True, -0.001, 1.0):
             result = evaluate_buy_intelligence(valid_candles(), fee_rate_per_side=value)
