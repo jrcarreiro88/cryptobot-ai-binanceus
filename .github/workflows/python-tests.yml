@@ -26,9 +26,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: intraday-backtest-results
+          name: btc-brain-validation-results
           path: |
             backtest-results-180d/
-            backtest-results-365d/\n            paper-results-180d.json\n            paper-results-365d.json
+            backtest-results-365d/
             paper-results-180d.json
             paper-results-365d.json
