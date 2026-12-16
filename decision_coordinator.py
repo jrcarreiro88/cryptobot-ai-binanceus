@@ -41,13 +41,16 @@ def coordinate_decision(
         evidence = payload.get("evidence", [])
         if not isinstance(evidence, list) or any(not isinstance(item, str) for item in evidence):
             return {**result, "reason": "invalid_engine_evidence"}
-    if buy_result.get("action") not in {"BUY", "HOLD"} or sell_result.get("action") not in {"SELL", "HOLD"}:
+    buy_action = buy_result.get("action")
+    sell_action = sell_result.get("action")
+    if (not isinstance(buy_action, str) or buy_action not in {"BUY", "HOLD"}
+            or not isinstance(sell_action, str) or sell_action not in {"SELL", "HOLD"}):
         return {**result, "reason": "invalid_engine_action"}
     if regime_result.get("execution_allowed") is not False:
         return {**result, "reason": "regime_engine_not_research_only"}
 
     regime = regime_result.get("regime")
-    if regime not in {"TREND_UP", "TREND_DOWN", "RANGE", "HIGH_VOLATILITY", "UNKNOWN"}:
+    if not isinstance(regime, str) or regime not in {"TREND_UP", "TREND_DOWN", "RANGE", "HIGH_VOLATILITY", "UNKNOWN"}:
         return {**result, "reason": "unknown_market_regime"}
     # RANGE/UNKNOWN block new decisions. HIGH_VOLATILITY blocks BUY, but
     # must not automatically veto a confirmed, inventory-backed risk-reducing SELL.
