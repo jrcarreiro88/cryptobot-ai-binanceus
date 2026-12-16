@@ -123,6 +123,45 @@ class PaperPipelineTests(unittest.TestCase):
         self.assertAlmostEqual(self.paper.usd_balance, 80.0)
         self.assertGreater(self.paper.btc_balance, 0.0)
 
+    def test_sell_decision_journal_records_inventory_and_costs(self):
+        self.paper.btc_balance = 0.01
+        sell = {
+            "action": "SELL", "execution_allowed": False,
+            "short_allowed": False, "sellable_btc": 0.01,
+            "evidence": ["confirmed_lower_low"],
+        }
+        buy = {
+            "action": "HOLD", "execution_allowed": False,
+            "probability": None, "evidence": [],
+        }
+        regime = {
+            "regime": "TREND_DOWN", "execution_allowed": False,
+            "allow_buy_research": False, "allow_sell_research": True,
+            "evidence": ["15m_downtrend"],
+        }
+        with patch("paper_pipeline.evaluate_buy_intelligence", return_value=buy), \\
+             patch("paper_pipeline.evaluate_sell_intelligence", return_value=sell), \\
+             patch("paper_pipeline.classify_market_regime", return_value=regime):
+            result = run_paper_step(
+                paper=self.paper,
+                candles_5m=candles(30),
+                candles_15m=candles(40),
+                next_1m_open=100.0,
+                execution_timestamp=1000,
+                buy_quote_usd=20.0,
+            )
+        event = result["decision_event"]
+        self.assertEqual(event["decision_action"], "SELL")
+        self.assertEqual(event["trade_status"], "FILLED")
+        self.assertAlmostEqual(event["position_btc_before"], 0.01)
+        self.assertAlmostEqual(event["position_btc_after"], 0.0)
+        self.assertAlmostEqual(event["usd_balance_before"], 100.0)
+        self.assertAlmostEqual(event["usd_balance_after"], self.paper.usd_balance)
+        self.assertEqual(event["fee_rate_per_side"], self.paper.fee_rate)
+        self.assertEqual(event["slippage_rate_per_side"], self.paper.slippage_rate)
+        self.assertEqual(event["decision_schema_version"], 1)
+        self.assertIn("decision_coordinator", event["strategy_components"])
+
     def test_sell_signal_is_capped_to_existing_paper_inventory(self):
         self.paper.btc_balance = 0.01
         sell = {
