@@ -1,5 +1,6 @@
 """Read-only status page for the single selected BTC 1m Blue Line Spot strategy."""
 import json
+import math
 import os
 import sqlite3
 from datetime import datetime, timezone
@@ -434,6 +435,49 @@ def dashboard_snapshot(con, exchange=None, live_mode=False):
     }
 
 
+def dashboard_chart_snapshot(exchange, con=None, live_mode=False):
+    """Return public OHLCV chart data; never expose wallet balances or private trade history."""
+    if exchange is None:
+        return {"updated_at": datetime.now(timezone.utc).isoformat(),
+                "current_price": None, "bars": [], "position": None,
+                "strategy_signal": {}, "events": []}
+    try:
+        raw_bars = exchange.fetch_ohlcv("BTC/USD", timeframe="1m", limit=120)
+        bars = []
+        for row in raw_bars or []:
+            if not isinstance(row, (list, tuple)) or len(row) < 6:
+                continue
+            timestamp, open_, high, low, close, volume = row[:6]
+            values = [float(open_), float(high), float(low), float(close), float(volume)]
+            if not all(math.isfinite(value) for value in values):
+                continue
+            if min(values[:4]) <= 0 or values[4] < 0:
+                continue
+            bars.append({"time": int(timestamp // 1000), "open": values[0],
+                         "high": values[1], "low": values[2],
+                         "close": values[3], "volume": values[4]})
+        price = None
+        try:
+            ticker = exchange.fetch_ticker("BTC/USD")
+            candidate = float(ticker.get("last"))
+            if math.isfinite(candidate) and candidate > 0:
+                price = candidate
+        except Exception:
+            pass
+        state = _read_state(con, "live_state" if live_mode else "bot_state") if con else {}
+        position = state.get("position") if isinstance(state.get("position"), dict) else None
+        signal = state.get("pine_scalping_candidate")
+        return {"updated_at": datetime.now(timezone.utc).isoformat(),
+                "current_price": price, "bars": bars, "position": position,
+                "strategy_signal": signal if isinstance(signal, dict) else {},
+                "events": []}
+    except Exception as exc:
+        return {"updated_at": datetime.now(timezone.utc).isoformat(),
+                "current_price": None, "bars": [], "position": None,
+                "strategy_signal": {}, "events": [],
+                "error": type(exc).__name__}
+
+
 def make_handler(database_path, exchange, live_mode):
     """Build a read-only HTTP handler that uses a separate SQLite connection per request."""
     class Handler(BaseHTTPRequestHandler):
@@ -461,7 +505,7 @@ def make_handler(database_path, exchange, live_mode):
                 self.wfile.write(body)
                 return
 
-            if path != "/api/dashboard":
+            if path not in ("/api/dashboard", "/api/chart"):
                 self.send_error(404)
                 return
 
@@ -469,21 +513,27 @@ def make_handler(database_path, exchange, live_mode):
                 request_connection = sqlite3.connect(database_path, timeout=10)
                 try:
                     request_connection.execute("PRAGMA query_only = ON")
-                    snapshot = dashboard_snapshot(request_connection, exchange, live_mode)
+                    if path == "/api/chart":
+                        snapshot = dashboard_chart_snapshot(exchange, request_connection, live_mode)
+                    else:
+                        snapshot = dashboard_snapshot(request_connection, exchange, live_mode)
                 finally:
                     request_connection.close()
             else:
-                snapshot = {
-                    "updated_at": datetime.now(timezone.utc).isoformat(),
-                    "mode": "LIVE" if live_mode else "PAPER",
-                    "live_strategy_enabled": False,
-                    "runtime": "Indisponível",
-                    "last_cycle_at": None,
-                    "last_signal": "HOLD",
-                    "pine_scalping_candidate": None,
-                    "price": None,
-                    "safety": ["Painel somente leitura", "Leitura do banco indisponível"],
-                }
+                if path == "/api/chart":
+                    snapshot = dashboard_chart_snapshot(exchange, None, live_mode)
+                else:
+                    snapshot = {
+                        "updated_at": datetime.now(timezone.utc).isoformat(),
+                        "mode": "LIVE" if live_mode else "PAPER",
+                        "live_strategy_enabled": False,
+                        "runtime": "Indisponível",
+                        "last_cycle_at": None,
+                        "last_signal": "HOLD",
+                        "pine_scalping_candidate": None,
+                        "price": None,
+                        "safety": ["Painel somente leitura", "Leitura do banco indisponível"],
+                    }
 
             data = json.dumps(snapshot, separators=(",", ":"), default=str).encode("utf-8")
             self.send_response(200)
