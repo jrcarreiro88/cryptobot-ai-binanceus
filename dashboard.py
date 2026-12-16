@@ -465,12 +465,19 @@ def dashboard_chart_snapshot(exchange, con=None, live_mode=False):
         except Exception:
             pass
         state = _read_state(con, "live_state" if live_mode else "bot_state") if con else {}
-        position = state.get("position") if isinstance(state.get("position"), dict) else None
+        # This endpoint is unauthenticated and public: never serialize wallet
+        # positions, balances, or private execution history into chart responses.
         signal = state.get("pine_scalping_candidate")
+        public_signal = {}
+        if isinstance(signal, dict):
+            for key in ("signal", "reason", "rsi", "ema_fast", "ema_slow",
+                        "volume_ratio", "atr", "mid_line", "range_high", "range_low"):
+                value = signal.get(key)
+                if value is None or isinstance(value, (str, int, float)):
+                    public_signal[key] = value
         return {"updated_at": datetime.now(timezone.utc).isoformat(),
-                "current_price": price, "bars": bars, "position": position,
-                "strategy_signal": signal if isinstance(signal, dict) else {},
-                "events": [], "activity": []}
+                "current_price": price, "bars": bars, "position": None,
+                "strategy_signal": public_signal, "events": [], "activity": []}
     except Exception as exc:
         return {"updated_at": datetime.now(timezone.utc).isoformat(),
                 "current_price": None, "bars": [], "position": None,
