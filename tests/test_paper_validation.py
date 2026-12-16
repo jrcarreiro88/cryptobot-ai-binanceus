@@ -44,6 +44,21 @@ class PaperValidationTests(unittest.TestCase):
         self.assertEqual(result["realized_metrics_reason"], "initial_btc_cost_basis_required")
         self.assertIsNone(result["closed_entry_lot_count"])
 
+
+    def test_preexisting_btc_cost_basis_is_forwarded_to_closed_lot_metrics(self):
+        result = {
+            "ledger": [
+                {"action": "SELL", "btc_sold": 0.01, "net_usd": 120.0},
+            ]
+        }
+        _attach_closed_lot_metrics(
+            result, initial_btc=0.01, initial_btc_cost_basis_usd=100.0,
+        )
+        self.assertEqual(result["realized_metrics_status"], "OK")
+        self.assertEqual(result["closed_entry_lot_count"], 1)
+        self.assertAlmostEqual(result["closed_entry_lot_net_pnl_usd"], 20.0)
+
+
     def test_missing_paper_ledger_fails_closed(self):
         result = {}
         _attach_closed_lot_metrics(result, initial_btc=0.0)
