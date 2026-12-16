@@ -59,6 +59,12 @@ class IntelligentSellEngineValidationTests(unittest.TestCase):
             self.assertEqual(result["action"], "HOLD")
             self.assertEqual(result["reason"], "invalid_configuration")
 
+    def test_boolean_and_string_inventory_fail_closed(self):
+        for amount in (True, False, "0.01", None):
+            result = evaluate_sell_intelligence(candles(), free_btc=amount)
+            self.assertEqual(result["action"], "HOLD")
+            self.assertEqual(result["sellable_btc"], 0.0)
+
     def test_short_or_negative_inventory_never_generates_sell(self):
         for amount in (0.0, -0.01):
             result = evaluate_sell_intelligence(candles(), free_btc=amount)
