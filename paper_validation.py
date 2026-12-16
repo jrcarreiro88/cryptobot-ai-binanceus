@@ -21,6 +21,8 @@ def _attach_closed_lot_metrics(result: dict[str, Any], initial_btc: float) -> No
         result["closed_entry_lot_losing_count"] = None
         return
     metrics = realized_fifo_metrics(ledger, initial_btc=initial_btc)
+    result["realized_metrics_status"] = metrics.get("status")
+    result["realized_metrics_reason"] = metrics.get("reason")
     result["closed_entry_lot_count"] = metrics.get("closed_entry_lot_count")
     result["closed_entry_lot_net_pnl_usd"] = metrics.get("closed_entry_lot_net_pnl_usd")
     result["closed_entry_lot_profit_factor"] = metrics.get("closed_entry_lot_profit_factor")
