@@ -9,7 +9,8 @@ from paper_scorecard import evaluate_paper_scorecard
 MINUTE_MS = 60_000
 DAY_MS = 24 * 60 * MINUTE_MS
 
-def _attach_closed_lot_metrics(result: dict[str, Any], initial_btc: float) -> None:
+def _attach_closed_lot_metrics(result: dict[str, Any], initial_btc: float,
+                               initial_btc_cost_basis_usd: float | None = None) -> None:
     ledger = result.get("ledger")
     if not isinstance(ledger, list):
         result["realized_metrics_status"] = "UNAVAILABLE"
@@ -20,7 +21,8 @@ def _attach_closed_lot_metrics(result: dict[str, Any], initial_btc: float) -> No
         result["closed_entry_lot_winning_count"] = None
         result["closed_entry_lot_losing_count"] = None
         return
-    metrics = realized_fifo_metrics(ledger, initial_btc=initial_btc)
+    metrics = realized_fifo_metrics(ledger, initial_btc=initial_btc,
+                                     initial_btc_cost_basis_usd=initial_btc_cost_basis_usd)
     result["realized_metrics_status"] = metrics.get("status")
     result["realized_metrics_reason"] = metrics.get("reason")
     result["closed_entry_lot_count"] = metrics.get("closed_entry_lot_count")
@@ -34,7 +36,8 @@ def _attach_closed_lot_metrics(result: dict[str, Any], initial_btc: float) -> No
 
 def run_walk_forward_paper_validation(
     candles_1m: list[dict[str, Any]], *, initial_usd: float = 100.0,
-    initial_btc: float = 0.0, buy_quote_usd: float = 20.0,
+    initial_btc: float = 0.0, initial_btc_cost_basis_usd: float | None = None,
+    buy_quote_usd: float = 20.0,
     fee_rate: float = 0.0002, slippage_rate: float = 0.0005,
     warmup_bars: int = 450, out_of_sample_days: int = 30,
     holdout_days: int = 30,
@@ -69,7 +72,7 @@ def run_walk_forward_paper_validation(
         if result.get("status") != "COMPLETED":
             return {"status": "REJECTED", "reason": "walk_forward_window_failed",
                     "window_index": len(windows), "detail": result}
-        _attach_closed_lot_metrics(result, initial_btc)
+        _attach_closed_lot_metrics(result, initial_btc, initial_btc_cost_basis_usd)
         windows.append({"window": len(windows)+1,
             "warmup_start_timestamp": segment[0]["timestamp"],
             "oos_start_timestamp": cursor_timestamp,
@@ -89,7 +92,7 @@ def run_walk_forward_paper_validation(
         slippage_rate=slippage_rate, trade_start_timestamp=timestamps[holdout_start_index])
     if holdout.get("status") != "COMPLETED":
         return {"status": "REJECTED", "reason": "frozen_holdout_failed", "detail": holdout}
-    _attach_closed_lot_metrics(holdout, initial_btc)
+    _attach_closed_lot_metrics(holdout, initial_btc, initial_btc_cost_basis_usd)
     frozen_holdout = {"start_timestamp": holdout_start_timestamp,
         "first_observed_timestamp": timestamps[holdout_start_index],
         "end_timestamp": timestamps[-1], "calendar_days": holdout_days,
