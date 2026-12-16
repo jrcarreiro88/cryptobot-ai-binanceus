@@ -17,6 +17,13 @@ class NoBalanceExchange:
         self.symbol = symbol
         return {"last": 90000.0}
 
+    def fetch_ohlcv(self, symbol, timeframe="1m", limit=120):
+        self.ohlcv_request = (symbol, timeframe, limit)
+        return [
+            [1797000000000, 89900.0, 90100.0, 89800.0, 90000.0, 12.5],
+            [1797000060000, 90000.0, 90200.0, 89950.0, 90150.0, 10.0],
+        ]
+
     def fetch_balance(self):
         self.balance_calls += 1
         return {
@@ -185,6 +192,30 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(d["last_signal"], "HOLD")
         self.assert_private_fields_absent(d)
         con.close()
+
+    def test_chart_api_returns_ohlcv_and_does_not_query_private_balances(self):
+        from dashboard import make_handler
+        from http.server import ThreadingHTTPServer
+        exchange = NoBalanceExchange()
+        handler = make_handler(None, exchange, False)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/api/chart"
+            with urllib.request.urlopen(url, timeout=5) as response:
+                self.assertEqual(response.status, 200)
+                data = json.loads(response.read().decode("utf-8"))
+            self.assertEqual(exchange.ohlcv_request, ("BTC/USD", "1m", 120))
+            self.assertEqual(len(data["bars"]), 2)
+            self.assertEqual(data["bars"][0]["close"], 90000.0)
+            self.assertEqual(data["current_price"], 90000.0)
+            self.assertEqual(exchange.balance_calls, 0)
+            self.assertEqual(data["events"], [])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
 
 
 if __name__ == "__main__":
