@@ -91,6 +91,12 @@ def run_walk_forward_paper_validation(
         })
         cursor_timestamp = end_timestamp
 
+    if not windows:
+        return {
+            "status": "REJECTED",
+            "reason": "insufficient_history_for_warmup_oos_and_holdout",
+        }
+
     holdout_warmup_start = holdout_start_index - warmup_bars
     if holdout_warmup_start < 0 or holdout_start_index >= len(candles_1m):
         return {
