@@ -98,8 +98,18 @@ def run_paper_step(
             timestamp=execution_timestamp,
         )
 
+    def closed_context(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        # Store only a compact snapshot of bars already supplied as closed.
+        fields = ("timestamp", "open", "high", "low", "close", "volume")
+        return [
+            {key: row[key] for key in fields if key in row}
+            for row in rows[-3:]
+        ]
+
     event = {
         "timestamp": execution_timestamp,
+        "closed_5m_context": closed_context(candles_5m),
+        "closed_15m_context": closed_context(candles_15m),
         "signal_5m_timestamp": candles_5m[-1].get("timestamp") if candles_5m else None,
         "signal_15m_timestamp": candles_15m[-1].get("timestamp") if candles_15m else None,
         "reference_execution_price": float(next_1m_open),
