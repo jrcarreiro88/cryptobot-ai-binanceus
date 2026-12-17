@@ -5,6 +5,7 @@ The strategy is evaluated only after each 5m candle closes. Higher-timeframe
 context bars are admitted only after their own close timestamp has passed;
 higher-timeframe cutoffs are indexed with binary search to keep long replays bounded.
 Entries fill at the next 5m open; fees and adverse slippage are charged per side.
+Walk-forward periods start flat; the final holdout is a separate chronological window.
 This module never connects to an exchange or submits orders.
 """
 from __future__ import annotations
