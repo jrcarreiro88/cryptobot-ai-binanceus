@@ -491,7 +491,7 @@ def dashboard_chart_snapshot(exchange, con=None, live_mode=False):
             for key in ("signal", "reason", "rsi", "ema_fast", "ema_slow",
                         "volume_ratio", "atr", "mid_line", "range_high", "range_low"):
                 value = signal.get(key)
-                if value is None or isinstance(value, str):
+                if isinstance(value, str):
                     public_signal[key] = value
                 elif isinstance(value, (int, float)) and not isinstance(value, bool):
                     numeric_value = float(value)
