@@ -44,6 +44,7 @@ def _summary(trades: list[dict[str, Any]], initial_capital: float, ending_equity
         max_drawdown = max(max_drawdown, peak - equity)
     return {
         "trades": len(trades),
+        "weak_sample": len(trades) < 30,
         "wins": len(wins),
         "losses": len(losses),
         "win_rate": len(wins) / len(trades) if trades else 0.0,
@@ -107,7 +108,8 @@ def run_backtest(
         # A signal from the previous completed bar fills at this bar's open.
         if pending_plan is not None:
             fill_price = open_price * (1.0 + slippage)
-            notional = equity * position_fraction
+            # Reserve the entry fee inside the selected equity fraction.
+            notional = equity * position_fraction / (1.0 + fee_rate)
             if fill_price > 0 and notional > 0:
                 quantity = notional / fill_price
                 position = {
@@ -214,6 +216,8 @@ def run_backtest(
         "short_entries": False,
         "same_candle_stop_target": "stop first",
         "higher_timeframes": "only bars closed by the 5m decision timestamp",
+        "entry_budget_includes_fee": True,
+        "drawdown_basis": "realized closed-trade equity; intratrade mark-to-market drawdown is not included",
     }
     return result
 
