@@ -351,5 +351,30 @@ class MultiTimeframePaperBacktestTests(unittest.TestCase):
         self.assertEqual(observed_first_context, [11])
 
 
+
+
+    def test_multi_timeframe_fetch_adds_60_day_warmup_to_all_intervals(self):
+        import paper_backtest
+        from unittest.mock import patch
+
+        with patch("paper_backtest.fetch_history", side_effect=lambda interval, days, symbol: [
+            interval, days, symbol
+        ]) as fetch:
+            result = paper_backtest.fetch_multi_timeframe_history(
+                180, "BTCUSD", warmup_days=60
+            )
+
+        self.assertEqual(result["5m"], ["5m", 240, "BTCUSD"])
+        self.assertEqual(result["15m"], ["15m", 240, "BTCUSD"])
+        self.assertEqual(result["1d"], ["1d", 240, "BTCUSD"])
+        self.assertEqual(fetch.call_count, 3)
+
+    def test_multi_timeframe_fetch_rejects_less_than_51_daily_warmup_bars(self):
+        import paper_backtest
+
+        with self.assertRaisesRegex(ValueError, "at least 51"):
+            paper_backtest.fetch_multi_timeframe_history(180, warmup_days=50)
+
+
 if __name__ == "__main__":
     unittest.main()
