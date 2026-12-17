@@ -85,6 +85,35 @@ class MultiTimeframePaperBacktestTests(unittest.TestCase):
         self.assertGreater(result["fees_usd"], 0)
         self.assertLess(result["net_pnl_usd"], 0)
 
+    def test_walk_forward_windows_and_final_holdout_are_chronological_and_disjoint(self):
+        import paper_backtest
+
+        self.assertTrue(
+            hasattr(paper_backtest, "walk_forward_report"),
+            "PAPER engine must expose chronological walk-forward and holdout reports.",
+        )
+        candles_5m = [
+            [i * 300_000, 100.0, 101.0, 99.0, 100.0, 10.0]
+            for i in range(30)
+        ]
+        report = paper_backtest.walk_forward_report(
+            candles_5m, [], [], periods=5, holdout_fraction=0.20,
+            analyzer=lambda *_: {"signal": "HOLD"},
+        )
+
+        windows = report["development_windows"]
+        holdout = report["final_holdout"]
+        self.assertEqual(len(windows), 5)
+        self.assertEqual(windows[0]["start_index"], 0)
+        self.assertEqual(windows[-1]["end_index"], 24)
+        self.assertEqual(holdout["start_index"], 24)
+        self.assertEqual(holdout["end_index"], 30)
+        self.assertTrue(report["holdout_is_separate"])
+        self.assertTrue(all(
+            windows[i]["end_index"] == windows[i + 1]["start_index"]
+            for i in range(len(windows) - 1)
+        ))
+
 
 if __name__ == "__main__":
     unittest.main()
