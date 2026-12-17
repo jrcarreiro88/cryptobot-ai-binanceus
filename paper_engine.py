@@ -215,7 +215,7 @@ class PaperEngine:
         reason = "Aguardando análise."
         analysis: dict[str, Any] = {}
 
-        with self._connect() as connection:
+        with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 state = self._read_state(connection)
@@ -231,31 +231,45 @@ class PaperEngine:
                     }
 
                 pending = state.get("pending_entry")
-                if pending is not None and timestamp_ms > int(pending["signal_time_ms"]):
+                pending_processed = pending is not None and timestamp_ms > int(pending["signal_time_ms"])
+                if pending_processed:
                     fill_price = float(latest[1]) * (1.0 + self.slippage)
-                    budget = float(state["equity"]) * self.position_fraction
-                    notional = budget / (1.0 + self.fee_rate)
-                    entry_fee = notional * self.fee_rate
-                    quantity = notional / fill_price
-                    state["position"] = {
-                        "entry_signal_time_ms": int(pending["signal_time_ms"]),
-                        "entry_time_ms": timestamp_ms,
-                        "entry_price": fill_price,
-                        "quantity": quantity,
-                        "notional": notional,
-                        "entry_fee": entry_fee,
-                        "stop_price": float(pending["stop_price"]),
-                        "target_price": float(pending["target_price"]),
-                        "setup_type": str(pending.get("setup_type") or "UNKNOWN"),
-                    }
+                    stop_price = float(pending["stop_price"])
+                    target_price = float(pending["target_price"])
                     state["pending_entry"] = None
-                    events.append({
-                        "type": "ENTRY_FILLED",
-                        "fill_price": fill_price,
-                        "quantity": quantity,
-                        "entry_fee": entry_fee,
-                    })
-                    reason = "Entrada PAPER preenchida na abertura do próximo candle 5m."
+                    if not stop_price < fill_price < target_price:
+                        events.append({
+                            "type": "ENTRY_CANCELLED",
+                            "reason": "Abertura seguinte ficou fora da faixa planejada entre stop e alvo.",
+                            "reference_open": float(latest[1]),
+                            "estimated_fill_price": fill_price,
+                            "stop_price": stop_price,
+                            "target_price": target_price,
+                        })
+                        reason = "Entrada cancelada: gap/slippage invalidou o risco-retorno planejado."
+                    else:
+                        budget = float(state["equity"]) * self.position_fraction
+                        notional = budget / (1.0 + self.fee_rate)
+                        entry_fee = notional * self.fee_rate
+                        quantity = notional / fill_price
+                        state["position"] = {
+                            "entry_signal_time_ms": int(pending["signal_time_ms"]),
+                            "entry_time_ms": timestamp_ms,
+                            "entry_price": fill_price,
+                            "quantity": quantity,
+                            "notional": notional,
+                            "entry_fee": entry_fee,
+                            "stop_price": stop_price,
+                            "target_price": target_price,
+                            "setup_type": str(pending.get("setup_type") or "UNKNOWN"),
+                        }
+                        events.append({
+                            "type": "ENTRY_FILLED",
+                            "fill_price": fill_price,
+                            "quantity": quantity,
+                            "entry_fee": entry_fee,
+                        })
+                        reason = "Entrada PAPER preenchida na abertura do próximo candle 5m."
 
                 position = state.get("position")
                 if position is not None:
@@ -344,7 +358,7 @@ class PaperEngine:
                 raise
 
     def snapshot(self) -> dict[str, Any]:
-        with self._connect() as connection:
+        with self._connection() as connection:
             state = self._read_state(connection)
             rows = connection.execute(
                 "SELECT payload FROM paper_trades ORDER BY id"
