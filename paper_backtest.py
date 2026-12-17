@@ -175,11 +175,13 @@ def run_backtest(
 
         # Do not re-enter on the same candle that closed a position.
         if position is None and pending_plan is None and not exited_this_bar and index + 1 < window_end:
-            closed_5m = candles_5m[:index + 1]
+            # The strategy only needs the current session plus bounded structure/ATR history.
+            # Pass rolling windows to avoid copying months of history on every 5m decision.
+            closed_5m = candles_5m[max(0, index + 1 - 288):index + 1]
             count_15m = _completed_count(open_times_15m, FIFTEEN_MINUTES_MS, decision_time)
             count_1d = _completed_count(open_times_1d, ONE_DAY_MS, decision_time)
-            closed_15m = candles_15m[:count_15m]
-            closed_1d = candles_1d[:count_1d]
+            closed_15m = candles_15m[max(0, count_15m - 96):count_15m]
+            closed_1d = candles_1d[max(0, count_1d - 100):count_1d]
             signal = analyzer(closed_5m, closed_15m, closed_1d)
             if isinstance(signal, dict) and signal.get("signal") == "BUY":
                 reference = float(signal.get("entry_price", close))
