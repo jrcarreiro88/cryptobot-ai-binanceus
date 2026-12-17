@@ -114,6 +114,18 @@ class NeoWilderStrategyTests(unittest.TestCase):
         self.assertEqual(result["signal"], "HOLD")
         self.assertIn("histórico suficiente", result["reason"])
 
+    def test_analyze_bounds_structure_scan_to_recent_96_bars(self):
+        five, daily = make_5m(), make_daily()
+        long_15m = make_15m() + [
+            [ms(datetime(2026, 12, 9, tzinfo=timezone.utc) + timedelta(minutes=15 * i)),
+             104.0, 104.4, 103.6, 104.0, 100.0]
+            for i in range(120, 220)
+        ]
+        with patch("neo_wilder_strategy.confirmed_swings", return_value=([], [])) as swings:
+            result = analyze(five, long_15m, daily)
+        self.assertEqual(len(swings.call_args.args[0]), 96)
+        self.assertEqual(result["signal"], "HOLD")
+
 
 if __name__ == "__main__":
     unittest.main()
