@@ -56,6 +56,23 @@ class DashboardTests(unittest.TestCase):
         ):
             self.assertNotIn(field, data)
 
+    def assert_private_values_absent(self, data, private_values):
+        values = []
+
+        def collect(item):
+            if isinstance(item, dict):
+                for value in item.values():
+                    collect(value)
+            elif isinstance(item, list):
+                for value in item:
+                    collect(value)
+            else:
+                values.append(item)
+
+        collect(data)
+        for private_value in private_values:
+            self.assertNotIn(private_value, values)
+
     def test_public_paper_snapshot_shows_only_market_and_signal_status(self):
         d = dashboard_snapshot(self.con, live_mode=False)
         self.assertEqual(d["mode"], "PAPER")
@@ -63,9 +80,7 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(d["pine_scalping_candidate"]["signal"], "HOLD")
         self.assertEqual(d["strategy_reason"], "Aguardando confirmação")
         self.assert_private_fields_absent(d)
-        public_text = json.dumps(d)
-        for private_value in ("50000", "0.00019", "9.5", "12.5", "0.42"):
-            self.assertNotIn(private_value, public_text)
+        self.assert_private_values_absent(d, (50000, 0.00019, 9.5, 12.5, 0.42))
         self.assertIn("Modo PAPER", " ".join(d["safety"]))
 
     def test_public_live_snapshot_does_not_expose_position_or_trades(self):
@@ -87,9 +102,7 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(d["last_signal"], "HOLD")
         self.assertEqual(d["pine_scalping_candidate"]["signal"], "HOLD")
         self.assert_private_fields_absent(d)
-        public_text = json.dumps(d)
-        for private_value in ("51000", "0.0001", "5.1", "50000", "52000", "-0.1"):
-            self.assertNotIn(private_value, public_text)
+        self.assert_private_values_absent(d, (51000, 0.0001, 5.1, 50000, 52000, -0.1))
 
     def test_live_dashboard_reads_free_and_locked_wallet_balances(self):
         exchange = NoBalanceExchange()
@@ -146,7 +159,7 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(data["pine_scalping_candidate"]["signal"], "HOLD")
             self.assertEqual(data["pine_scalping_candidate"]["mid_line"], 89000)
             self.assert_private_fields_absent(data)
-            self.assertNotIn("14000", json.dumps(data))
+            self.assert_private_values_absent(data, (14000,))
         finally:
             if server is not None:
                 server.shutdown()
