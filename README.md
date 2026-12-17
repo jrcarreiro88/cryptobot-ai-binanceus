@@ -144,3 +144,22 @@ All 12 `TARGET` exits in the 365-day sample were winners, while all 34 `STOP` an
 These setup diagnostics come from the archived run on `b557660...`; its reported drawdown excludes intratrade mark-to-market. The newer drawdown implementation must be validated by a fresh complete run before those risk figures are used.
 
 **Research decision:** do not tune against the archived final holdout. On development data only, test one pre-registered hypothesis at a time: improve the quality/timing of `SWEEP_VALUE_RECLAIM`, separately evaluate the sparse `BOS_PULLBACK` setup, and report stop-gap behavior. Freeze a new untouched holdout before any final evaluation.
+
+## Continuous PAPER runner — research only
+
+A separate public-data PAPER process is available:
+
+```powershell
+py -m pip install -r requirements.txt
+py paper_daemon.py --db-path .\\paper_engine.sqlite3 --initial-equity 10000 --fee-rate 0.0002 --slippage 0.0005 --position-fraction 0.95 --poll-seconds 15
+```
+
+- Uses only public `GET /api/v3/klines` market data from Binance.US for BTCUSD; no API key or account permission is required.
+- Processes completed 5m candles only. The engine independently excludes 15m and daily candles whose scheduled close is later than the 5m decision cutoff, preventing higher-timeframe look-ahead.
+- BUY decisions are queued and simulated at the next 5m candle open. Simulated entries/exits include adverse slippage and per-side fees.
+- Existing positions are managed by the candle-confirmed Profit Runner and conservative stop/target handling; if a candle touches both stop and target, stop is assumed first.
+- SQLite persists simulated equity, pending entries, open position, runner state, decisions and closed trades. Reprocessing the same or an older 5m candle is a no-op.
+- The default USD 10,000 is simulated starting equity only. It is not a Binance.US balance or a recommendation to allocate that amount.
+- Stop the process with Ctrl+C. The runner is not wired into `main.py`, `Procfile`, `Dockerfile`, or Railway; it must be started separately and cannot submit exchange orders.
+
+Focused isolated verification on the current branch passed 9 tests covering public closed-candle filtering, next-bar entry fills, restart persistence, idempotency, simulated exits/fees, and higher-timeframe look-ahead exclusion. GitHub Actions still provides the repository-level verification gate.
