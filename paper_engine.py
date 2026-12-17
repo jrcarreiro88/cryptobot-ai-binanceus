@@ -309,7 +309,7 @@ class PaperEngine:
                             reason = str(runner_result.get("reason", "Reversão confirmada pelo Profit Runner."))
                         else:
                             reason = str(runner_result.get("reason", "Posição PAPER em acompanhamento."))
-                elif state.get("pending_entry") is None:
+                elif state.get("pending_entry") is None and not pending_processed:
                     analysis = self.analyzer(five, fifteen, daily)
                     decision = evaluate_paper_intent(
                         five, has_position=False, entry_analysis=analysis
