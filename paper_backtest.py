@@ -109,7 +109,9 @@ def run_backtest(
         if pending_plan is not None:
             fill_price = open_price * (1.0 + slippage)
             # Reserve the entry fee inside the selected equity fraction.
-            notional = equity * position_fraction / (1.0 + fee_rate)
+            position_budget = equity * position_fraction
+            notional = position_budget / (1.0 + fee_rate)
+            entry_fee = min(notional * fee_rate, max(0.0, position_budget - notional))
             if fill_price > 0 and notional > 0:
                 quantity = notional / fill_price
                 position = {
@@ -118,7 +120,7 @@ def run_backtest(
                     "entry_price": fill_price,
                     "quantity": quantity,
                     "notional": notional,
-                    "entry_fee": notional * fee_rate,
+                    "entry_fee": entry_fee,
                     "stop_price": float(pending_plan["stop_price"]),
                     "target_price": float(pending_plan["target_price"]),
                     "setup_type": str(pending_plan.get("setup_type", "MULTI_TIMEFRAME")),
