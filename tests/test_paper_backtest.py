@@ -208,5 +208,31 @@ class MultiTimeframePaperBacktestTests(unittest.TestCase):
         self.assertEqual(observed[0], (288, 96, 100))
 
 
+    def test_drawdown_includes_adverse_intrabar_mark_to_market(self):
+        candles_5m = make_bars([
+            (100, 101, 99, 100, 10),
+            (100, 102, 90, 100, 10),
+            (100, 102, 99, 100, 10),
+        ])
+
+        def analyzer(closed_5m, closed_15m, closed_1d):
+            if len(closed_5m) == 1:
+                return {
+                    "signal": "BUY", "entry_price": 100.0,
+                    "stop_price": 80.0, "target_price": 130.0,
+                }
+            return {"signal": "HOLD"}
+
+        result = run_backtest(
+            candles_5m, [], [], fee_rate=0.0002, slippage=0.0005,
+            initial_capital=1000.0, position_fraction=0.5, analyzer=analyzer,
+        )
+
+        realized_loss = max(0.0, -result["net_pnl_usd"])
+        self.assertGreater(result["max_drawdown_usd"], realized_loss + 20.0)
+        self.assertGreater(result["max_drawdown_percent"], 2.0)
+        self.assertIn("mark-to-market", result["drawdown_basis"])
+
+
 if __name__ == "__main__":
     unittest.main()
