@@ -99,11 +99,11 @@ class NeoWilderStrategyTests(unittest.TestCase):
         self.assertTrue(result["diagnostics"]["vwap"]["confirmed"])
         self.assertEqual(result["confluences"], {
             "market_structure": True,
-            "liquidity_sweep": False,
+            "liquidity_sweep": True,
             "value_area_reclaim": True,
             "order_block_retest": True,
         })
-        self.assertEqual(result["confluence_score"], 3)
+        self.assertEqual(result["confluence_score"], 4)
         self.assertEqual(result["required_confluences"], 3)
         self.assertLess(result["stop_price"], result["entry_price"])
         self.assertGreater(result["target_price"], result["entry_price"])
