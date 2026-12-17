@@ -108,7 +108,7 @@ Trade-log diagnostics:
 - 180-day exits: 17 STOP, 5 STOP_GAP, 8 TARGET.
 - 51 of 53 trades in the 365-day report used `SWEEP_VALUE_RECLAIM`; only 2 used `BOS_PULLBACK`.
 - 365-day gross P&L was -USD 2,199.03 before USD 178.02 of fees. Costs worsen the result but do not explain the underlying negative expectancy.
-- The reported drawdown is realized closed-trade equity drawdown; it excludes intratrade mark-to-market drawdown.
+- Important report-version caveat: this artifact was produced from commit b55766080aad3053a77d04d4e69d218980c2aebe, whose drawdown calculation used realized closed-trade equity only. The current branch version of `paper_backtest.py` now includes adverse intrabar mark-to-market drawdown and `tests/test_paper_backtest.py` includes a regression test for it. The 14.88% / 23.77% drawdown figures above are therefore from the older calculation and must not be treated as the updated risk figures. A fresh 180-day/365-day run is required to publish current drawdown metrics. Net P&L, trade counts, win rates and profit factors above remain the results from the completed historical run.
 
 **Decision: FAIL — keep the Neo Wilder strategy research-only; do not connect it to live order execution.** The current evidence does not meet PF > 1, positive holdout, adequate sample size, or walk-forward consistency requirements.
 
@@ -116,7 +116,7 @@ Next research iteration must be a pre-registered, isolated ablation study rather
 
 1. Diagnose `SWEEP_VALUE_RECLAIM` independently from `BOS_PULLBACK`; report trade count, gross/net expectancy, stop/target distribution, and drawdown by setup.
 2. Audit stop distance and reward/risk at entry, including gap exits and the same-candle stop-first assumption.
-3. Add intratrade mark-to-market drawdown and exposure reporting.
+3. Re-run both periods with the current intratrade mark-to-market drawdown implementation; then add exposure reporting.
 4. Change one hypothesis at a time on development data only; freeze a fresh holdout before any retest.
 5. Require materially more than 30 trades in each evaluation segment before drawing conclusions.
 
