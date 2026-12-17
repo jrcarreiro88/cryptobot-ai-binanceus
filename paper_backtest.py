@@ -50,6 +50,43 @@ def _summary(trades: list[dict[str, Any]], initial_capital: float, ending_equity
         equity += pnl
         peak = max(peak, equity)
         max_drawdown = max(max_drawdown, peak - equity)
+
+    # Keep setup-level statistics separate so weak entry families are visible.
+    setup_groups: dict[str, list[dict[str, Any]]] = {}
+    for trade in trades:
+        setup = str(trade.get("setup_type") or "UNKNOWN")
+        setup_groups.setdefault(setup, []).append(trade)
+
+    setup_breakdown: dict[str, dict[str, Any]] = {}
+    for setup, setup_trades in sorted(setup_groups.items()):
+        setup_pnls = [float(trade["net_pnl"]) for trade in setup_trades]
+        setup_wins = [value for value in setup_pnls if value > 0]
+        setup_losses = [value for value in setup_pnls if value < 0]
+        gross_setup_profit = sum(setup_wins)
+        gross_setup_loss = abs(sum(setup_losses))
+        exit_reasons: dict[str, int] = {}
+        for trade in setup_trades:
+            reason = str(trade.get("exit_reason") or "UNKNOWN")
+            exit_reasons[reason] = exit_reasons.get(reason, 0) + 1
+        setup_breakdown[setup] = {
+            "trades": len(setup_trades),
+            "wins": len(setup_wins),
+            "losses": len(setup_losses),
+            "win_rate": len(setup_wins) / len(setup_trades),
+            "net_pnl_usd": sum(setup_pnls),
+            "profit_factor": (
+                gross_setup_profit / gross_setup_loss
+                if gross_setup_loss
+                else (None if not gross_setup_profit else "INFINITY")
+            ),
+            "fees_usd": sum(
+                float(trade.get("entry_fee", 0.0))
+                + float(trade.get("exit_fee", 0.0))
+                for trade in setup_trades
+            ),
+            "exit_reasons": exit_reasons,
+        }
+
     return {
         "trades": len(trades),
         "weak_sample": len(trades) < 30,
@@ -63,6 +100,7 @@ def _summary(trades: list[dict[str, Any]], initial_capital: float, ending_equity
         "max_drawdown_usd": max_drawdown,
         "max_drawdown_percent": max_drawdown / peak * 100.0 if peak else 0.0,
         "fees_usd": sum(float(t["entry_fee"]) + float(t["exit_fee"]) for t in trades),
+        "setup_breakdown": setup_breakdown,
     }
 
 
