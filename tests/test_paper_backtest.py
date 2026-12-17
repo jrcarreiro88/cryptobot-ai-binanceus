@@ -84,6 +84,7 @@ class MultiTimeframePaperBacktestTests(unittest.TestCase):
         self.assertAlmostEqual(trade["net_pnl"], expected_net)
         self.assertGreater(result["fees_usd"], 0)
         self.assertLess(result["net_pnl_usd"], 0)
+        self.assertLessEqual(trade["notional"] + trade["entry_fee"], 500.0)
 
     def test_walk_forward_windows_and_final_holdout_are_chronological_and_disjoint(self):
         import paper_backtest
