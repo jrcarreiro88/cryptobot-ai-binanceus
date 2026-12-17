@@ -99,6 +99,20 @@ class PaperEngineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "5m"):
             self.engine().process_closed_candles([], [], [])
 
+    def test_higher_timeframe_candles_closing_after_decision_are_excluded(self):
+        observed = []
+
+        def analyzer(five, fifteen, daily):
+            observed.append((len(five), len(fifteen), len(daily)))
+            return {"signal": "HOLD", "reason": "No setup."}
+
+        engine = self.engine(analyzer=analyzer)
+        # The 5m bar closes at 599999ms; these 15m and daily bars close later.
+        engine.process_closed_candles(
+            [candle(300000)], [candle(0)], [candle(0)]
+        )
+        self.assertEqual(observed, [(1, 0, 0)])
+
 
 if __name__ == "__main__":
     unittest.main()
