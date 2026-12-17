@@ -181,6 +181,32 @@ class MultiTimeframePaperBacktestTests(unittest.TestCase):
         self.assertLessEqual(observed[0][0], 288)
         self.assertLessEqual(observed[0][1], 96)
         self.assertLessEqual(observed[0][2], 100)
+    def test_analyzer_receives_only_required_rolling_context_windows(self):
+        start_ms = 200 * 86_400_000
+        candles_5m = [
+            [start_ms + i * 300_000, 100.0, 101.0, 99.0, 100.0, 10.0]
+            for i in range(400)
+        ]
+        candles_15m = [
+            [start_ms - (200 - i) * 900_000, 100.0, 101.0, 99.0, 100.0, 30.0]
+            for i in range(200)
+        ]
+        candles_1d = [
+            [start_ms - (120 - i) * 86_400_000, 100.0, 101.0, 99.0, 100.0, 1000.0]
+            for i in range(120)
+        ]
+        observed = []
+
+        def analyzer(closed_5m, closed_15m, closed_1d):
+            observed.append((len(closed_5m), len(closed_15m), len(closed_1d)))
+            return {"signal": "HOLD"}
+
+        run_backtest(
+            candles_5m, candles_15m, candles_1d,
+            analyzer=analyzer, start_index=350, end_index=352,
+        )
+        self.assertEqual(observed[0], (288, 96, 100))
+
 
 if __name__ == "__main__":
     unittest.main()
