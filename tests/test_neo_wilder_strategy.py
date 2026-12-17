@@ -93,7 +93,18 @@ class NeoWilderStrategyTests(unittest.TestCase):
             result = analyze(five, fifteen, daily)
         self.assertEqual(result["signal"], "BUY")
         self.assertEqual(result["daily_bias"], "LONG")
-        self.assertGreaterEqual(result["confluence_score"], 4)
+        # POC and VWAP are both confirmed, but intentionally count as one
+        # independent value-area group to avoid double-counting correlated evidence.
+        self.assertTrue(result["diagnostics"]["poc"]["confirmed"])
+        self.assertTrue(result["diagnostics"]["vwap"]["confirmed"])
+        self.assertEqual(result["confluences"], {
+            "market_structure": True,
+            "liquidity_sweep": False,
+            "value_area_reclaim": True,
+            "order_block_retest": True,
+        })
+        self.assertEqual(result["confluence_score"], 3)
+        self.assertEqual(result["required_confluences"], 3)
         self.assertLess(result["stop_price"], result["entry_price"])
         self.assertGreater(result["target_price"], result["entry_price"])
         self.assertGreaterEqual(result["reward_risk"], 1.5)
