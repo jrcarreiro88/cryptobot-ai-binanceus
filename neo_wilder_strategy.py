@@ -150,12 +150,14 @@ def analyze(closed_5m: list[list[Any]], closed_15m: list[list[Any]],
     if enforce_daily_bias and bias!="LONG":
         return _hold("Filtro diário legado solicitado; viés não comprador.",daily_bias=bias,daily_sma50=sma50,**base)
 
-    highs,lows=confirmed_swings(closed_15m)
+    # Structure uses a bounded recent window; all indices below are local to it.
+    structure_candles = closed_15m[-STRUCTURE_HISTORY_15M:]
+    highs,lows=confirmed_swings(structure_candles)
     if len(highs)<2 or len(lows)<2:
         return _hold("Pivôs 15m insuficientes para estrutura.",daily_bias=bias,daily_sma50=sma50,**base)
     hh=highs[-1][1]>highs[-2][1]
     hl=lows[-1][1]>lows[-2][1]
-    bos=_bullish_bos(closed_15m,highs)
+    bos=_bullish_bos(structure_candles,highs)
     structure=(hh and hl) or bos is not None
     diag["market_structure"]={"status":"CONFIRMED" if structure else "NOT_CONFIRMED",
                               "confirmed":structure,"higher_high":hh,"higher_low":hl,"bos":bos is not None}
