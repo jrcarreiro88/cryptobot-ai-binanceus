@@ -5,7 +5,9 @@ from pathlib import Path
 from paper_engine import PaperEngine
 
 
-def candle(open_time, open_price=100.0, high=102.0, low=98.0, close=100.0):
+def candle(open_time, open_price=100.0, high=None, low=None, close=100.0):
+    high = max(open_price, close) + 2.0 if high is None else high
+    low = min(open_price, close) - 2.0 if low is None else low
     return [open_time, open_price, high, low, close, 10.0]
 
 
