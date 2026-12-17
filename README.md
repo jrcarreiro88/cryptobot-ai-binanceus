@@ -121,3 +121,26 @@ Next research iteration must be a pre-registered, isolated ablation study rather
 5. Require materially more than 30 trades in each evaluation segment before drawing conclusions.
 
 No live activation, production deployment, PR merge, or order submission was performed.
+
+
+### Setup-level diagnostic from the archived trade logs
+
+The archived trade CSVs were grouped by `setup_type` and `exit_reason` to isolate the dominant source of losses:
+
+| Setup / metric | 180-day replay | 365-day replay |
+|---|---:|---:|
+| `SWEEP_VALUE_RECLAIM` trades | 29 | 51 |
+| `SWEEP_VALUE_RECLAIM` wins | 8 (27.6%) | 13 (25.5%) |
+| `SWEEP_VALUE_RECLAIM` net P&L | -USD 812.69 | -USD 2,116.05 |
+| `BOS_PULLBACK` trades | 1 | 2 |
+| `BOS_PULLBACK` net P&L | -USD 209.74 | -USD 261.00 |
+| Average planned stop distance | 1.14% | 1.03% |
+| Average planned target distance | 2.17% | 1.97% |
+
+In the 365-day sample, `SWEEP_VALUE_RECLAIM` had 13 winners and 38 losing exits; its realized average winner was about USD 124.15 versus an average loss of about USD 98.16. The win rate (25.5%) is below the approximate pre-cost break-even rate implied by the average planned reward/risk (~34%). The 180-day setup had a 27.6% win rate, also below its approximate pre-cost break-even level.
+
+All 12 `TARGET` exits in the 365-day sample were winners, while all 34 `STOP` and all 6 `STOP_GAP` exits were losses. This indicates that the current issue is not simply commissions: the entry setup is not reaching its target often enough, and gap losses further damage expectancy.
+
+These setup diagnostics come from the archived run on `b557660...`; its reported drawdown excludes intratrade mark-to-market. The newer drawdown implementation must be validated by a fresh complete run before those risk figures are used.
+
+**Research decision:** do not tune against the archived final holdout. On development data only, test one pre-registered hypothesis at a time: improve the quality/timing of `SWEEP_VALUE_RECLAIM`, separately evaluate the sparse `BOS_PULLBACK` setup, and report stop-gap behavior. Freeze a new untouched holdout before any final evaluation.
