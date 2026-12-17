@@ -8,8 +8,15 @@ This module never connects to an exchange or submits orders.
 """
 from __future__ import annotations
 
+import argparse
+import csv
+import json
+import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable
+
+import requests
 
 
 FIVE_MINUTES_MS = 5 * 60 * 1000
@@ -288,3 +295,120 @@ def walk_forward_report(
         },
         "holdout_is_separate": True,
     }
+
+
+def fetch_history(interval: str, days: int, symbol: str = "BTCUSD") -> list[list[Any]]:
+    """Download Binance.US public OHLCV and discard the still-forming final bar."""
+    interval_ms = {
+        "5m": FIVE_MINUTES_MS,
+        "15m": FIFTEEN_MINUTES_MS,
+        "1d": ONE_DAY_MS,
+    }.get(interval)
+    if interval_ms is None:
+        raise ValueError("Supported intervals are 5m, 15m and 1d.")
+    if days < 1:
+        raise ValueError("days must be at least 1.")
+
+    end_ms = int(time.time() * 1000)
+    cursor = end_ms - days * ONE_DAY_MS
+    rows: list[list[Any]] = []
+    url = "https://api.binance.us/api/v3/klines"
+    while cursor < end_ms:
+        response = requests.get(
+            url,
+            params={
+                "symbol": symbol,
+                "interval": interval,
+                "startTime": cursor,
+                "endTime": end_ms,
+                "limit": 1000,
+            },
+            timeout=30,
+        )
+        response.raise_for_status()
+        batch = response.json()
+        if not batch:
+            break
+        rows.extend([
+            [
+                int(row[0]), float(row[1]), float(row[2]),
+                float(row[3]), float(row[4]), float(row[5]),
+            ]
+            for row in batch
+        ])
+        next_cursor = int(batch[-1][0]) + interval_ms
+        if next_cursor <= cursor:
+            raise RuntimeError("Binance.US history pagination did not advance.")
+        cursor = next_cursor
+        if len(batch) < 1000:
+            break
+        time.sleep(0.08)
+
+    unique = {int(row[0]): row for row in rows if int(row[0]) + interval_ms <= end_ms}
+    return [unique[key] for key in sorted(unique)]
+
+
+def fetch_multi_timeframe_history(days: int, symbol: str = "BTCUSD") -> dict[str, list[list[Any]]]:
+    """Fetch the three completed-candle histories used by neo_wilder_strategy."""
+    return {
+        interval: fetch_history(interval, days, symbol)
+        for interval in ("5m", "15m", "1d")
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Multi-timeframe BTC/USD PAPER backtest")
+    parser.add_argument("--days", type=int, default=180)
+    parser.add_argument("--symbol", default="BTCUSD")
+    parser.add_argument("--fee", type=float, default=0.0002, help="commission per side; default 0.02 percent")
+    parser.add_argument("--slippage-bps", type=float, default=5.0, help="adverse slippage per side in basis points")
+    parser.add_argument("--initial-capital", type=float, default=10000.0)
+    parser.add_argument("--position-fraction", type=float, default=0.95)
+    parser.add_argument("--out", default="paper-backtest-results")
+    args = parser.parse_args()
+
+    market = fetch_multi_timeframe_history(args.days, args.symbol.upper())
+    candles_5m, candles_15m, candles_1d = market["5m"], market["15m"], market["1d"]
+    if len(candles_5m) < 30 or len(candles_15m) < 40 or len(candles_1d) < 51:
+        raise RuntimeError(
+            "Insufficient closed-candle history: "
+            f"5m={len(candles_5m)}, 15m={len(candles_15m)}, 1d={len(candles_1d)}."
+        )
+
+    slippage = args.slippage_bps / 10000.0
+    overall = run_backtest(
+        candles_5m, candles_15m, candles_1d,
+        fee_rate=args.fee, slippage=slippage,
+        initial_capital=args.initial_capital,
+        position_fraction=args.position_fraction,
+    )
+    walk_forward = walk_forward_report(
+        candles_5m, candles_15m, candles_1d,
+        periods=5, holdout_fraction=0.20,
+        fee_rate=args.fee, slippage=slippage,
+        initial_capital=args.initial_capital,
+        position_fraction=args.position_fraction,
+    )
+    output = {
+        "symbol": args.symbol.upper(),
+        "period_days_requested": args.days,
+        "candles_closed": {key: len(value) for key, value in market.items()},
+        "from": datetime.fromtimestamp(candles_5m[0][0] / 1000, tz=timezone.utc).isoformat(),
+        "to": datetime.fromtimestamp(candles_5m[-1][0] / 1000, tz=timezone.utc).isoformat(),
+        "overall": {key: value for key, value in overall.items() if key != "trade_log"},
+        "walk_forward": walk_forward,
+    }
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "summary.json").write_text(json.dumps(output, indent=2, allow_nan=False))
+    trades = overall["trade_log"]
+    if trades:
+        with (out_dir / "trades.csv").open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=list(trades[0].keys()))
+            writer.writeheader()
+            writer.writerows(trades)
+    print(json.dumps(output, indent=2, allow_nan=False))
+
+
+if __name__ == "__main__":
+    main()
