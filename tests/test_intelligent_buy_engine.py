@@ -125,5 +125,35 @@ class IntelligentBuyConfigurationTests(unittest.TestCase):
         self.assertFalse(result["execution_allowed"])
 
 
+    def test_overlapping_breakouts_share_first_retest_but_later_breakout_can_retest_again(self):
+        rows = []
+        for index in range(13):
+            rows.append({
+                "timestamp": index * 300_000,
+                "open": 100.0,
+                "high": 105.0,
+                "low": 98.0,
+                "close": 100.0,
+                "volume": 10.0,
+            })
+        rows[2].update({"open": 105.0, "high": 110.0, "low": 104.0, "close": 108.0})
+        rows[5].update({"open": 110.0, "high": 112.0, "low": 109.0, "close": 111.0})
+        rows[6].update({"open": 111.0, "high": 113.0, "low": 110.0, "close": 112.0})
+        # The first retest is shared by both earlier breakouts and is too high
+        # for the final candle to confirm.
+        rows[7].update({"open": 112.0, "high": 114.0, "low": 110.5, "close": 113.0})
+        # A later breakout gets its own lower retest, which the final candle confirms.
+        rows[8].update({"open": 113.0, "high": 115.0, "low": 112.0, "close": 114.0})
+        rows[9].update({"open": 112.0, "high": 113.0, "low": 110.5, "close": 112.0})
+        rows[10].update({"open": 112.0, "high": 113.0, "low": 111.0, "close": 112.0})
+        rows[11].update({"open": 112.0, "high": 113.0, "low": 111.0, "close": 112.0})
+        rows[12].update({"open": 112.0, "high": 114.0, "low": 111.5, "close": 113.0})
+
+        level, confirmed = _sequential_breakout_retest(rows)
+        self.assertTrue(confirmed)
+        self.assertEqual(level, 110.0)
+
+
+
 if __name__ == "__main__":
     unittest.main()
