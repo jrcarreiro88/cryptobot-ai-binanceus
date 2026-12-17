@@ -81,3 +81,43 @@ The workflow `.github/workflows/multitimeframe-paper.yml` runs unit tests and th
 Never commit Binance.US or AI-provider keys to Git, source files, logs or chat. Use system-generated Binance.US HMAC Exchange API credentials, enable only the required Spot permission, disable withdrawals, and store secrets only in the deployment secret manager. This repository contains no withdrawal or transfer workflow.
 
 Trading can lose money. Fees, spread, slippage, market gaps, exchange outages, partial fills and API restrictions can materially change results. Backtests are simulations and do not guarantee future performance.
+
+
+## Latest empirical validation — 2026-12-17
+
+GitHub Actions run `49999370239` completed successfully on commit `b55766080aad3053a77d04d4e69d218980c2aebe`. The workflow compiled the Python modules, passed unit tests, completed both historical replays, and uploaded the artifact `multi-timeframe-paper-validation`.
+
+The reports use public Binance.US BTCUSD candles, 2 bps commission per side, 5 bps adverse slippage per side, and 95% of simulated equity per position. Starting equity is USD 10,000. These are research assumptions, not a user's available balance.
+
+| Metric | 180-day replay | 365-day replay |
+|---|---:|---:|
+| Closed trades | 30 | 53 |
+| Win rate | 26.67% | 24.53% |
+| Net P&L | -USD 1,022.43 | -USD 2,377.05 |
+| Return | -10.22% | -23.77% |
+| Profit factor | 0.609 | 0.404 |
+| Realized max drawdown | 14.88% | 23.77% |
+| Fees | USD 114.37 | USD 178.02 |
+| Positive development windows | 1/5 | 1/5 |
+
+The separate final holdout was also negative and weak-sample sized: 1 trade / -USD 435.17 / PF 0.0 in the 180-day run; 8 trades / -USD 732.15 / PF 0.220 in the 365-day run. Every walk-forward development window was also flagged weak-sample (fewer than 30 trades per window). Do not interpret the successful workflow as a successful strategy.
+
+Trade-log diagnostics:
+
+- 365-day exits: 34 STOP, 6 STOP_GAP, 12 TARGET, 1 TARGET_GAP.
+- 180-day exits: 17 STOP, 5 STOP_GAP, 8 TARGET.
+- 51 of 53 trades in the 365-day report used `SWEEP_VALUE_RECLAIM`; only 2 used `BOS_PULLBACK`.
+- 365-day gross P&L was -USD 2,199.03 before USD 178.02 of fees. Costs worsen the result but do not explain the underlying negative expectancy.
+- The reported drawdown is realized closed-trade equity drawdown; it excludes intratrade mark-to-market drawdown.
+
+**Decision: FAIL — keep the Neo Wilder strategy research-only; do not connect it to live order execution.** The current evidence does not meet PF > 1, positive holdout, adequate sample size, or walk-forward consistency requirements.
+
+Next research iteration must be a pre-registered, isolated ablation study rather than a parameter sweep against the same holdout:
+
+1. Diagnose `SWEEP_VALUE_RECLAIM` independently from `BOS_PULLBACK`; report trade count, gross/net expectancy, stop/target distribution, and drawdown by setup.
+2. Audit stop distance and reward/risk at entry, including gap exits and the same-candle stop-first assumption.
+3. Add intratrade mark-to-market drawdown and exposure reporting.
+4. Change one hypothesis at a time on development data only; freeze a fresh holdout before any retest.
+5. Require materially more than 30 trades in each evaluation segment before drawing conclusions.
+
+No live activation, production deployment, PR merge, or order submission was performed.
