@@ -233,6 +233,29 @@ class MultiTimeframePaperBacktestTests(unittest.TestCase):
         self.assertGreater(result["max_drawdown_percent"], 2.0)
         self.assertIn("mark-to-market", result["drawdown_basis"])
 
+    def test_summary_reports_net_performance_and_exit_reasons_by_setup(self):
+        from paper_backtest import _summary
+
+        trades = [
+            {"setup_type": "SWEEP_VALUE_RECLAIM", "net_pnl": 10.0,
+             "entry_fee": 0.2, "exit_fee": 0.2, "exit_reason": "TARGET"},
+            {"setup_type": "SWEEP_VALUE_RECLAIM", "net_pnl": -5.0,
+             "entry_fee": 0.2, "exit_fee": 0.2, "exit_reason": "STOP"},
+            {"setup_type": "BOS_PULLBACK", "net_pnl": -3.0,
+             "entry_fee": 0.1, "exit_fee": 0.1, "exit_reason": "STOP_GAP"},
+        ]
+
+        summary = _summary(trades, 1000.0, 1002.0)
+        breakdown = summary["setup_breakdown"]
+
+        self.assertEqual(breakdown["SWEEP_VALUE_RECLAIM"]["trades"], 2)
+        self.assertAlmostEqual(breakdown["SWEEP_VALUE_RECLAIM"]["net_pnl_usd"], 5.0)
+        self.assertAlmostEqual(breakdown["SWEEP_VALUE_RECLAIM"]["profit_factor"], 2.0)
+        self.assertEqual(breakdown["SWEEP_VALUE_RECLAIM"]["exit_reasons"],
+                         {"TARGET": 1, "STOP": 1})
+        self.assertEqual(breakdown["BOS_PULLBACK"]["trades"], 1)
+        self.assertAlmostEqual(breakdown["BOS_PULLBACK"]["profit_factor"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()
