@@ -140,6 +140,17 @@ class MultiTimeframePaperBacktestTests(unittest.TestCase):
         self.assertEqual(get.call_args.kwargs["params"]["interval"], "5m")
         self.assertEqual(get.call_args.kwargs["params"]["symbol"], "BTCUSD")
 
+    def test_completed_higher_timeframe_count_uses_inclusive_close_boundary(self):
+        import paper_backtest
+        self.assertTrue(
+            hasattr(paper_backtest, "_completed_count"),
+            "Historical replay should index higher-timeframe closes instead of rescanning every bar.",
+        )
+        opens = [0, 900_000, 1_800_000]
+        self.assertEqual(paper_backtest._completed_count(opens, 900_000, 899_999), 0)
+        self.assertEqual(paper_backtest._completed_count(opens, 900_000, 900_000), 1)
+        self.assertEqual(paper_backtest._completed_count(opens, 900_000, 1_800_000), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
