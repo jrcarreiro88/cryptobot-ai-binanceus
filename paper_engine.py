@@ -18,6 +18,8 @@ from paper_decision import evaluate_paper_intent
 
 
 FIVE_MINUTES_MS = 300_000
+FIFTEEN_MINUTES_MS = 900_000
+ONE_DAY_MS = 86_400_000
 
 
 def _json(value: Any) -> str:
@@ -196,6 +198,18 @@ class PaperEngine:
             raise ValueError("É necessário fornecer pelo menos um candle 5m fechado.")
         latest = five[-1]
         timestamp_ms = int(latest[0])
+        # Enforce a common decision-time cutoff across timeframes. A higher-
+        # timeframe candle is usable only when its scheduled close has passed
+        # by the close of the 5m decision candle.
+        decision_cutoff_ms = timestamp_ms + FIVE_MINUTES_MS - 1
+        fifteen = [
+            row for row in fifteen
+            if int(row[0]) + FIFTEEN_MINUTES_MS - 1 <= decision_cutoff_ms
+        ]
+        daily = [
+            row for row in daily
+            if int(row[0]) + ONE_DAY_MS - 1 <= decision_cutoff_ms
+        ]
         events: list[dict[str, Any]] = []
         intent = "HOLD"
         reason = "Aguardando análise."
