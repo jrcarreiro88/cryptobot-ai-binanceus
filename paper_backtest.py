@@ -12,6 +12,7 @@ import argparse
 import csv
 import json
 import time
+from bisect import bisect_right
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -27,6 +28,11 @@ ONE_DAY_MS = 24 * 60 * 60 * 1000
 def _completed_by(candles: list[list[Any]], interval_ms: int, cutoff_ms: int) -> list[list[Any]]:
     """Return only bars whose scheduled close is at or before cutoff_ms."""
     return [bar for bar in candles if int(bar[0]) + interval_ms <= cutoff_ms]
+
+
+def _completed_count(open_times: list[int], interval_ms: int, cutoff_ms: int) -> int:
+    """Count completed higher-timeframe bars with O(log n) lookup on sorted timestamps."""
+    return bisect_right(open_times, cutoff_ms - interval_ms)
 
 
 def _summary(trades: list[dict[str, Any]], initial_capital: float, ending_equity: float) -> dict[str, Any]:
@@ -93,6 +99,8 @@ def run_backtest(
             "trade_log": [], "assumptions": {"entry_fill": "next 5m open plus slippage"}
         }
 
+    open_times_15m = [int(bar[0]) for bar in candles_15m]
+    open_times_1d = [int(bar[0]) for bar in candles_1d]
     equity = float(initial_capital)
     trades: list[dict[str, Any]] = []
     position: dict[str, Any] | None = None
@@ -165,9 +173,11 @@ def run_backtest(
 
         # Do not re-enter on the same candle that closed a position.
         if position is None and pending_plan is None and not exited_this_bar and index + 1 < window_end:
-            closed_5m = _completed_by(candles_5m[:index + 1], FIVE_MINUTES_MS, decision_time)
-            closed_15m = _completed_by(candles_15m, FIFTEEN_MINUTES_MS, decision_time)
-            closed_1d = _completed_by(candles_1d, ONE_DAY_MS, decision_time)
+            closed_5m = candles_5m[:index + 1]
+            count_15m = _completed_count(open_times_15m, FIFTEEN_MINUTES_MS, decision_time)
+            count_1d = _completed_count(open_times_1d, ONE_DAY_MS, decision_time)
+            closed_15m = candles_15m[:count_15m]
+            closed_1d = candles_1d[:count_1d]
             signal = analyzer(closed_5m, closed_15m, closed_1d)
             if isinstance(signal, dict) and signal.get("signal") == "BUY":
                 reference = float(signal.get("entry_price", close))
