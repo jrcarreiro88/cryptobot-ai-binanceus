@@ -57,9 +57,11 @@ def run_backtest(
     *,
     fee_rate: float = 0.0002,
     slippage: float = 0.0005,
-    initial_capital: float = 1000.0,
+    initial_capital: float = 10000.0,
     position_fraction: float = 0.95,
     analyzer: Callable[..., dict[str, Any]] | None = None,
+    start_index: int = 0,
+    end_index: int | None = None,
 ) -> dict[str, Any]:
     """Replay a long-only spot strategy with no look-ahead and next-bar fills.
 
@@ -76,7 +78,9 @@ def run_backtest(
         raise ValueError("position_fraction must be in (0, 1].")
     if analyzer is None:
         from neo_wilder_strategy import analyze as analyzer
-    if not candles_5m:
+    window_start = max(0, int(start_index))
+    window_end = min(len(candles_5m), int(end_index) if end_index is not None else len(candles_5m))
+    if window_start < 0 or window_end <= window_start:
         return _summary([], initial_capital, initial_capital) | {
             "trade_log": [], "assumptions": {"entry_fill": "next 5m open plus slippage"}
         }
@@ -86,7 +90,8 @@ def run_backtest(
     position: dict[str, Any] | None = None
     pending_plan: dict[str, Any] | None = None
 
-    for index, candle in enumerate(candles_5m):
+    for index in range(window_start, window_end):
+        candle = candles_5m[index]
         open_time = int(candle[0])
         decision_time = open_time + FIVE_MINUTES_MS
         open_price, high, low, close = (float(candle[i]) for i in (1, 2, 3, 4))
@@ -148,7 +153,7 @@ def run_backtest(
                 exited_this_bar = True
 
         # Do not re-enter on the same candle that closed a position.
-        if position is None and pending_plan is None and not exited_this_bar and index + 1 < len(candles_5m):
+        if position is None and pending_plan is None and not exited_this_bar and index + 1 < window_end:
             closed_5m = _completed_by(candles_5m[:index + 1], FIVE_MINUTES_MS, decision_time)
             closed_15m = _completed_by(candles_15m, FIFTEEN_MINUTES_MS, decision_time)
             closed_1d = _completed_by(candles_1d, ONE_DAY_MS, decision_time)
@@ -169,7 +174,7 @@ def run_backtest(
 
     # Close any remaining position conservatively at the last completed close.
     if position is not None:
-        last = candles_5m[-1]
+        last = candles_5m[window_end - 1]
         exit_price = float(last[4]) * (1.0 - slippage)
         exit_quote = exit_price * float(position["quantity"])
         exit_fee = exit_quote * fee_rate
@@ -204,3 +209,82 @@ def run_backtest(
         "higher_timeframes": "only bars closed by the 5m decision timestamp",
     }
     return result
+
+
+def walk_forward_report(
+    candles_5m: list[list[Any]],
+    candles_15m: list[list[Any]],
+    candles_1d: list[list[Any]],
+    *,
+    periods: int = 5,
+    holdout_fraction: float = 0.20,
+    fee_rate: float = 0.0002,
+    slippage: float = 0.0005,
+    initial_capital: float = 10000.0,
+    position_fraction: float = 0.95,
+    analyzer: Callable[..., dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Evaluate sequential development windows and one untouched final time slice.
+
+    Each window starts flat with the same initial capital, while indicators and
+    higher-timeframe context may use only candles closed before each decision.
+    No trades or positions are carried from one window into another.
+    """
+    if periods < 1:
+        raise ValueError("periods must be at least 1.")
+    if not 0 < holdout_fraction < 1:
+        raise ValueError("holdout_fraction must be between 0 and 1.")
+    if len(candles_5m) < periods + 2:
+        raise ValueError("Not enough 5m candles for the requested windows and holdout.")
+
+    development_end = int(len(candles_5m) * (1.0 - holdout_fraction))
+    period_length = development_end // periods
+    if period_length < 1 or development_end >= len(candles_5m):
+        raise ValueError("Not enough candles for non-empty development and holdout windows.")
+
+    windows = []
+    for period in range(periods):
+        window_start = period * period_length
+        window_end = development_end if period == periods - 1 else (period + 1) * period_length
+        summary = run_backtest(
+            candles_5m, candles_15m, candles_1d,
+            fee_rate=fee_rate, slippage=slippage,
+            initial_capital=initial_capital,
+            position_fraction=position_fraction,
+            analyzer=analyzer,
+            start_index=window_start,
+            end_index=window_end,
+        )
+        windows.append({
+            "period": period + 1,
+            "start_index": window_start,
+            "end_index": window_end,
+            "start_time_ms": int(candles_5m[window_start][0]),
+            "end_time_ms": int(candles_5m[window_end - 1][0]) + FIVE_MINUTES_MS,
+            **{key: value for key, value in summary.items() if key != "trade_log"},
+        })
+
+    holdout = run_backtest(
+        candles_5m, candles_15m, candles_1d,
+        fee_rate=fee_rate, slippage=slippage,
+        initial_capital=initial_capital,
+        position_fraction=position_fraction,
+        analyzer=analyzer,
+        start_index=development_end,
+        end_index=len(candles_5m),
+    )
+    positive_periods = sum(1 for item in windows if item["net_pnl_usd"] > 0)
+    return {
+        "walk_forward_periods": periods,
+        "development_positive_periods": positive_periods,
+        "development_consistency": positive_periods / periods,
+        "development_windows": windows,
+        "final_holdout": {
+            "start_index": development_end,
+            "end_index": len(candles_5m),
+            "start_time_ms": int(candles_5m[development_end][0]),
+            "end_time_ms": int(candles_5m[-1][0]) + FIVE_MINUTES_MS,
+            **{key: value for key, value in holdout.items() if key != "trade_log"},
+        },
+        "holdout_is_separate": True,
+    }
