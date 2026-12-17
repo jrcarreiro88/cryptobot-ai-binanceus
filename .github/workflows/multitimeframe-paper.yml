@@ -7,6 +7,7 @@ on:
       - "paper_backtest.py"
       - "neo_wilder_strategy.py"
       - "tests/test_paper_backtest.py"
+      - "tests/test_neo_wilder_strategy.py"
       - ".github/workflows/multitimeframe-paper.yml"
 
 jobs:
