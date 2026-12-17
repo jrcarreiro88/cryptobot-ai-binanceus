@@ -57,6 +57,29 @@ class PaperEngineTests(unittest.TestCase):
         self.assertAlmostEqual(position["entry_price"], 105.105)
         self.assertGreater(position["quantity"], 0)
 
+    def test_entry_is_cancelled_when_next_open_gaps_above_target(self):
+        engine = self.engine()
+        engine.process_closed_candles([candle(0)], [candle(0)], [candle(0)])
+        result = engine.process_closed_candles(
+            [candle(0), candle(300000, open_price=125.0)],
+            [candle(0)], [candle(0)]
+        )
+        snapshot = engine.snapshot()
+        self.assertEqual(result["events"][0]["type"], "ENTRY_CANCELLED")
+        self.assertIsNone(snapshot["position"])
+        self.assertIsNone(snapshot["pending_entry"])
+        self.assertEqual(len(snapshot["trades"]), 0)
+
+    def test_entry_is_cancelled_when_next_open_gaps_below_stop(self):
+        engine = self.engine()
+        engine.process_closed_candles([candle(0)], [candle(0)], [candle(0)])
+        result = engine.process_closed_candles(
+            [candle(0), candle(300000, open_price=85.0)],
+            [candle(0)], [candle(0)]
+        )
+        self.assertEqual(result["events"][0]["type"], "ENTRY_CANCELLED")
+        self.assertIsNone(engine.snapshot()["position"])
+
     def test_reprocessing_same_closed_candle_is_idempotent(self):
         calls = []
         def analyzer(*args):
