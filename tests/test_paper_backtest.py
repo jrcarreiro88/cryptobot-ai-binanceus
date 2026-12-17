@@ -114,6 +114,31 @@ class MultiTimeframePaperBacktestTests(unittest.TestCase):
             for i in range(len(windows) - 1)
         ))
 
+    def test_history_fetch_excludes_the_currently_open_candle(self):
+        import paper_backtest
+        from unittest.mock import Mock, patch
+
+        self.assertTrue(
+            hasattr(paper_backtest, "fetch_history"),
+            "PAPER replay needs a public-history loader for reproducible Binance.US tests.",
+        )
+        now_ms = 86_400_000
+        rows = [
+            [0, "100", "101", "99", "100", "10"],
+            [86_100_000, "100", "101", "99", "100", "10"],
+            [86_400_000, "100", "101", "99", "100", "10"],
+        ]
+        response = Mock()
+        response.json.return_value = rows
+        response.raise_for_status.return_value = None
+        with patch("paper_backtest.time.time", return_value=now_ms / 1000):
+            with patch("paper_backtest.requests.get", return_value=response) as get:
+                result = paper_backtest.fetch_history("5m", days=1)
+
+        self.assertEqual([row[0] for row in result], [0, 86_100_000])
+        self.assertEqual(get.call_args.kwargs["params"]["interval"], "5m")
+        self.assertEqual(get.call_args.kwargs["params"]["symbol"], "BTCUSD")
+
 
 if __name__ == "__main__":
     unittest.main()
