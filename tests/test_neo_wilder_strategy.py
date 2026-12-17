@@ -83,10 +83,10 @@ class NeoWilderStrategyTests(unittest.TestCase):
 
     def test_multi_confluence_bullish_reversal_emits_bounded_long_setup(self):
         five, fifteen, daily = make_5m(), make_15m(), make_daily()
-        mocked_highs = [(70, 100.5), (100, 105.0)]
-        mocked_lows = [(60, 98.0), (95, 99.5)]
+        mocked_highs = [(46, 100.5), (76, 105.0)]
+        mocked_lows = [(36, 98.0), (71, 99.5)]
         with patch("neo_wilder_strategy.confirmed_swings", return_value=(mocked_highs, mocked_lows)), \
-             patch("neo_wilder_strategy._bullish_bos", return_value=(115, 103.0)), \
+             patch("neo_wilder_strategy._bullish_bos", return_value=(91, 103.0)), \
              patch("neo_wilder_strategy.volume_profile_poc", return_value=100.5), \
              patch("neo_wilder_strategy.session_vwap_bands", return_value=(100.6, 101.0, 100.2)), \
              patch("neo_wilder_strategy._order_block", return_value=(100.0, 100.5)):
@@ -100,7 +100,7 @@ class NeoWilderStrategyTests(unittest.TestCase):
 
     def test_low_confluence_holds_instead_of_forcing_a_trade(self):
         five, fifteen, daily = make_5m(), make_15m(), make_daily()
-        with patch("neo_wilder_strategy.confirmed_swings", return_value=([(70, 100.5), (100, 105.0)], [(60, 98.0), (95, 99.5)])), \
+        with patch("neo_wilder_strategy.confirmed_swings", return_value=([(46, 100.5), (76, 105.0)], [(36, 98.0), (71, 99.5)])), \
              patch("neo_wilder_strategy._bullish_bos", return_value=None), \
              patch("neo_wilder_strategy.volume_profile_poc", return_value=98.0), \
              patch("neo_wilder_strategy.session_vwap_bands", return_value=(98.0, 99.0, 97.0)), \
