@@ -24,7 +24,12 @@ def _valid_1m(rows: list[dict[str, Any]]) -> bool:
             return False
         try:
             ts = row["timestamp"]
-            o, h, lo, c, v = (float(row[k]) for k in ("open", "high", "low", "close", "volume"))
+            raw_ohlcv = [row[k] for k in ("open", "high", "low", "close", "volume")]
+            # bool is an int in Python; reject it before float conversion so
+            # True/False cannot silently become synthetic market prices/volume.
+            if any(isinstance(value, bool) for value in raw_ohlcv):
+                return False
+            o, h, lo, c, v = (float(value) for value in raw_ohlcv)
         except (KeyError, TypeError, ValueError):
             return False
         if isinstance(ts, bool) or not isinstance(ts, int) or ts < 0:
@@ -237,6 +242,8 @@ def run_historical_paper_backtest(
         "final_btc_balance": paper.btc_balance,
         "equity_curve": equity_curve,
         "ledger": fills,
+        "decision_history": paper.decision_history,
+        "decision_event_count": len(paper.decision_history),
         "limitations": [
             "Profit Factor and realized sell-portion count are calculated from FIFO-matched sells; open inventory remains marked-to-market separately.",
             "Warmup candles before trade_start_timestamp build indicator context only and are excluded from OOS equity and drawdown metrics.",

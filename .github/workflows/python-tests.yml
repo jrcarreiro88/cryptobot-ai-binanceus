@@ -1,12 +1,22 @@
 name: Python tests
 on:
+  # Run push validation on the protected default branch. Feature branches
+  # are validated by their pull_request event, avoiding duplicate expensive jobs.
   push:
-    branches: ["**"]
-  pull_request:
     branches: ["main"]
+  pull_request:
+    # Validate stacked PRs too, including PRs targeting another PR branch.
+    branches: ["**"]
+# Keep only the newest validation for this PR branch; superseded queued
+# runs should not consume runner capacity.
+concurrency:
+  group: python-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -19,10 +29,16 @@ jobs:
         run: python backtest_intraday.py --days 180 --fee 0.0002 --slippage-bps 5 --out backtest-results-180d
       - name: Historical backtest (365 days) with fees and slippage
         run: python backtest_intraday.py --days 365 --fee 0.0002 --slippage-bps 5 --out backtest-results-365d
+      - name: SUPER BRAIN PAPER validation (180 days)
+        run: python run_paper_validation.py --days 180 --output paper-results-180d.json
+      - name: SUPER BRAIN PAPER validation (365 days)
+        run: python run_paper_validation.py --days 365 --output paper-results-365d.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: intraday-backtest-results
+          name: btc-brain-validation-results
           path: |
             backtest-results-180d/
             backtest-results-365d/
+            paper-results-180d.json
+            paper-results-365d.json

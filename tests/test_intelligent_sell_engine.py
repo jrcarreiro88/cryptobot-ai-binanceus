@@ -43,6 +43,21 @@ class IntelligentSellEngineValidationTests(unittest.TestCase):
         self.assertEqual(result["action"], "HOLD")
         self.assertEqual(result["reason"], "invalid_market_data_or_inventory")
 
+    def test_boolean_ohlcv_values_fail_closed(self):
+        for field in ("open", "high", "low", "close", "volume"):
+            rows = candles()
+            rows[-1][field] = True
+            result = evaluate_sell_intelligence(rows, free_btc=0.01)
+            self.assertEqual(result["action"], "HOLD")
+            self.assertEqual(result["reason"], "invalid_market_data_or_inventory")
+
+    def test_missing_timestamp_fails_closed(self):
+        rows = candles()
+        del rows[-1]["timestamp"]
+        result = evaluate_sell_intelligence(rows, free_btc=0.01)
+        self.assertEqual(result["action"], "HOLD")
+        self.assertEqual(result["reason"], "invalid_market_data_or_inventory")
+
     def test_boolean_or_non_integer_confirmation_count_is_rejected(self):
         for value in (True, 1.5, 0):
             result = evaluate_sell_intelligence(
@@ -58,6 +73,12 @@ class IntelligentSellEngineValidationTests(unittest.TestCase):
             )
             self.assertEqual(result["action"], "HOLD")
             self.assertEqual(result["reason"], "invalid_configuration")
+
+    def test_boolean_and_string_inventory_fail_closed(self):
+        for amount in (True, False, "0.01", None):
+            result = evaluate_sell_intelligence(candles(), free_btc=amount)
+            self.assertEqual(result["action"], "HOLD")
+            self.assertEqual(result["sellable_btc"], 0.0)
 
     def test_short_or_negative_inventory_never_generates_sell(self):
         for amount in (0.0, -0.01):

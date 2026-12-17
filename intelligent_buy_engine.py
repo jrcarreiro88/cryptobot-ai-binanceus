@@ -17,6 +17,8 @@ def _valid_candles(candles: List[Dict[str, Any]]) -> bool:
     for row in candles:
         if not isinstance(row, dict):
             return False
+        if any(isinstance(row.get(key), bool) for key in required):
+            return False
         try:
             values = [float(row[key]) for key in required]
         except (KeyError, TypeError, ValueError):
@@ -26,15 +28,14 @@ def _valid_candles(candles: List[Dict[str, Any]]) -> bool:
         o, h, lo, c, v = values
         if lo <= 0 or h < max(o, c, lo) or lo > min(o, c) or v < 0:
             return False
+        # Every bar must carry a strictly increasing Unix-ms timestamp.
+        # Missing timestamps can hide gaps or permit unordered candles.
         ts = row.get("timestamp")
-        if ts is not None:
-            # Exchange candle timestamps are Unix milliseconds (integer).
-            # Reject strings: lexicographic ordering can misorder numeric times.
-            if isinstance(ts, bool) or not isinstance(ts, int) or ts < 0:
-                return False
-            if previous_ts is not None and ts <= previous_ts:
-                return False
-            previous_ts = ts
+        if isinstance(ts, bool) or not isinstance(ts, int) or ts < 0:
+            return False
+        if previous_ts is not None and ts <= previous_ts:
+            return False
+        previous_ts = ts
     return True
 
 
@@ -57,7 +58,13 @@ def _confirmed_swings(candles: List[Dict[str, Any]], left: int = 2,
 
 
 def _sequential_breakout_retest(candles: List[Dict[str, Any]]) -> tuple[Optional[float], bool]:
-    """Require distinct closed bars: confirmed pivot, breakout, later retest, then confirmation."""
+    """Require distinct closed bars: confirmed pivot, breakout, later retest, then confirmation.
+
+    Scan each candidate pivot's post-pivot candles once. Multiple breakouts
+    before the same first retest share that retest, exactly as in the
+    chronological breakout/retest definition, avoiding a nested rescan for
+    every breakout attempt.
+    """
     left = right = 2
     last_pivot = len(candles) - right - 2  # leave room for breakout, retest and final confirmation
     candidates: List[tuple[int, float]] = []
@@ -67,35 +74,33 @@ def _sequential_breakout_retest(candles: List[Dict[str, Any]]) -> tuple[Optional
         if high == max(float(x["high"]) for x in window):
             candidates.append((i, high))
 
+    final = candles[-1]
+    final_open = float(final["open"])
+    final_close = float(final["close"])
+    if final_close <= final_open:
+        return None, False
+
     # Most recent resistance that was subsequently broken and retested.
+    # A single pass per pivot is sufficient: every breakout since the last
+    # invalidating close shares the first qualifying retest. Once that retest
+    # is evaluated, later breakouts start a new attempt.
     for pivot_index, level in reversed(candidates):
-        breakout_index = None
-        for j in range(pivot_index + right + 1, len(candles) - 2):
-            if float(candles[j]["close"]) > level:
-                breakout_index = j
-                break
-        if breakout_index is None:
+        if final_close <= level:
             continue
+        active_breakout = False
+        for index in range(pivot_index + right + 1, len(candles) - 1):
+            close = float(candles[index]["close"])
+            if close < level:
+                active_breakout = False
+            elif active_breakout and float(candles[index]["low"]) <= level * 1.003:
+                if final_close > close:
+                    return level, True
+                active_breakout = False
 
-        retest_index = None
-        for k in range(breakout_index + 1, len(candles) - 1):
-            retest_low = float(candles[k]["low"])
-            retest_close = float(candles[k]["close"])
-            if retest_low <= level * 1.003 and retest_close >= level:
-                retest_index = k
-                break
-            # A decisive close below the broken level invalidates this breakout.
-            if retest_close < level:
-                break
-        if retest_index is None:
-            continue
-
-        final = candles[-1]
-        final_open = float(final["open"])
-        final_close = float(final["close"])
-        retest_close = float(candles[retest_index]["close"])
-        if final_close > level and final_close > final_open and final_close > retest_close:
-            return level, True
+            # Breakout bars end at len(candles)-3; the penultimate candle
+            # can only be a retest, never a newly eligible breakout.
+            if index <= len(candles) - 3 and close > level:
+                active_breakout = True
     return None, False
 
 def evaluate_buy_intelligence(
@@ -182,6 +187,37 @@ def evaluate_buy_intelligence(
             "swing_high": swing_high,
             "swing_low": swing_low,
         }
+
+    # Do not chase a breakout after price has already moved materially
+    # away from the reclaimed level. Use recent true range (ATR) so the
+    # extension limit scales with the instrument's current volatility.
+    if sequential_retest and sequential_level is not None:
+        recent = rows[-15:]
+        true_ranges = []
+        previous_close = float(recent[0]["close"])
+        for candle in recent[1:]:
+            candle_high = float(candle["high"])
+            candle_low = float(candle["low"])
+            true_ranges.append(max(
+                candle_high - candle_low,
+                abs(candle_high - previous_close),
+                abs(candle_low - previous_close),
+            ))
+            previous_close = float(candle["close"])
+        atr = sum(true_ranges) / len(true_ranges) if true_ranges else 0.0
+        max_extension = max(1.5 * atr, sequential_level * 0.003)
+        if close - sequential_level > max_extension:
+            return {
+                **hold,
+                "reason": "entry_too_extended_from_breakout",
+                "evidence": evidence + ["breakout_entry_exceeds_atr_extension_limit"],
+                "entry": close,
+                "swing_high": swing_high,
+                "swing_low": swing_low,
+                "breakout_level": sequential_level,
+                "breakout_extension": close - sequential_level,
+                "max_allowed_extension": max_extension,
+            }
 
     entry = close
     recent_lows = [float(x["low"]) for x in rows[-6:-1]]

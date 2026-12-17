@@ -41,15 +41,20 @@ def coordinate_decision(
         evidence = payload.get("evidence", [])
         if not isinstance(evidence, list) or any(not isinstance(item, str) for item in evidence):
             return {**result, "reason": "invalid_engine_evidence"}
-    if buy_result.get("action") not in {"BUY", "HOLD"} or sell_result.get("action") not in {"SELL", "HOLD"}:
+    buy_action = buy_result.get("action")
+    sell_action = sell_result.get("action")
+    if (not isinstance(buy_action, str) or buy_action not in {"BUY", "HOLD"}
+            or not isinstance(sell_action, str) or sell_action not in {"SELL", "HOLD"}):
         return {**result, "reason": "invalid_engine_action"}
     if regime_result.get("execution_allowed") is not False:
         return {**result, "reason": "regime_engine_not_research_only"}
 
     regime = regime_result.get("regime")
-    if regime not in {"TREND_UP", "TREND_DOWN", "RANGE", "HIGH_VOLATILITY", "UNKNOWN"}:
+    if not isinstance(regime, str) or regime not in {"TREND_UP", "TREND_DOWN", "RANGE", "HIGH_VOLATILITY", "UNKNOWN"}:
         return {**result, "reason": "unknown_market_regime"}
-    if regime in {"RANGE", "HIGH_VOLATILITY", "UNKNOWN"}:
+    # RANGE/UNKNOWN block new decisions. HIGH_VOLATILITY blocks BUY, but
+    # must not automatically veto a confirmed, inventory-backed risk-reducing SELL.
+    if regime in {"RANGE", "UNKNOWN"}:
         return {**result, "reason": "market_regime_blocks_new_risk", "regime": regime}
 
     buy_permission = regime_result.get("allow_buy_research")
@@ -84,22 +89,34 @@ def coordinate_decision(
     if sell_signal:
         if not has_position or inventory <= 0:
             return {**result, "reason": "no_sellable_spot_inventory", "regime": regime}
-        if regime != "TREND_DOWN" or sell_permission is not True:
+        # In high volatility, allow only a validated SELL against existing
+        # free spot inventory; never permit a new BUY from that regime.
+        high_volatility_exit = regime == "HIGH_VOLATILITY"
+        if not high_volatility_exit and (regime != "TREND_DOWN" or sell_permission is not True):
             return {**result, "reason": "regime_does_not_confirm_sell", "regime": regime}
         raw_sell_quantity = sell_result.get("sellable_btc", 0.0)
-        if isinstance(raw_sell_quantity, bool):
+        raw_engine_inventory = sell_result.get("free_btc")
+        if isinstance(raw_sell_quantity, bool) or isinstance(raw_engine_inventory, bool):
             return {**result, "reason": "sell_engine_inventory_or_safety_check_failed", "regime": regime}
         try:
             requested_sell_btc = float(raw_sell_quantity)
+            engine_inventory = float(raw_engine_inventory)
         except (TypeError, ValueError):
             return {**result, "reason": "sell_engine_inventory_or_safety_check_failed", "regime": regime}
+        sell_evidence = sell_result.get("evidence", [])
         if (not sell_ok or not isfinite(requested_sell_btc)
-                or requested_sell_btc <= 0 or requested_sell_btc > inventory):
+                or not isfinite(engine_inventory) or engine_inventory <= 0
+                or requested_sell_btc <= 0 or requested_sell_btc > inventory
+                or requested_sell_btc > engine_inventory or not sell_evidence):
             return {**result, "reason": "sell_engine_inventory_or_safety_check_failed", "regime": regime}
         return {
             **result,
             "action": "SELL",
-            "reason": "sell_setup_and_downtrend_research_confirmed",
+            "reason": (
+                "high_volatility_risk_reduction_sell"
+                if high_volatility_exit
+                else "sell_setup_and_downtrend_research_confirmed"
+            ),
             "evidence": list(sell_result.get("evidence", [])) + list(regime_result.get("evidence", [])),
             "regime": regime,
             "sellable_btc": requested_sell_btc,

@@ -12,6 +12,8 @@ def _valid(candles: List[Dict[str, Any]]) -> bool:
     for row in candles:
         if not isinstance(row, dict):
             return False
+        if any(isinstance(row.get(key), bool) for key in ("open", "high", "low", "close", "volume")):
+            return False
         try:
             o, h, lo, c, v = (float(row[k]) for k in ("open", "high", "low", "close", "volume"))
         except (KeyError, TypeError, ValueError):
@@ -20,15 +22,14 @@ def _valid(candles: List[Dict[str, Any]]) -> bool:
             return False
         if lo <= 0 or h < max(o, c, lo) or lo > min(o, c) or v < 0:
             return False
+        # Every bar must carry a strictly increasing Unix-ms timestamp.
+        # Missing timestamps can hide gaps or permit unordered candles.
         ts = row.get("timestamp")
-        if ts is not None:
-            # Exchange candle timestamps are Unix milliseconds (integer).
-            # Reject strings: lexicographic ordering can misorder numeric times.
-            if isinstance(ts, bool) or not isinstance(ts, int) or ts < 0:
-                return False
-            if previous_ts is not None and ts <= previous_ts:
-                return False
-            previous_ts = ts
+        if isinstance(ts, bool) or not isinstance(ts, int) or ts < 0:
+            return False
+        if previous_ts is not None and ts <= previous_ts:
+            return False
+        previous_ts = ts
     return True
 
 
@@ -51,9 +52,11 @@ def evaluate_sell_intelligence(
         "execution_allowed": False,
         "short_allowed": False,
     }
+    if isinstance(free_btc, bool) or not isinstance(free_btc, (int, float)):
+        return hold
     try:
         inventory = float(free_btc)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return hold
     if not isfinite(inventory) or inventory <= 0 or not _valid(candles):
         return hold

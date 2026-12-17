@@ -14,6 +14,12 @@ class PaperBacktestDataTests(unittest.TestCase):
         self.assertFalse(_valid_1m([row(0), row(120_000), row(60_000)]))
         self.assertFalse(_valid_1m([row(0), row(0)]))
 
+    def test_rejects_boolean_ohlcv_values_instead_of_coercing_to_float(self):
+        for field in ("open", "high", "low", "close", "volume"):
+            rows = [row(0), row(60_000)]
+            rows[1][field] = True
+            self.assertFalse(_valid_1m(rows), field)
+
     def test_aggregates_only_complete_aligned_bars(self):
         rows = [row(i * 60_000, 100 + i) for i in range(5)]
         bars = _aggregate(rows, 5)

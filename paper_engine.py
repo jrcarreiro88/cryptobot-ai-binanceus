@@ -30,6 +30,8 @@ class PaperEngine:
         self.fee_rate = float(fee_rate)
         self.slippage_rate = float(slippage_rate)
         self.ledger: list[dict[str, Any]] = []
+        # One immutable research event per evaluated decision, including HOLD.
+        self.decision_history: list[dict[str, Any]] = []
         self._last_timestamp: int | None = None
 
     def process_decision(
@@ -44,7 +46,9 @@ class PaperEngine:
         def reject(reason: str) -> dict[str, Any]:
             return {"status": "REJECTED", "reason": reason, "mode": "PAPER"}
 
-        if action not in {"BUY", "SELL", "HOLD"}:
+        # Guard the membership test: lists/dicts and other unhashable values
+        # must be rejected as malformed input, not raise TypeError.
+        if not isinstance(action, str) or action not in {"BUY", "SELL", "HOLD"}:
             return reject("invalid_action")
         if isinstance(price, bool) or not isinstance(price, (int, float)) or not isfinite(price) or price <= 0:
             return reject("invalid_price")

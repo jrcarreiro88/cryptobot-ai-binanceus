@@ -1,5 +1,6 @@
 """Read-only status page for the single selected BTC 1m Blue Line Spot strategy."""
 import json
+import math
 import os
 import sqlite3
 from datetime import datetime, timezone
@@ -434,6 +435,78 @@ def dashboard_snapshot(con, exchange=None, live_mode=False):
     }
 
 
+def dashboard_chart_snapshot(exchange, con=None, live_mode=False):
+    """Return public OHLCV chart data; never expose wallet balances or private trade history."""
+    if exchange is None:
+        return {"updated_at": datetime.now(timezone.utc).isoformat(),
+                "current_price": None, "bars": [], "position": None,
+                "strategy_signal": {}, "events": [], "activity": []}
+    try:
+        raw_bars = exchange.fetch_ohlcv("BTC/USD", timeframe="1m", limit=120)
+        bars = []
+        for row in raw_bars or []:
+            if not isinstance(row, (list, tuple)) or len(row) < 6:
+                continue
+            timestamp, open_, high, low, close, volume = row[:6]
+            if isinstance(timestamp, bool) or not isinstance(timestamp, (int, float)):
+                continue
+            if not math.isfinite(float(timestamp)) or timestamp <= 0:
+                continue
+            if any(isinstance(value, bool) for value in (open_, high, low, close, volume)):
+                continue
+            try:
+                values = [float(open_), float(high), float(low), float(close), float(volume)]
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not all(math.isfinite(value) for value in values):
+                continue
+            open_value, high_value, low_value, close_value, volume_value = values
+            if min(values[:4]) <= 0 or volume_value < 0:
+                continue
+            if high_value < max(open_value, close_value) or low_value > min(open_value, close_value):
+                continue
+            if high_value < low_value:
+                continue
+            bars.append({"time": int(timestamp // 1000), "open": open_value,
+                         "high": high_value, "low": low_value,
+                         "close": close_value, "volume": volume_value})
+        # Normalize exchange responses before charting: chronological order,
+        # one candle per timestamp, with the last valid row winning duplicates.
+        bars_by_time = {bar["time"]: bar for bar in bars}
+        bars = [bars_by_time[key] for key in sorted(bars_by_time)]
+        price = None
+        try:
+            ticker = exchange.fetch_ticker("BTC/USD")
+            candidate = float(ticker.get("last"))
+            if math.isfinite(candidate) and candidate > 0:
+                price = candidate
+        except Exception:
+            pass
+        state = _read_state(con, "live_state" if live_mode else "bot_state") if con else {}
+        # This endpoint is unauthenticated and public: never serialize wallet
+        # positions, balances, or private execution history into chart responses.
+        signal = state.get("pine_scalping_candidate")
+        public_signal = {}
+        if isinstance(signal, dict):
+            for key in ("signal", "reason", "rsi", "ema_fast", "ema_slow",
+                        "volume_ratio", "atr", "mid_line", "range_high", "range_low"):
+                value = signal.get(key)
+                if isinstance(value, str):
+                    public_signal[key] = value
+                elif isinstance(value, (int, float)) and not isinstance(value, bool):
+                    numeric_value = float(value)
+                    if math.isfinite(numeric_value):
+                        public_signal[key] = numeric_value
+        return {"updated_at": datetime.now(timezone.utc).isoformat(),
+                "current_price": price, "bars": bars, "position": None,
+                "strategy_signal": public_signal, "events": [], "activity": []}
+    except Exception as exc:
+        return {"updated_at": datetime.now(timezone.utc).isoformat(),
+                "current_price": None, "bars": [], "position": None,
+                "strategy_signal": {}, "events": [], "activity": [],
+                "error": type(exc).__name__}
+
+
 def make_handler(database_path, exchange, live_mode):
     """Build a read-only HTTP handler that uses a separate SQLite connection per request."""
     class Handler(BaseHTTPRequestHandler):
@@ -461,7 +534,7 @@ def make_handler(database_path, exchange, live_mode):
                 self.wfile.write(body)
                 return
 
-            if path != "/api/dashboard":
+            if path not in ("/api/dashboard", "/api/chart"):
                 self.send_error(404)
                 return
 
@@ -469,21 +542,27 @@ def make_handler(database_path, exchange, live_mode):
                 request_connection = sqlite3.connect(database_path, timeout=10)
                 try:
                     request_connection.execute("PRAGMA query_only = ON")
-                    snapshot = dashboard_snapshot(request_connection, exchange, live_mode)
+                    if path == "/api/chart":
+                        snapshot = dashboard_chart_snapshot(exchange, request_connection, live_mode)
+                    else:
+                        snapshot = dashboard_snapshot(request_connection, exchange, live_mode)
                 finally:
                     request_connection.close()
             else:
-                snapshot = {
-                    "updated_at": datetime.now(timezone.utc).isoformat(),
-                    "mode": "LIVE" if live_mode else "PAPER",
-                    "live_strategy_enabled": False,
-                    "runtime": "Indisponível",
-                    "last_cycle_at": None,
-                    "last_signal": "HOLD",
-                    "pine_scalping_candidate": None,
-                    "price": None,
-                    "safety": ["Painel somente leitura", "Leitura do banco indisponível"],
-                }
+                if path == "/api/chart":
+                    snapshot = dashboard_chart_snapshot(exchange, None, live_mode)
+                else:
+                    snapshot = {
+                        "updated_at": datetime.now(timezone.utc).isoformat(),
+                        "mode": "LIVE" if live_mode else "PAPER",
+                        "live_strategy_enabled": False,
+                        "runtime": "Indisponível",
+                        "last_cycle_at": None,
+                        "last_signal": "HOLD",
+                        "pine_scalping_candidate": None,
+                        "price": None,
+                        "safety": ["Painel somente leitura", "Leitura do banco indisponível"],
+                    }
 
             data = json.dumps(snapshot, separators=(",", ":"), default=str).encode("utf-8")
             self.send_response(200)

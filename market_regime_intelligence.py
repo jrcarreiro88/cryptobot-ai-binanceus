@@ -11,6 +11,7 @@ from typing import Any, Dict, List
 def _valid(rows: List[Dict[str, Any]]) -> bool:
     if not isinstance(rows, list) or len(rows) < 30:
         return False
+    previous_ts = None
     for row in rows:
         if not isinstance(row, dict):
             return False
@@ -22,6 +23,14 @@ def _valid(rows: List[Dict[str, Any]]) -> bool:
             return False
         if lo <= 0 or h < max(o, c, lo) or lo > min(o, c) or v < 0:
             return False
+        # Every bar must carry a strictly increasing Unix-ms timestamp.
+        # Missing timestamps can hide gaps or permit unordered candles.
+        ts = row.get("timestamp")
+        if isinstance(ts, bool) or not isinstance(ts, int) or ts < 0:
+            return False
+        if previous_ts is not None and ts <= previous_ts:
+            return False
+        previous_ts = ts
     return True
 
 
@@ -43,8 +52,13 @@ def classify_market_regime(
     }
     if not _valid(candles):
         return unknown
-    if (volatility_window < 5 or volatility_window >= len(candles)
+    if (isinstance(volatility_window, bool) or not isinstance(volatility_window, int)
+            or volatility_window < 5 or volatility_window >= len(candles)
+            or isinstance(high_volatility_multiple, bool)
+            or not isinstance(high_volatility_multiple, (int, float))
             or not isfinite(high_volatility_multiple) or high_volatility_multiple <= 1
+            or isinstance(trend_efficiency_threshold, bool)
+            or not isinstance(trend_efficiency_threshold, (int, float))
             or not isfinite(trend_efficiency_threshold)
             or not 0 < trend_efficiency_threshold < 1):
         return {**unknown, "reason": "invalid_configuration"}

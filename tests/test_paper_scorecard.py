@@ -5,9 +5,9 @@ from paper_scorecard import evaluate_paper_scorecard
 
 def block(count=25, pf=1.2, realized=5.0, net=4.0, dd=10.0, status="OK"):
     return {
-        "realized_sell_portions": count,
-        "profit_factor": pf,
-        "realized_net_pnl_usd": realized,
+        "closed_entry_lot_count": count,
+        "closed_entry_lot_profit_factor": pf,
+        "closed_entry_lot_net_pnl_usd": realized,
         "net_pnl_usd": net,
         "max_drawdown_pct": dd,
         "realized_metrics_status": status,
@@ -26,16 +26,25 @@ class PaperScorecardTests(unittest.TestCase):
         self.assertEqual(result["status"], "APPROVED_FOR_PAPER_FORWARD")
         self.assertFalse(result["live_trading_authorized"])
 
-    def test_one_insufficient_window_blocks_entire_scorecard(self):
+    def test_one_insufficient_closed_entry_lot_blocks_entire_scorecard(self):
         result = self.score(wf=[block(), block(count=19)], holdout=block())
         self.assertEqual(result["status"], "INSUFFICIENT_SAMPLE")
+
+    def test_rejection_takes_precedence_over_insufficient_sample(self):
+        result = self.score(
+            wf=[block(count=19), block(pf=0.9)],
+            holdout=block(),
+        )
+        self.assertEqual(result["status"], "REJECTED")
+        self.assertEqual(result["blocks"][0]["status"], "INSUFFICIENT_SAMPLE")
+        self.assertEqual(result["blocks"][1]["status"], "REJECTED")
 
     def test_holdout_failure_rejects_even_when_walk_forward_passes(self):
         result = self.score(wf=[block(), block()], holdout=block(pf=0.99))
         self.assertEqual(result["status"], "REJECTED")
         self.assertEqual(result["blocks"][-1]["reason"], ["profit_factor_below_threshold"])
 
-    def test_zero_loss_infinite_pf_does_not_bypass_sample_requirement(self):
+    def test_infinite_pf_does_not_bypass_closed_lot_sample_requirement(self):
         result = self.score(wf=[block(count=1, pf=float("inf"))], holdout=block())
         self.assertEqual(result["status"], "INSUFFICIENT_SAMPLE")
 

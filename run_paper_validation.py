@@ -29,6 +29,8 @@ def main() -> int:
     parser.add_argument("--days", type=int, choices=(180, 365), required=True)
     parser.add_argument("--initial-usd", type=float, default=100.0)
     parser.add_argument("--initial-btc", type=float, default=0.0)
+    parser.add_argument("--initial-btc-cost-basis-usd", type=float, default=None,
+                        help="Total USD cost basis for pre-existing BTC inventory; required when --initial-btc is positive.")
     parser.add_argument("--buy-quote-usd", type=float, default=20.0)
     parser.add_argument("--fee-rate", type=float, default=0.0002)
     parser.add_argument("--slippage-rate", type=float, default=0.0005)
@@ -42,6 +44,7 @@ def main() -> int:
         candles,
         initial_usd=args.initial_usd,
         initial_btc=args.initial_btc,
+        initial_btc_cost_basis_usd=args.initial_btc_cost_basis_usd,
         buy_quote_usd=args.buy_quote_usd,
         fee_rate=args.fee_rate,
         slippage_rate=args.slippage_rate,

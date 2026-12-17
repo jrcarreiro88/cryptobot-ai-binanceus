@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from paper_validation import run_walk_forward_paper_validation
+from paper_validation import _attach_closed_lot_metrics, run_walk_forward_paper_validation
 
 
 MINUTE = 60_000
@@ -23,6 +23,49 @@ def make_rows(days, gaps=()):
 
 
 class PaperValidationTests(unittest.TestCase):
+    def test_closed_lot_metrics_are_attached_to_validation_result(self):
+        result = {
+            "ledger": [
+                {"action": "BUY", "btc_delta": 1.0, "quote_spent_usd": 100.0},
+                {"action": "SELL", "btc_sold": 0.4, "net_usd": 48.0},
+                {"action": "SELL", "btc_sold": 0.6, "net_usd": 72.0},
+            ]
+        }
+        _attach_closed_lot_metrics(result, initial_btc=0.0)
+        self.assertEqual(result["realized_metrics_status"], "OK")
+        self.assertEqual(result["closed_entry_lot_count"], 1)
+        self.assertAlmostEqual(result["closed_entry_lot_net_pnl_usd"], 20.0)
+        self.assertEqual(result["closed_entry_lot_profit_factor"], float("inf"))
+
+    def test_preexisting_btc_without_cost_basis_fails_closed(self):
+        result = {"ledger": []}
+        _attach_closed_lot_metrics(result, initial_btc=0.01)
+        self.assertEqual(result["realized_metrics_status"], "UNAVAILABLE")
+        self.assertEqual(result["realized_metrics_reason"], "initial_btc_cost_basis_required")
+        self.assertIsNone(result["closed_entry_lot_count"])
+
+
+    def test_preexisting_btc_cost_basis_is_forwarded_to_closed_lot_metrics(self):
+        result = {
+            "ledger": [
+                {"action": "SELL", "btc_sold": 0.01, "net_usd": 120.0},
+            ]
+        }
+        _attach_closed_lot_metrics(
+            result, initial_btc=0.01, initial_btc_cost_basis_usd=100.0,
+        )
+        self.assertEqual(result["realized_metrics_status"], "OK")
+        self.assertEqual(result["closed_entry_lot_count"], 1)
+        self.assertAlmostEqual(result["closed_entry_lot_net_pnl_usd"], 20.0)
+
+
+    def test_missing_paper_ledger_fails_closed(self):
+        result = {}
+        _attach_closed_lot_metrics(result, initial_btc=0.0)
+        self.assertEqual(result["realized_metrics_status"], "UNAVAILABLE")
+        self.assertEqual(result["realized_metrics_reason"], "paper_ledger_missing")
+        self.assertIsNone(result["closed_entry_lot_count"])
+
     def test_windows_use_calendar_duration_even_when_minutes_are_missing(self):
         rows = make_rows(100, gaps=((40, 50), (70, 80)))
         calls = []

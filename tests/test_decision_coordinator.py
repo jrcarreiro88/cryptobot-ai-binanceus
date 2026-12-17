@@ -7,8 +7,15 @@ def buy(action="BUY", execution_allowed=False, probability=None):
     return {"action": action, "execution_allowed": execution_allowed, "probability": probability, "evidence": ["buy_evidence"]}
 
 
-def sell(action="SELL", quantity=0.01, execution_allowed=False, short_allowed=False):
-    return {"action": action, "sellable_btc": quantity, "execution_allowed": execution_allowed, "short_allowed": short_allowed, "evidence": ["sell_evidence"]}
+def sell(action="SELL", quantity=0.01, execution_allowed=False, short_allowed=False, free_btc=0.01, evidence=None):
+    return {
+        "action": action,
+        "sellable_btc": quantity,
+        "free_btc": free_btc,
+        "execution_allowed": execution_allowed,
+        "short_allowed": short_allowed,
+        "evidence": ["sell_evidence"] if evidence is None else evidence,
+    }
 
 
 def regime(name="TREND_UP"):
@@ -38,6 +45,29 @@ class DecisionCoordinatorTests(unittest.TestCase):
             out = coordinate_decision(buy(), sell(), regime(state), has_position=False, free_btc=0)
             self.assertEqual(out["action"], "HOLD")
 
+    def test_high_volatility_allows_confirmed_sell_only_for_existing_inventory(self):
+        out = coordinate_decision(
+            buy("HOLD"),
+            sell(quantity=0.01),
+            regime("HIGH_VOLATILITY"),
+            has_position=True,
+            free_btc=0.01,
+        )
+        self.assertEqual(out["action"], "SELL")
+        self.assertEqual(out["reason"], "high_volatility_risk_reduction_sell")
+        self.assertFalse(out["execution_allowed"])
+
+    def test_high_volatility_never_allows_buy(self):
+        out = coordinate_decision(
+            buy(),
+            sell("HOLD", 0),
+            regime("HIGH_VOLATILITY"),
+            has_position=False,
+            free_btc=0,
+        )
+        self.assertEqual(out["action"], "HOLD")
+        self.assertEqual(out["reason"], "regime_does_not_confirm_buy")
+
     def test_conflicting_engines_hold(self):
         out = coordinate_decision(buy(), sell(), regime("TREND_UP"), has_position=False, free_btc=0)
         self.assertEqual(out["action"], "HOLD")
@@ -54,6 +84,28 @@ class DecisionCoordinatorTests(unittest.TestCase):
     def test_sell_cannot_exceed_free_inventory(self):
         out = coordinate_decision(buy("HOLD"), sell(quantity=0.02), regime("TREND_DOWN"), has_position=True, free_btc=0.01)
         self.assertEqual(out["action"], "HOLD")
+
+    def test_sell_quantity_cannot_exceed_engine_reported_free_btc(self):
+        out = coordinate_decision(
+            buy("HOLD"),
+            sell(quantity=0.01, free_btc=0.005),
+            regime("HIGH_VOLATILITY"),
+            has_position=True,
+            free_btc=0.01,
+        )
+        self.assertEqual(out["action"], "HOLD")
+        self.assertEqual(out["reason"], "sell_engine_inventory_or_safety_check_failed")
+
+    def test_sell_requires_bearish_evidence(self):
+        out = coordinate_decision(
+            buy("HOLD"),
+            sell(evidence=[]),
+            regime("TREND_DOWN"),
+            has_position=True,
+            free_btc=0.01,
+        )
+        self.assertEqual(out["action"], "HOLD")
+        self.assertEqual(out["reason"], "sell_engine_inventory_or_safety_check_failed")
 
     def test_live_enabled_engine_output_is_rejected(self):
         out = coordinate_decision(buy(execution_allowed=True), sell("HOLD", 0), regime(), has_position=False, free_btc=0)
@@ -110,6 +162,38 @@ class DecisionCoordinatorTests(unittest.TestCase):
             )
             self.assertEqual(out["action"], "HOLD")
             self.assertIn("regime", out)
+
+
+    def test_unhashable_engine_actions_fail_closed_without_exception(self):
+        for malformed in ([], {}, ["BUY"], {"action": "BUY"}):
+            with self.subTest(malformed=malformed):
+                out = coordinate_decision(
+                    buy(malformed), sell("HOLD", 0), regime(),
+                    has_position=False, free_btc=0,
+                )
+                self.assertEqual(out["action"], "HOLD")
+                self.assertEqual(out["reason"], "invalid_engine_action")
+
+        for malformed in ([], {}, ["SELL"], {"action": "SELL"}):
+            with self.subTest(malformed=malformed):
+                out = coordinate_decision(
+                    buy("HOLD"), sell(malformed, 0), regime("TREND_DOWN"),
+                    has_position=True, free_btc=0.01,
+                )
+                self.assertEqual(out["action"], "HOLD")
+                self.assertEqual(out["reason"], "invalid_engine_action")
+
+    def test_unhashable_market_regimes_fail_closed_without_exception(self):
+        for malformed in ([], {}, ["TREND_UP"], {"regime": "TREND_UP"}, None, 1):
+            with self.subTest(malformed=malformed):
+                payload = regime()
+                payload["regime"] = malformed
+                out = coordinate_decision(
+                    buy(), sell("HOLD", 0), payload,
+                    has_position=False, free_btc=0,
+                )
+                self.assertEqual(out["action"], "HOLD")
+                self.assertEqual(out["reason"], "unknown_market_regime")
 
 
 if __name__ == "__main__":

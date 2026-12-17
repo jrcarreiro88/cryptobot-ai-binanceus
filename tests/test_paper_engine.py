@@ -80,6 +80,17 @@ class PaperEngineTests(unittest.TestCase):
         self.assertAlmostEqual(paper.usd_balance, 25.0)
         self.assertAlmostEqual(paper.btc_balance, 0.002)
 
+    def test_malformed_actions_are_rejected_without_raising(self):
+        for action in (None, True, [], {}, 1):
+            result = self.paper.process_decision(
+                action=action, price=10_000.0, timestamp=1_700_000_000_000,
+                quote_amount=10.0,
+            )
+            self.assertEqual(result["status"], "REJECTED")
+            self.assertEqual(result["reason"], "invalid_action")
+        self.assertEqual(self.paper.ledger, [])
+        self.assertEqual(self.paper.usd_balance, 100.0)
+
     def test_invalid_and_boolean_trade_values_are_rejected(self):
         for price in (0, float("nan"), float("inf"), True):
             result = self.paper.process_decision(
