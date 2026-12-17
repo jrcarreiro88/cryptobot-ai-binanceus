@@ -83,24 +83,35 @@ class NeoWilderStrategyTests(unittest.TestCase):
 
     def test_multi_confluence_bullish_reversal_emits_bounded_long_setup(self):
         five, fifteen, daily = make_5m(), make_15m(), make_daily()
-        mocked_highs = [(70, 100.5), (100, 105.0)]
-        mocked_lows = [(60, 98.0), (95, 99.5)]
+        mocked_highs = [(46, 100.5), (76, 105.0)]
+        mocked_lows = [(36, 98.0), (71, 99.5)]
         with patch("neo_wilder_strategy.confirmed_swings", return_value=(mocked_highs, mocked_lows)), \
-             patch("neo_wilder_strategy._bullish_bos", return_value=(115, 103.0)), \
+             patch("neo_wilder_strategy._bullish_bos", return_value=(91, 103.0)), \
              patch("neo_wilder_strategy.volume_profile_poc", return_value=100.5), \
              patch("neo_wilder_strategy.session_vwap_bands", return_value=(100.6, 101.0, 100.2)), \
              patch("neo_wilder_strategy._order_block", return_value=(100.0, 100.5)):
             result = analyze(five, fifteen, daily)
         self.assertEqual(result["signal"], "BUY")
         self.assertEqual(result["daily_bias"], "LONG")
-        self.assertGreaterEqual(result["confluence_score"], 4)
+        # POC and VWAP are both confirmed, but intentionally count as one
+        # independent value-area group to avoid double-counting correlated evidence.
+        self.assertTrue(result["diagnostics"]["poc"]["confirmed"])
+        self.assertTrue(result["diagnostics"]["vwap"]["confirmed"])
+        self.assertEqual(result["confluences"], {
+            "market_structure": True,
+            "liquidity_sweep": True,
+            "value_area_reclaim": True,
+            "order_block_retest": True,
+        })
+        self.assertEqual(result["confluence_score"], 4)
+        self.assertEqual(result["required_confluences"], 3)
         self.assertLess(result["stop_price"], result["entry_price"])
         self.assertGreater(result["target_price"], result["entry_price"])
         self.assertGreaterEqual(result["reward_risk"], 1.5)
 
     def test_low_confluence_holds_instead_of_forcing_a_trade(self):
         five, fifteen, daily = make_5m(), make_15m(), make_daily()
-        with patch("neo_wilder_strategy.confirmed_swings", return_value=([(70, 100.5), (100, 105.0)], [(60, 98.0), (95, 99.5)])), \
+        with patch("neo_wilder_strategy.confirmed_swings", return_value=([(46, 100.5), (76, 105.0)], [(36, 98.0), (71, 99.5)])), \
              patch("neo_wilder_strategy._bullish_bos", return_value=None), \
              patch("neo_wilder_strategy.volume_profile_poc", return_value=98.0), \
              patch("neo_wilder_strategy.session_vwap_bands", return_value=(98.0, 99.0, 97.0)), \
@@ -113,6 +124,18 @@ class NeoWilderStrategyTests(unittest.TestCase):
         result = analyze(make_5m()[:10], make_15m()[:10], make_daily())
         self.assertEqual(result["signal"], "HOLD")
         self.assertIn("histórico suficiente", result["reason"])
+
+    def test_analyze_bounds_structure_scan_to_recent_96_bars(self):
+        five, daily = make_5m(), make_daily()
+        long_15m = make_15m() + [
+            [ms(datetime(2026, 12, 9, tzinfo=timezone.utc) + timedelta(minutes=15 * i)),
+             104.0, 104.4, 103.6, 104.0, 100.0]
+            for i in range(120, 220)
+        ]
+        with patch("neo_wilder_strategy.confirmed_swings", return_value=([], [])) as swings:
+            result = analyze(five, long_15m, daily)
+        self.assertEqual(len(swings.call_args.args[0]), 96)
+        self.assertEqual(result["signal"], "HOLD")
 
 
 if __name__ == "__main__":

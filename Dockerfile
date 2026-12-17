@@ -3,8 +3,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     BOT_MODE=live \
     DRY_RUN=false \
-    LIVE_TRADING_ENABLED=true \
-    DB_PATH=/data/live_daytrader.sqlite3
+    LIVE_TRADING_ENABLED=false \
+    LIVE_STRATEGY_ENABLED=false \
+    AI_TRADE_GATE_ENABLED=false \
+    DB_PATH=/data/paper_daytrader.sqlite3
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
