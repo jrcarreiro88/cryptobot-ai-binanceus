@@ -151,6 +151,36 @@ class MultiTimeframePaperBacktestTests(unittest.TestCase):
         self.assertEqual(paper_backtest._completed_count(opens, 900_000, 900_000), 1)
         self.assertEqual(paper_backtest._completed_count(opens, 900_000, 1_800_000), 2)
 
+    def test_strategy_context_is_bounded_to_required_lookbacks(self):
+        from paper_backtest import FIVE_MINUTES_MS, FIFTEEN_MINUTES_MS, ONE_DAY_MS
+
+        candles_5m = [
+            [100 * ONE_DAY_MS + i * FIVE_MINUTES_MS, 100, 101, 99, 100, 10]
+            for i in range(300)
+        ]
+        candles_15m = [
+            [i * FIFTEEN_MINUTES_MS, 100, 101, 99, 100, 10]
+            for i in range(12000)
+        ]
+        candles_1d = [
+            [i * ONE_DAY_MS, 100, 101, 99, 100, 10]
+            for i in range(120)
+        ]
+        observed = []
+
+        def analyzer(closed_5m, closed_15m, closed_1d):
+            observed.append((len(closed_5m), len(closed_15m), len(closed_1d)))
+            return {"signal": "HOLD"}
+
+        run_backtest(
+            candles_5m, candles_15m, candles_1d,
+            analyzer=analyzer, start_index=298, end_index=300,
+        )
+
+        self.assertEqual(len(observed), 1)
+        self.assertLessEqual(observed[0][0], 288)
+        self.assertLessEqual(observed[0][1], 96)
+        self.assertLessEqual(observed[0][2], 100)
 
 if __name__ == "__main__":
     unittest.main()
