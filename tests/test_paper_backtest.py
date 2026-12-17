@@ -257,5 +257,35 @@ class MultiTimeframePaperBacktestTests(unittest.TestCase):
         self.assertAlmostEqual(breakdown["BOS_PULLBACK"]["profit_factor"], 0.0)
 
 
+    def test_next_open_gap_above_target_or_below_stop_cancels_entry_without_same_bar_reentry(self):
+        for gap_open in (121.0, 90.0):
+            with self.subTest(gap_open=gap_open):
+                candles_5m = make_bars([
+                    (100, 101, 99, 100, 10),
+                    (gap_open, gap_open + 1, gap_open - 1, gap_open, 10),
+                    (100, 101, 99, 100, 10),
+                ])
+                observed_lengths = []
+
+                def analyzer(closed_5m, closed_15m, closed_1d):
+                    observed_lengths.append(len(closed_5m))
+                    if len(closed_5m) == 1:
+                        return {
+                            "signal": "BUY", "entry_price": 100.0,
+                            "stop_price": 95.0, "target_price": 120.0,
+                        }
+                    return {"signal": "HOLD"}
+
+                result = run_backtest(
+                    candles_5m, [], [], fee_rate=0.0002,
+                    slippage=0.0, initial_capital=1000.0,
+                    position_fraction=0.5, analyzer=analyzer,
+                )
+
+                self.assertEqual(result["trades"], 0)
+                self.assertEqual(result["trade_log"], [])
+                # Candle 1 is skipped after cancellation; analysis resumes at candle 2.
+                self.assertEqual(observed_lengths, [1, 3])
+
 if __name__ == "__main__":
     unittest.main()
