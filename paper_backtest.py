@@ -326,6 +326,7 @@ def walk_forward_report(
     initial_capital: float = 10000.0,
     position_fraction: float = 0.95,
     analyzer: Callable[..., dict[str, Any]] | None = None,
+    evaluation_start_index: int = 0,
 ) -> dict[str, Any]:
     """Evaluate sequential development windows and one untouched final time slice.
 
@@ -337,18 +338,23 @@ def walk_forward_report(
         raise ValueError("periods must be at least 1.")
     if not 0 < holdout_fraction < 1:
         raise ValueError("holdout_fraction must be between 0 and 1.")
-    if len(candles_5m) < periods + 2:
-        raise ValueError("Not enough 5m candles for the requested windows and holdout.")
+    evaluation_start = int(evaluation_start_index)
+    if evaluation_start < 0 or evaluation_start >= len(candles_5m) - 1:
+        raise ValueError("evaluation_start_index must leave at least two evaluation candles.")
+    evaluation_count = len(candles_5m) - evaluation_start
+    if evaluation_count < periods + 2:
+        raise ValueError("Not enough evaluation candles for the requested windows and holdout.")
 
-    development_end = int(len(candles_5m) * (1.0 - holdout_fraction))
-    period_length = development_end // periods
+    development_count = int(evaluation_count * (1.0 - holdout_fraction))
+    development_end = evaluation_start + development_count
+    period_length = development_count // periods
     if period_length < 1 or development_end >= len(candles_5m):
         raise ValueError("Not enough candles for non-empty development and holdout windows.")
 
     windows = []
     for period in range(periods):
-        window_start = period * period_length
-        window_end = development_end if period == periods - 1 else (period + 1) * period_length
+        window_start = evaluation_start + period * period_length
+        window_end = development_end if period == periods - 1 else evaluation_start + (period + 1) * period_length
         summary = run_backtest(
             candles_5m, candles_15m, candles_1d,
             fee_rate=fee_rate, slippage=slippage,
@@ -378,6 +384,7 @@ def walk_forward_report(
     )
     positive_periods = sum(1 for item in windows if item["net_pnl_usd"] > 0)
     return {
+        "evaluation_start_index": evaluation_start,
         "walk_forward_periods": periods,
         "development_positive_periods": positive_periods,
         "development_consistency": positive_periods / periods,
@@ -444,10 +451,15 @@ def fetch_history(interval: str, days: int, symbol: str = "BTCUSD") -> list[list
     return [unique[key] for key in sorted(unique)]
 
 
-def fetch_multi_timeframe_history(days: int, symbol: str = "BTCUSD") -> dict[str, list[list[Any]]]:
-    """Fetch the three completed-candle histories used by neo_wilder_strategy."""
+def fetch_multi_timeframe_history(
+    days: int, symbol: str = "BTCUSD", *, warmup_days: int = 60
+) -> dict[str, list[list[Any]]]:
+    """Fetch evaluation history plus prior context; warmup is never scored as trades."""
+    if warmup_days < 51:
+        raise ValueError("warmup_days must be at least 51 to support the daily SMA50 context.")
+    fetch_days = days + warmup_days
     return {
-        interval: fetch_history(interval, days, symbol)
+        interval: fetch_history(interval, fetch_days, symbol)
         for interval in ("5m", "15m", "1d")
     }
 
@@ -463,17 +475,30 @@ def main() -> None:
     parser.add_argument("--out", default="paper-backtest-results")
     args = parser.parse_args()
 
-    market = fetch_multi_timeframe_history(args.days, args.symbol.upper())
+    warmup_days = 60
+    market = fetch_multi_timeframe_history(
+        args.days, args.symbol.upper(), warmup_days=warmup_days
+    )
     candles_5m, candles_15m, candles_1d = market["5m"], market["15m"], market["1d"]
-    if len(candles_5m) < 30 or len(candles_15m) < 40 or len(candles_1d) < 51:
+    evaluation_cutoff_ms = int(time.time() * 1000) - args.days * ONE_DAY_MS
+    evaluation_start_index = bisect_right(
+        [int(row[0]) for row in candles_5m], evaluation_cutoff_ms - 1
+    )
+    if (
+        len(candles_5m) - evaluation_start_index < 30
+        or len(candles_15m) < 40
+        or len(candles_1d) < 51
+    ):
         raise RuntimeError(
-            "Insufficient closed-candle history: "
-            f"5m={len(candles_5m)}, 15m={len(candles_15m)}, 1d={len(candles_1d)}."
+            "Insufficient closed-candle history after warmup: "
+            f"5m_eval={len(candles_5m) - evaluation_start_index}, "
+            f"15m_total={len(candles_15m)}, 1d_total={len(candles_1d)}."
         )
 
     slippage = args.slippage_bps / 10000.0
     overall = run_backtest(
         candles_5m, candles_15m, candles_1d,
+        start_index=evaluation_start_index,
         fee_rate=args.fee, slippage=slippage,
         initial_capital=args.initial_capital,
         position_fraction=args.position_fraction,
@@ -484,10 +509,14 @@ def main() -> None:
         fee_rate=args.fee, slippage=slippage,
         initial_capital=args.initial_capital,
         position_fraction=args.position_fraction,
+        evaluation_start_index=evaluation_start_index,
     )
     output = {
         "symbol": args.symbol.upper(),
         "period_days_requested": args.days,
+        "warmup_days": warmup_days,
+        "evaluation_start_index": evaluation_start_index,
+        "evaluation_start_time": datetime.fromtimestamp(candles_5m[evaluation_start_index][0] / 1000, tz=timezone.utc).isoformat(),
         "candles_closed": {key: len(value) for key, value in market.items()},
         "from": datetime.fromtimestamp(candles_5m[0][0] / 1000, tz=timezone.utc).isoformat(),
         "to": datetime.fromtimestamp(candles_5m[-1][0] / 1000, tz=timezone.utc).isoformat(),
