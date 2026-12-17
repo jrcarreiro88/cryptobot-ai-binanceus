@@ -319,5 +319,37 @@ class MultiTimeframePaperBacktestTests(unittest.TestCase):
         self.assertEqual(observed_first_context, [11])
         self.assertTrue(report["holdout_is_separate"])
 
+
+
+    def test_walk_forward_warmup_context_does_not_shift_holdout_or_count_trades(self):
+        import paper_backtest
+
+        candles_5m = [
+            [i * 300_000, 100.0, 101.0, 99.0, 100.0, 10.0]
+            for i in range(40)
+        ]
+        observed_first_context = []
+
+        def analyzer(closed_5m, closed_15m, closed_1d):
+            if not observed_first_context:
+                observed_first_context.append(len(closed_5m))
+            return {"signal": "HOLD"}
+
+        report = paper_backtest.walk_forward_report(
+            candles_5m, [], [], periods=3, holdout_fraction=0.20,
+            analyzer=analyzer, evaluation_start_index=10,
+        )
+
+        self.assertEqual(
+            [(w["start_index"], w["end_index"]) for w in report["development_windows"]],
+            [(10, 18), (18, 26), (26, 34)],
+        )
+        self.assertEqual(
+            (report["final_holdout"]["start_index"], report["final_holdout"]["end_index"]),
+            (34, 40),
+        )
+        self.assertEqual(observed_first_context, [11])
+
+
 if __name__ == "__main__":
     unittest.main()
