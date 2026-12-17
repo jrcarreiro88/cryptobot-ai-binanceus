@@ -58,7 +58,13 @@ def _confirmed_swings(candles: List[Dict[str, Any]], left: int = 2,
 
 
 def _sequential_breakout_retest(candles: List[Dict[str, Any]]) -> tuple[Optional[float], bool]:
-    """Require distinct closed bars: confirmed pivot, breakout, later retest, then confirmation."""
+    """Require distinct closed bars: confirmed pivot, breakout, later retest, then confirmation.
+
+    Scan each candidate pivot's post-pivot candles once. Multiple breakouts
+    before the same first retest share that retest, exactly as in the
+    chronological breakout/retest definition, avoiding a nested rescan for
+    every breakout attempt.
+    """
     left = right = 2
     last_pivot = len(candles) - right - 2  # leave room for breakout, retest and final confirmation
     candidates: List[tuple[int, float]] = []
@@ -68,35 +74,33 @@ def _sequential_breakout_retest(candles: List[Dict[str, Any]]) -> tuple[Optional
         if high == max(float(x["high"]) for x in window):
             candidates.append((i, high))
 
+    final = candles[-1]
+    final_open = float(final["open"])
+    final_close = float(final["close"])
+    if final_close <= final_open:
+        return None, False
+
     # Most recent resistance that was subsequently broken and retested.
-    # A failed breakout must not hide a later, separate breakout of the same
-    # level. Evaluate each breakout chronologically until one completes the
-    # full breakout -> retest -> confirmation sequence.
+    # A single pass per pivot is sufficient: every breakout since the last
+    # invalidating close shares the first qualifying retest. Once that retest
+    # is evaluated, later breakouts start a new attempt.
     for pivot_index, level in reversed(candidates):
-        for breakout_index in range(pivot_index + right + 1, len(candles) - 2):
-            if float(candles[breakout_index]["close"]) <= level:
-                continue
+        if final_close <= level:
+            continue
+        active_breakout = False
+        for index in range(pivot_index + right + 1, len(candles) - 1):
+            close = float(candles[index]["close"])
+            if close < level:
+                active_breakout = False
+            elif active_breakout and float(candles[index]["low"]) <= level * 1.003:
+                if final_close > close:
+                    return level, True
+                active_breakout = False
 
-            retest_index = None
-            for k in range(breakout_index + 1, len(candles) - 1):
-                retest_low = float(candles[k]["low"])
-                retest_close = float(candles[k]["close"])
-                if retest_low <= level * 1.003 and retest_close >= level:
-                    retest_index = k
-                    break
-                # A decisive close below the broken level invalidates only
-                # this breakout attempt; a later breakout may still be valid.
-                if retest_close < level:
-                    break
-            if retest_index is None:
-                continue
-
-            final = candles[-1]
-            final_open = float(final["open"])
-            final_close = float(final["close"])
-            retest_close = float(candles[retest_index]["close"])
-            if final_close > level and final_close > final_open and final_close > retest_close:
-                return level, True
+            # Breakout bars end at len(candles)-3; the penultimate candle
+            # can only be a retest, never a newly eligible breakout.
+            if index <= len(candles) - 3 and close > level:
+                active_breakout = True
     return None, False
 
 def evaluate_buy_intelligence(
