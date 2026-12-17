@@ -104,6 +104,9 @@ def run_backtest(
     open_times_15m = [int(bar[0]) for bar in candles_15m]
     open_times_1d = [int(bar[0]) for bar in candles_1d]
     equity = float(initial_capital)
+    equity_peak = equity
+    max_drawdown_usd = 0.0
+    max_drawdown_peak_usd = equity
     trades: list[dict[str, Any]] = []
     position: dict[str, Any] | None = None
     pending_plan: dict[str, Any] | None = None
@@ -152,6 +155,22 @@ def run_backtest(
                 exit_reference, exit_reason = stop, "STOP"
             elif high >= target:
                 exit_reference, exit_reason = target, "TARGET"
+
+            # Mark the open position at its adverse intrabar price. If a stop/target
+            # is touched, use the modeled exit reference so drawdown matches execution.
+            mark_reference = exit_reference if exit_reference is not None else low
+            mark_price = mark_reference * (1.0 - slippage)
+            mark_exit_fee = mark_price * float(position["quantity"]) * fee_rate
+            mark_equity = (
+                equity - float(position["entry_fee"])
+                + (mark_price - float(position["entry_price"])) * float(position["quantity"])
+                - mark_exit_fee
+            )
+            equity_peak = max(equity_peak, mark_equity)
+            current_drawdown = max(0.0, equity_peak - mark_equity)
+            if current_drawdown > max_drawdown_usd:
+                max_drawdown_usd = current_drawdown
+                max_drawdown_peak_usd = equity_peak
 
             if exit_reference is not None:
                 exit_price = exit_reference * (1.0 - slippage)
@@ -217,7 +236,18 @@ def run_backtest(
             "equity_after": equity,
         })
 
+    equity_peak = max(equity_peak, equity)
+    final_drawdown = max(0.0, equity_peak - equity)
+    if final_drawdown > max_drawdown_usd:
+        max_drawdown_usd = final_drawdown
+        max_drawdown_peak_usd = equity_peak
     result = _summary(trades, initial_capital, equity)
+    result["max_drawdown_usd"] = max_drawdown_usd
+    result["max_drawdown_percent"] = (
+        max_drawdown_usd / max_drawdown_peak_usd * 100.0
+        if max_drawdown_peak_usd else 0.0
+    )
+    result["drawdown_basis"] = "realized equity plus adverse intrabar mark-to-market while positions are open"
     result["trade_log"] = trades
     result["assumptions"] = {
         "symbol": "BTCUSD",
@@ -233,7 +263,7 @@ def run_backtest(
         "same_candle_stop_target": "stop first",
         "higher_timeframes": "only bars closed by the 5m decision timestamp",
         "entry_budget_includes_fee": True,
-        "drawdown_basis": "realized closed-trade equity; intratrade mark-to-market drawdown is not included",
+        "drawdown_basis": "realized equity plus adverse intrabar mark-to-market while positions are open",
     }
     return result
 
