@@ -157,25 +157,33 @@ def run_backtest(
         exited_this_bar = False
 
         # A signal from the previous completed bar fills at this bar's open.
+        # Match paper_engine.py: cancel if the adverse next-open fill has already
+        # crossed the planned stop or target. Do not re-analyze/re-enter this bar.
+        entry_cancelled_this_bar = False
         if pending_plan is not None:
             fill_price = open_price * (1.0 + slippage)
-            # Reserve the entry fee inside the selected equity fraction.
-            position_budget = equity * position_fraction
-            notional = position_budget / (1.0 + fee_rate)
-            entry_fee = min(notional * fee_rate, max(0.0, position_budget - notional))
-            if fill_price > 0 and notional > 0:
-                quantity = notional / fill_price
-                position = {
-                    "signal_time_ms": int(pending_plan["signal_time_ms"]),
-                    "entry_time_ms": open_time,
-                    "entry_price": fill_price,
-                    "quantity": quantity,
-                    "notional": notional,
-                    "entry_fee": entry_fee,
-                    "stop_price": float(pending_plan["stop_price"]),
-                    "target_price": float(pending_plan["target_price"]),
-                    "setup_type": str(pending_plan.get("setup_type", "MULTI_TIMEFRAME")),
-                }
+            planned_stop = float(pending_plan["stop_price"])
+            planned_target = float(pending_plan["target_price"])
+            if not (planned_stop < fill_price < planned_target):
+                entry_cancelled_this_bar = True
+            else:
+                # Reserve the entry fee inside the selected equity fraction.
+                position_budget = equity * position_fraction
+                notional = position_budget / (1.0 + fee_rate)
+                entry_fee = min(notional * fee_rate, max(0.0, position_budget - notional))
+                if fill_price > 0 and notional > 0:
+                    quantity = notional / fill_price
+                    position = {
+                        "signal_time_ms": int(pending_plan["signal_time_ms"]),
+                        "entry_time_ms": open_time,
+                        "entry_price": fill_price,
+                        "quantity": quantity,
+                        "notional": notional,
+                        "entry_fee": entry_fee,
+                        "stop_price": planned_stop,
+                        "target_price": planned_target,
+                        "setup_type": str(pending_plan.get("setup_type", "MULTI_TIMEFRAME")),
+                    }
             pending_plan = None
 
         if position is not None:
@@ -231,7 +239,7 @@ def run_backtest(
                 exited_this_bar = True
 
         # Do not re-enter on the same candle that closed a position.
-        if position is None and pending_plan is None and not exited_this_bar and index + 1 < window_end:
+        if position is None and pending_plan is None and not exited_this_bar and not entry_cancelled_this_bar and index + 1 < window_end:
             # The strategy only needs the current session plus bounded structure/ATR history.
             # Pass rolling windows to avoid copying months of history on every 5m decision.
             closed_5m = candles_5m[max(0, index + 1 - 288):index + 1]
