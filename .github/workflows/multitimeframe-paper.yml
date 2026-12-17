@@ -5,8 +5,12 @@ on:
     branches: ["super-cerebro-integration"]
     paths:
       - "paper_backtest.py"
+      - "paper_decision.py"
+      - "intelligent_profit_runner.py"
       - "neo_wilder_strategy.py"
       - "tests/test_paper_backtest.py"
+      - "tests/test_paper_decision.py"
+      - "tests/test_intelligent_profit_runner.py"
       - "tests/test_neo_wilder_strategy.py"
       - "README.md"
       - ".github/workflows/multitimeframe-paper.yml"
