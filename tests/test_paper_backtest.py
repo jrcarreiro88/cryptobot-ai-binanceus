@@ -264,6 +264,7 @@ class MultiTimeframePaperBacktestTests(unittest.TestCase):
                     (100, 101, 99, 100, 10),
                     (gap_open, gap_open + 1, gap_open - 1, gap_open, 10),
                     (100, 101, 99, 100, 10),
+                    (100, 101, 99, 100, 10),
                 ])
                 observed_lengths = []
 
