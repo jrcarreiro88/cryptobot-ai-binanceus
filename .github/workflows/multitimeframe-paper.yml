@@ -5,7 +5,11 @@ on:
     branches: ["super-cerebro-integration"]
     paths:
       - "paper_backtest.py"
+      - "paper_engine.py"
+      - "paper_daemon.py"
       - "paper_decision.py"
+      - "tests/test_paper_engine.py"
+      - "tests/test_paper_daemon.py"
       - "intelligent_profit_runner.py"
       - "neo_wilder_strategy.py"
       - "tests/test_paper_backtest.py"
