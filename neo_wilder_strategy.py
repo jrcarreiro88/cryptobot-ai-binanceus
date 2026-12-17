@@ -14,6 +14,7 @@ MIN_REWARD_RISK = 1.5
 STOP_ATR_BUFFER = 0.20
 SWEEP_LOOKBACK_15M = 16
 STRUCTURE_LOOKBACK_15M = 48
+STRUCTURE_HISTORY_15M = 96
 
 
 def _atr(candles: list[list[Any]], period: int = 14) -> float:
@@ -161,12 +162,12 @@ def analyze(closed_5m: list[list[Any]], closed_15m: list[list[Any]],
 
     # Scan all recent confirmed lows, not just the newest pivot, across 16 completed 15m bars.
     sweep=False; sweep_level=None
-    scan_from=max(0,len(closed_15m)-SWEEP_LOOKBACK_15M)
+    scan_from=max(0,len(structure_candles)-SWEEP_LOOKBACK_15M)
     recent_lows=[(i,p) for i,p in lows if i < scan_from+SWEEP_LOOKBACK_15M-3]
-    for i in range(scan_from,len(closed_15m)):
+    for i in range(scan_from,len(structure_candles)):
         prior=[(pi,p) for pi,p in recent_lows if pi < i and i-pi <= 48]
         for _,level in reversed(prior):
-            if float(closed_15m[i][3]) < level and float(closed_15m[i][4]) > level:
+            if float(structure_candles[i][3]) < level and float(structure_candles[i][4]) > level:
                 sweep=True;sweep_level=level;break
         if sweep: break
     diag["liquidity_sweep"]={"status":"CONFIRMED" if sweep else "NOT_CONFIRMED",
@@ -175,8 +176,8 @@ def analyze(closed_5m: list[list[Any]], closed_15m: list[list[Any]],
     # Anchor the profile to the latest confirmed low before the most recent confirmed high.
     latest_hi_i=highs[-1][0]
     prior_lows=[x for x in lows if x[0]<latest_hi_i]
-    profile_start=prior_lows[-1][0] if prior_lows else max(0,len(closed_15m)-48)
-    poc=volume_profile_poc(closed_15m,profile_start,len(closed_15m)-1)
+    profile_start=prior_lows[-1][0] if prior_lows else max(0,len(structure_candles)-48)
+    poc=volume_profile_poc(structure_candles,profile_start,len(structure_candles)-1)
     atr5=_atr(closed_5m[-100:],14)
     last,prev=closed_5m[-1],closed_5m[-2]
     close=float(last[4])
@@ -193,7 +194,7 @@ def analyze(closed_5m: list[list[Any]], closed_15m: list[list[Any]],
     else:
         vwap_reclaim=False;vwap=upper=lower=None
 
-    ob=_order_block(closed_15m,bos)
+    ob=_order_block(structure_candles,bos)
     ob_retest=False
     if ob:
         ob_retest=(float(last[3])<=ob[1]+tolerance and float(last[2])>=ob[0] and close>ob[1])
