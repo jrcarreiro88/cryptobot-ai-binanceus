@@ -163,3 +163,26 @@ py paper_daemon.py --db-path .\\paper_engine.sqlite3 --initial-equity 10000 --fe
 - Stop the process with Ctrl+C. The runner is not wired into `main.py`, `Procfile`, `Dockerfile`, or Railway; it must be started separately and cannot submit exchange orders.
 
 Focused isolated verification on the current branch passed 9 tests covering public closed-candle filtering, next-bar entry fills, restart persistence, idempotency, simulated exits/fees, and higher-timeframe look-ahead exclusion. GitHub Actions still provides the repository-level verification gate.
+
+
+### Fresh validation evidence (2026-12-17)
+
+The GitHub Actions run for commit `4f9f052` completed successfully: Python compile/unit tests, BTC Day Trader tests, and the multi-timeframe PAPER workflow (including the 180-day and 365-day historical replays). The downloaded reports show:
+
+| Neo Wilder replay | 180 days | 365 days |
+|---|---:|---:|
+| Trades | 30 | 53 |
+| Win rate | 26.7% | 24.5% |
+| Net P&L | -USD 1,022.43 | -USD 2,377.05 |
+| Profit factor | 0.609 | 0.404 |
+| Maximum drawdown | 16.34% | 24.68% |
+| Fees | USD 114.37 | USD 178.02 |
+| Positive walk-forward windows | 1/5 | 1/5 |
+
+All five walk-forward windows in each period had fewer than 30 trades, so the segment-level evidence is weak. The best-looking individual window is not sufficient to approve the strategy. The overall 365-day loss and drawdown fail the project's acceptance criteria.
+
+The separate legacy 1m strategy replay was substantially worse: net -USD 18.91 from USD 20 over 180 days (PF 0.004), and net -USD 19.87 over 365 days (PF 0.008). It remains rejected.
+
+A public-data smoke test on 2026-12-17 fetched Binance.US BTCUSD 5m/15m/1d candles and processed one cycle without credentials or order access. The engine returned HOLD: daily regime SHORT, 1/4 independent confluence groups, no position, no pending entry, and no trade. This is a one-cycle integration check, not a live-performance or long-duration PAPER certification.
+
+The PAPER engine now also cancels a queued entry if the next candle opens outside the planned stop/target interval after slippage, and it closes SQLite connections after each operation. Focused isolated tests currently cover 11 engine/daemon cases. The multi-timeframe workflow path filters include the engine, daemon, and their tests so future edits trigger the longer validation workflow.
