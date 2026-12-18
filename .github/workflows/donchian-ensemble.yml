@@ -1,0 +1,28 @@
+name: Donchian ensemble research validation
+on:
+  push:
+    branches: ["research/donchian-ensemble-validation"]
+  pull_request:
+    branches: ["main"]
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements.txt
+      - run: python -m compileall -q .
+      - run: python -m unittest discover -s tests -p 'test_donchian_ensemble.py' -v
+      - name: Base costs
+        run: python backtest_donchian_ensemble.py --days 3650 --fee 0.001 --slippage-bps 10 --out donchian-base
+      - name: Stress costs
+        run: python backtest_donchian_ensemble.py --days 3650 --fee 0.002 --slippage-bps 20 --out donchian-stress
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: donchian-ensemble-results
+          path: |
+            donchian-base/
+            donchian-stress/
